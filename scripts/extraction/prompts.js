@@ -1,5 +1,6 @@
 // @ts-check
 import { renderPrompt } from '../settings/prompt-catalog.js';
+import { pageUrlForAI } from './html-utils.js';
 
 /**
  * Build user prompt for selector extraction
@@ -9,8 +10,10 @@ import { renderPrompt } from '../settings/prompt-catalog.js';
  * @returns {string} User prompt
  */
 export function buildSelectorUserPrompt(html, url, title) {
-  return `URL: ${url}
+  return `URL: ${pageUrlForAI(url)}
 Title: ${title}
+
+Build selectors from the structure, without matching the values of resource URLs.
 
 HTML:
 ${html}`;
@@ -46,16 +49,16 @@ export function buildChunkSystemPrompt(chunkIndex, totalChunks, options = {}) {
  * @param {string} html - Chunk HTML
  * @param {string} url - Page URL
  * @param {string} title - Page title
- * @param {number} chunkIndex - Current chunk index
- * @param {number} totalChunks - Total chunks
+ * @param {number} [chunkIndex] - Current chunk index
+ * @param {number} [totalChunks] - Total chunks
  * @returns {string} User prompt
  */
 export function buildChunkUserPrompt(html, url, title, chunkIndex, totalChunks) {
-  return `Extract article content from this HTML chunk. Copy ALL text exactly as written.
+  const position = chunkIndex === undefined ? '' : `\nChunk: ${chunkIndex + 1} of ${totalChunks}`;
+  return `Extract article content from this HTML. Copy all text exactly as written and preserve link and image references verbatim.
 
-Base URL: ${url}
-Page title: ${title}
-Chunk: ${chunkIndex + 1} of ${totalChunks}
+Base URL: ${pageUrlForAI(url)}
+Page title: ${title}${position}
 
 HTML:
 ${html}`;

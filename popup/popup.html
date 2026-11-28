@@ -6,8 +6,17 @@
   <title>ClipAIble</title>
   <link rel="stylesheet" href="popup.css">
 </head>
-<body>
+<body data-privacy-gate="loading">
   <div class="container">
+    <section id="privacyConsent" aria-labelledby="privacyConsentTitle">
+      <h1 id="privacyConsentTitle" data-i18n="privacyConsentTitle"></h1>
+      <p data-i18n="privacyConsentLocal"></p>
+      <p data-i18n="privacyConsentCloud"></p>
+      <p data-i18n="privacyConsentRequests"></p>
+      <a href="https://yangranat.github.io/ClipAIble/privacy-policy.html" target="_blank" rel="noopener noreferrer" data-i18n="privacyConsentPolicy"></a>
+      <p id="privacyConsentStatus" role="alert" hidden></p>
+      <button id="acceptPrivacyConsent" type="button" class="btn btn-primary" data-i18n="privacyConsentAccept" disabled></button>
+    </section>
     <header class="header">
       <div class="header-controls">
         <div class="header-control header-control-left">
@@ -270,6 +279,10 @@
             <option value="ocr" hidden disabled>OCR (Tesseract)</option>
           </select>
           <p class="setting-hint" id="modeHint" data-i18n="extractionModeHint">AI finds article blocks, script extracts content</p>
+        </div>
+        <div class="setting-item hidden" id="pdfOcrLanguageGroup">
+          <label for="pdfOcrLanguage" data-i18n="pdfOcrSourceLanguage">Source Language</label>
+          <select id="pdfOcrLanguage"></select>
         </div>
         <div class="setting-item" id="useCacheGroup">
           <label class="checkbox-label">

@@ -179,7 +179,7 @@ export function sanitizeLogText(value) {
   return value
     .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s]*/gi, '$1***')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 ***')
-    .replace(/(?:sk-(?:proj-|svcacct-|ant-|or-v1-)[A-Za-z0-9_-]+|\bsk[-_][A-Za-z0-9]+(?![A-Za-z0-9_-])|\bAIza[A-Za-z0-9_-]+|\bxai-[A-Za-z0-9_-]+|\bgh[pousr]_[A-Za-z0-9_]+|\bgithub_pat_[A-Za-z0-9_]+)\b/g, '***')
+    .replace(/(?:sk-(?:proj-|svcacct-|ant-|or-v1-)[A-Za-z0-9_-]+|\bsk[-_][A-Za-z0-9]+(?![A-Za-z0-9_-])|\bAIza[A-Za-z0-9_-]+|\bAQ\.[A-Za-z0-9_-]{40,}|\bxai-[A-Za-z0-9_-]+|\bgh[pousr]_[A-Za-z0-9_]+|\bgithub_pat_[A-Za-z0-9_]+)\b/g, '***')
     .replace(/(\b(?:(?:[a-z][a-z0-9]*[_-])?api[_-]?key|access[_-]?token|token|password|secret|authorization)["']?\s*[:=]\s*)(?:(['"])[^'"\r\n]*\2|[^\s,;]+)/gi, '$1$2***$2');
 }
 

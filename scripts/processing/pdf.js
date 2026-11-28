@@ -260,7 +260,8 @@ async function processPdfPage(data, pdfUrl) {
     const preserveOriginalFigures = preserveImagePages && (data.outputFormat || 'pdf') === 'pdf' && originalLanguage;
     const preserveOriginalEquations = preserveImagePages && originalLanguage;
     result = await extractPdfContent(pdfUrl, pdfData, {
-      ...requestOptions, ocr, preserveImagePages, preserveOriginalFigures, preserveOriginalEquations, onProgress: progressCallback
+      ...requestOptions, ocr, ...(ocr ? { ocrLanguage: data.ocrLanguage } : {}),
+      preserveImagePages, preserveOriginalFigures, preserveOriginalEquations, onProgress: progressCallback
     });
     await checkCancellation('PDF extraction');
     

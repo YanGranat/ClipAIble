@@ -58,6 +58,31 @@ it('keeps code text that resembles an HTML attribute in request and result', asy
   expect(result).toContain('<code>WHERE id = 7</code>');
 });
 
+it('keeps private link destinations local in single and batched translation', async () => {
+  const signed = '<a href="/records?token=fixture-ticket&amp;view=brief">Record</a>';
+  const fragment = '<a href="#method">Method</a>';
+  const publicLink = '<a href="/overview">Overview</a>';
+  const fetchMock = vi.fn(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const prompt = body.messages[1].content;
+    expect(prompt).not.toContain('fixture-ticket');
+    expect(prompt).not.toContain('#method');
+    if (!body.response_format) {
+      expect(prompt).toBe('<a>Record</a>');
+      return reply('<a>Notice</a>');
+    }
+    const fields = JSON.parse(prompt.split('\n').at(-1));
+    expect(fields).toEqual(['<a>Record</a>', '<a>Method</a>', publicLink]);
+    return reply(JSON.stringify({ translations: ['<a>Notice</a>', '<a>Methode</a>', '<a href="/overview">Apercu</a>'] }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const result = signed.replace('Record', 'Notice');
+  expect(await translateText(signed, 'French', 'synthetic-key', 'gpt-example', options)).toBe(result);
+  expect(await translateBatch([signed, fragment, publicLink], 'French', 'synthetic-key', 'gpt-example', options)).toEqual([
+    result, fragment.replace('Method', 'Methode'), publicLink.replace('Overview', 'Apercu')
+  ]);
+});
+
 it('updates rich and plain text together and keeps the input intact', async () => {
   const input = { content: [{ type: 'paragraph', text: 'Original sentence', html: '<em>Original sentence</em>' }, { type: 'paragraph', text: 'Another source' }] };
   const before = structuredClone(input);

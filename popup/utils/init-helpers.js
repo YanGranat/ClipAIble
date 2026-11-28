@@ -6,6 +6,8 @@
 import { log, logError, logWarn } from '../../scripts/utils/logging.js';
 import { getExtensionVersion } from '../../scripts/utils/config.js';
 import { GEMINI_IMAGE_MODELS, readGeminiImageModel } from '../../scripts/api/image-translation-catalog.js';
+import { tSync } from '../../scripts/locales.js';
+import { DEFAULT_PDF_OCR_LANGUAGE, PDF_OCR_LANGUAGE_LABELS } from '../../scripts/offscreen/pdf/ocr-languages.js';
 import { groupDependencies } from './dependencies.js';
 import { ELEMENT_IDS } from '../constants.js';
 
@@ -74,6 +76,20 @@ export function initializeDOMElements(elements) {
   // Processing options
   elements.modeSelect = document.getElementById(ELEMENT_IDS.MODE_SELECT);
   elements.modeHint = document.getElementById(ELEMENT_IDS.MODE_HINT);
+  const pdfOcrLanguage = /** @type {HTMLSelectElement | null} */ (document.getElementById(ELEMENT_IDS.PDF_OCR_LANGUAGE));
+  elements.pdfOcrLanguage = pdfOcrLanguage;
+  elements.pdfOcrLanguageGroup = document.getElementById(ELEMENT_IDS.PDF_OCR_LANGUAGE_GROUP);
+  if (pdfOcrLanguage) {
+    const labels = { [DEFAULT_PDF_OCR_LANGUAGE]: 'pdfOcrLanguageMixed', ...PDF_OCR_LANGUAGE_LABELS };
+    pdfOcrLanguage.replaceChildren(...Object.entries(labels).map(([lang, label]) => {
+      const option = document.createElement('option');
+      option.value = lang;
+      option.dataset.i18n = label;
+      option.textContent = tSync(label, 'en');
+      return option;
+    }));
+    pdfOcrLanguage.value = DEFAULT_PDF_OCR_LANGUAGE;
+  }
   elements.useCache = document.getElementById(ELEMENT_IDS.USE_CACHE);
   elements.useCacheGroup = document.getElementById(ELEMENT_IDS.USE_CACHE_GROUP);
   elements.modelSelect = document.getElementById(ELEMENT_IDS.MODEL_SELECT);
@@ -429,6 +445,7 @@ export async function finalizeInitialization(modules, initAllCustomSelects, setC
   
   try {
     await uiModule.applyLocalization();
+    settingsModule?.refreshLocalization?.(document.documentElement.lang);
   } catch (error) {
     logError('CRITICAL: applyLocalization() failed in init()', error);
     // Continue initialization even if applyLocalization fails

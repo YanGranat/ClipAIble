@@ -42,7 +42,7 @@ export async function extractPdfViaOffscreen(pdfUrl, pdfData = null, cancellatio
   const preserveOriginalFigures = cancellationOptions?.preserveOriginalFigures === true;
   const preserveOriginalEquations = cancellationOptions?.preserveOriginalEquations === true;
   const response = await requestPdfOperation('EXTRACT_PDF', pdfUrl, pdfData,
-    { ...(ocr ? { ocr } : {}), preserveImagePages, ...(preserveOriginalFigures ? { preserveOriginalFigures } : {}),
+    { ...(ocr ? { ocr, ocrLanguage: cancellationOptions.ocrLanguage } : {}), preserveImagePages, ...(preserveOriginalFigures ? { preserveOriginalFigures } : {}),
       ...(preserveOriginalEquations ? { preserveOriginalEquations } : {}) }, cancellationOptions,
     CONFIG.PROCESSING_INACTIVITY_TIMEOUT_MS, true);
   if (!preserveImagePages) return response.result;

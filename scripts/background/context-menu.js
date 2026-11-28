@@ -306,33 +306,8 @@ export function initContextMenu(deps) {
           // CRITICAL: Use tab from context menu event, not active tab
           // This ensures we process the page where menu was clicked, not the currently active tab
           const tabId = tab?.id;
-          const tabUrl = tab?.url || info.pageUrl || '';
-          
-          log('Context menu clicked', { format, tabId, url: tabUrl });
-          
           if (!tabId) {
-            logError('Context menu clicked but no tab ID available', { info, tab });
-            return;
-          }
-          
-          // CRITICAL: Validate URL before processing - block browser internal pages
-          // This prevents errors when trying to extract content from chrome://, about:, etc.
-          if (tabUrl && (
-              tabUrl.startsWith('chrome://') || 
-              tabUrl.startsWith('chrome-extension://') || 
-              tabUrl.startsWith('edge://') || 
-              tabUrl.startsWith('about:') ||
-              tabUrl.startsWith('moz-extension://'))) {
-            logWarn('Context menu clicked on browser internal page, ignoring', { 
-              format, 
-              tabId, 
-              url: tabUrl 
-            });
-            // Optionally show notification to user
-            handleQuickSave(format, startArticleProcessing, tabId).catch(error => {
-              // Error will be handled and shown to user in handleQuickSaveError
-              logError('Context menu quick save failed on internal page', error);
-            });
+            logError('Context menu clicked but no tab ID available', { format });
             return;
           }
           

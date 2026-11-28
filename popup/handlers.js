@@ -13,6 +13,7 @@ import { setupKeyThesesHandlers } from './handlers/key-theses.js';
 import { setupThemeHandlers } from './handlers/theme.js';
 import { setupTtsKeyHandlers } from './handlers/tts-keys.js';
 import { CONFIG } from '../scripts/utils/config.js';
+import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 
 /**
  * @typedef {Object} WindowWithModules
@@ -440,6 +441,9 @@ export function initHandlers(deps) {
         catch (error) { logError('Failed to save extraction mode', error); }
       });
     }
+    elements.pdfOcrLanguage?.addEventListener('change', () => {
+      debouncedSaveSettings(STORAGE_KEYS.PDF_OCR_LANGUAGE, normalizePdfOcrLanguage(elements.pdfOcrLanguage.value));
+    });
 
     if (elements.useCache) {
       elements.useCache.addEventListener('change', createCheckboxChangeHandler(

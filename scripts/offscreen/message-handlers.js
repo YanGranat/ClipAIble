@@ -249,7 +249,7 @@ export function handlePing(messageId, sendResponse) {
 /**
  * Handle EXTRACT_PDF message
  * @param {string} messageId - Message ID for logging
- * @param {{pdfUrl: string, operationId?: string, processingRunId?: string, pdfDataRef?: string, ocr?: boolean, preserveImagePages?: boolean, preserveOriginalFigures?: boolean, preserveOriginalEquations?: boolean}} data - Owned extraction request
+ * @param {{pdfUrl: string, operationId?: string, processingRunId?: string, pdfDataRef?: string, ocr?: boolean, ocrLanguage?: string, preserveImagePages?: boolean, preserveOriginalFigures?: boolean, preserveOriginalEquations?: boolean}} data - Owned extraction request
  * @param {function(import('../types.js').MessageResponse): void} sendResponse - Response function
  * @returns {Promise<void>}
  * @throws {Error} If PDF extraction fails
@@ -314,7 +314,7 @@ export async function handleExtractPdf(messageId, data, sendResponse) {
     operation.check();
     const onProgress = (current, total) => reportPdfProgress(data, current, total);
     const result = data.ocr === true
-      ? await recognizePdfPages(data.pdfUrl, pdfData, operation, onProgress)
+      ? await recognizePdfPages(data.pdfUrl, pdfData, operation, onProgress, data.ocrLanguage)
       : await extractPdfContent(data.pdfUrl, pdfData, { signal: operation.signal, checkCancelled: operation.check,
           preserveImagePage, preserveFigure, preserveEquations, onProgress });
     operation.check();

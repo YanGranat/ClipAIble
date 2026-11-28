@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "ClipAIble",
-  "version": "3.3.26",
+  "default_locale": "en_US",
+  "version": "3.3.29",
   "minimum_chrome_version": "116",
-  "description": "Save web articles as PDF, EPUB, FB2, Markdown, or audio with automatic extraction, AI extraction, and translation.",
+  "description": "__MSG_extensionDescription__",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; base-uri 'self';"
   },

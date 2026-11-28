@@ -11,9 +11,13 @@ Salva gli articoli web in PDF, EPUB, FB2, Markdown o audio.
 3. Seleziona il formato di uscita e la modalità di estrazione.
 4. Fai clic su **Salva**.
 
+Alla prima apertura, leggi l’informativa sul trattamento dei dati e seleziona **Accetta e continua**.
+
 Anche il menu contestuale della pagina offre azioni di salvataggio. Per i PDF locali, consenti l’accesso ai file nelle impostazioni dell’estensione in Chrome oppure seleziona il file corrispondente quando richiesto. Lascia aperto il pannello dell’estensione se è necessario selezionare un file.
 
 Per gli articoli web, **Automatico** usa euristiche locali e i selettori disponibili nella cache. **AI Selector** chiede a un servizio IA i selettori CSS, poi estrae il contenuto corrispondente. **AI Extract** chiede al servizio di strutturare il contenuto. Per i PDF, Automatico estrae il livello di testo; le modalità IA elaborano le pagine renderizzate. **OCR (Tesseract)** riconosce localmente il testo di tutte le pagine del PDF.
+
+Apri il PDF scansionato in Chrome e scegli **OCR (Tesseract)** in **Impostazioni → Modalità estrazione**. Subito sotto, seleziona la lingua del documento in **Lingua di origine**. Per tradurre il testo riconosciuto, scegli separatamente la **Lingua obiettivo**.
 
 Per esportare video di YouTube e Vimeo servono i sottotitoli e una chiave API del servizio IA selezionato per gli articoli. Vale anche in modalità **Automatico**.
 

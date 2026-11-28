@@ -44,6 +44,8 @@ log('[ClipAIble Popup] Starting imports', { timestamp: Date.now() });
 
 import { encryptApiKey, decryptApiKey, maskApiKey, isEncrypted, isMaskedKey } from '../scripts/utils/encryption.js';
 import { t, tSync, getUILanguage, setUILanguage, UI_LOCALES } from '../scripts/locales.js';
+import { hasPrivacyConsent } from '../scripts/privacy-consent.js';
+import { showPrivacyConsent } from './utils/privacy-consent.js';
 import { log, logWarn, logDebug } from '../scripts/utils/logging.js';
 import { enhancedLogError, initGlobalErrorHandlers } from './utils/error-handling.js';
 import { initPdfFileSelectionHandler } from './utils/pdf-dialog.js';
@@ -170,6 +172,8 @@ const elements = {
   toggleStats: null,
   statsPanel: null,
   modeSelect: null,
+  pdfOcrLanguage: null,
+  pdfOcrLanguageGroup: null,
   modeHint: null,
   useCache: null,
   useCacheGroup: null,
@@ -316,6 +320,15 @@ function applyTheme() {
 
 // Initialize popup
 async function init() {
+  if (!(await hasPrivacyConsent())) {
+    await showPrivacyConsent(initPopup);
+    return;
+  }
+  await initPopup();
+}
+
+async function initPopup() {
+  delete document.body.dataset.privacyGate;
   log('popup.js: init() started');
   connectPopupOpenPort();
   
@@ -481,6 +494,7 @@ function initAllCustomSelects() {
   const selectIds = [
     'apiProviderSelect',
     'modeSelect',
+    ELEMENT_IDS.PDF_OCR_LANGUAGE,
     'mainFormatSelect',
     'audioProvider',
     'qwenModel',

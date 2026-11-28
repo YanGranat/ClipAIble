@@ -1,9 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { deleteHistoryItem, getFormattedStats, loadStats, recordSave } from '../../scripts/stats/index.js';
+import { deleteHistoryItem, getFormattedStats, loadStats, protectStoredStats, recordSave } from '../../scripts/stats/index.js';
 import { exportSettings, importSettings } from '../../scripts/settings/import-export.js';
 import { routeMessage } from '../../scripts/message-handlers/index.js';
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/security/key-store.js', () => import('../helpers/installation-key.js'));
 let stored;
 beforeEach(() => {
   stored = {};
@@ -31,6 +32,19 @@ it('preserves valid legacy format counters and history entries', async () => {
   await expect(loadStats()).resolves.toMatchObject(stored.extension_stats);
 });
 
+it('encrypts a retained history and keeps it readable after migration', async () => {
+  const saved = { title: 'Earlier document', url: 'https://example.net/' + 'record-item/'.repeat(14000),
+    format: 'pdf', date: 1700000000000, processingTime: 250 };
+  stored.extension_stats = { totalSaved: 1, history: [saved] };
+  await protectStoredStats();
+  const protectedValue = stored.extension_stats;
+  expect(protectedValue).toMatch(/^ENC:v2:[a-zA-Z0-9+/=]+$/);
+  expect(protectedValue).not.toContain(saved.title);
+  expect((await loadStats()).history).toEqual([saved]);
+  await protectStoredStats();
+  expect(stored.extension_stats).toBe(protectedValue);
+});
+
 const article = title => ({ title, url: 'https://example.com/', format: 'pdf', processingTime: 50, date: 100 });
 const importHistory = (dataMode = 'replace') => new Promise(resolve => {
   routeMessage({
@@ -51,10 +65,10 @@ it('retains only history fields the extension uses when importing and exporting 
   const statistics = { totalSaved: 1, history: [imported] };
   await addSnapshot(statistics);
   await addSnapshot(statistics);
-  expect(stored.extension_stats.history).toEqual([row]);
+  expect((await loadStats()).history).toEqual([row]);
   expect(JSON.parse((await exportSettings(true)).data).statistics.history).toEqual([row]);
   await deleteHistoryItem(row);
-  expect(stored.extension_stats.history).toEqual([]);
+  expect((await loadStats()).history).toEqual([]);
 });
 
 it('adds unique recent saves without adding overlapping snapshot totals', async () => {
@@ -64,7 +78,7 @@ it('adds unique recent saves without adding overlapping snapshot totals', async 
     topSites: { 'example.net': 1 }, totalProcessingTime: 300, lastSaved: original.date, history: [original] };
   const backup = { totalSaved: 81, history: [added, original, added] };
   await expect(addSnapshot(backup)).resolves.toMatchObject({ statsImported: true });
-  expect(stored.extension_stats).toMatchObject({ totalSaved: 2, byFormat: { pdf: 1, markdown: 1 },
+  expect(await loadStats()).toMatchObject({ totalSaved: 2, byFormat: { pdf: 1, markdown: 1 },
     byMonth: { '2025-03': 1, '2025-04': 1 }, topSites: { 'example.net': 2 }, totalProcessingTime: 600,
     lastSaved: added.date, history: [added, original] });
   const snapshot = structuredClone(stored.extension_stats);
@@ -78,22 +92,19 @@ it('keeps independent saves of the same URL and deduplicates repeat legacy recor
   const second = { ...first, id: 'second' };
   stored.extension_stats = { totalSaved: 1, history: [legacy] };
   await addSnapshot({ totalSaved: 3, history: [first, second, legacy] });
-  expect(stored.extension_stats.history).toEqual([first, second, legacy]);
-  expect(stored.extension_stats.totalSaved).toBe(3);
+  expect(await loadStats()).toMatchObject({ history: [first, second, legacy], totalSaved: 3 });
 });
 
 it('opens a full snapshot on a clean profile and avoids inflating previously counted history', async () => {
   const recent = historyRow('recent', 80);
   const older = historyRow('older', 55);
   await addSnapshot({ totalSaved: 90, history: [recent], lastSaved: recent.date });
-  expect(stored.extension_stats.totalSaved).toBe(90);
+  expect((await loadStats()).totalSaved).toBe(90);
   await addSnapshot({ totalSaved: 91, history: [recent, older] });
-  expect(stored.extension_stats.history).toEqual([recent, older]);
-  expect(stored.extension_stats.totalSaved).toBe(90);
+  expect(await loadStats()).toMatchObject({ history: [recent, older], totalSaved: 90 });
   await deleteHistoryItem(recent);
   await addSnapshot({ totalSaved: 91, history: [recent, older] });
-  expect(stored.extension_stats.history).toEqual([recent, older]);
-  expect(stored.extension_stats.totalSaved).toBe(90);
+  expect(await loadStats()).toMatchObject({ history: [recent, older], totalSaved: 90 });
 });
 
 it('preserves the recent history window without counting discarded rows', async () => {
@@ -102,11 +113,10 @@ it('preserves the recent history window without counting discarded rows', async 
   const fresh = historyRow('fresh', 300);
   const discarded = historyRow('discarded', 100);
   await addSnapshot({ totalSaved: 2, history: [fresh, discarded] });
-  expect(stored.extension_stats.history).toEqual([fresh, ...history.slice(0, 49)]);
-  expect(stored.extension_stats.totalSaved).toBe(51);
+  expect(await loadStats()).toMatchObject({ history: [fresh, ...history.slice(0, 49)], totalSaved: 51 });
   await deleteHistoryItem(fresh);
   await addSnapshot({ totalSaved: 2, history: [fresh, discarded] });
-  expect(stored.extension_stats.totalSaved).toBe(51);
+  expect((await loadStats()).totalSaved).toBe(51);
 });
 
 it('preserves existing data if a malformed statistics section was selected for replacement', async () => {
@@ -166,4 +176,10 @@ it('preserves history after a temporary read failure and records a later export'
   const stats = await loadStats();
   expect(stats.history.map(item => item.title)).toEqual(['Next export', 'Original']);
   expect(stats.totalSaved).toBe(2);
+});
+
+it('does not record browsing activity when the statistics setting cannot be read', async () => {
+  chrome.storage.local.get.mockRejectedValueOnce(new Error('Temporary storage error'));
+  await expect(recordSave(article('Unrecorded export'))).resolves.toBeNull();
+  expect(stored).not.toHaveProperty('extension_stats');
 });

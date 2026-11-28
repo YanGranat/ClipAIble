@@ -95,6 +95,7 @@ describe('diagnostic data privacy', () => {
     ['legacy key', 'sk-' + 'samplekey1234567890'.repeat(2), value => value],
     ['project key', 'sk-proj-' + 'sample-key_1234567890'.repeat(2), value => value],
     ['Google key', 'AIza' + 'sample-key_1234567890'.repeat(2), value => value],
+    ['Google auth key', 'AQ.' + 'example-diagnostic-token_'.repeat(2), value => value],
     ['bearer token', 'sample-bearer-token-1234567890', value => `Bearer ${value}`],
     ['named token', 'sample-access-token-1234567890', value => `access_token="${value}"`],
     ['JSON API key', 'sample-json-key-1234567890', value => JSON.stringify({ api_key: value })],

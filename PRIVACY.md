@@ -6,6 +6,8 @@ ClipAIble processes selected web pages, video subtitles, and PDFs in the browser
 
 ClipAIble uses this data to provide and support the features described in this policy. Its use of user data complies with the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
 
+The extension shows a data notice and asks for your agreement before processing a source. It stores your response on this device.
+
 ## Local data
 
 The extension uses Chrome extension storage, IndexedDB, and local model caches for:
@@ -16,7 +18,7 @@ The extension uses Chrome extension storage, IndexedDB, and local model caches f
 - Usage statistics and saved-item history, including page titles and URLs. Collection is enabled by default. To stop recording new entries, turn off **Enable statistics collection** in **Statistics**.
 - Cached content selectors and downloaded local speech models.
 
-API keys are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. Older encrypted settings are migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.
+API keys, usage statistics, and saved-item history are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. Existing data is migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.
 
 ## External requests
 

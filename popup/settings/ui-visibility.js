@@ -27,8 +27,13 @@ export function initUIVisibility(deps) {
   // Update mode hint text
   async function updateModeHint() {
     const mode = elements.modeSelect.value;
+    if (elements.pdfOcrLanguageGroup) {
+      const ocrOption = elements.modeSelect.querySelector('option[value="ocr"]');
+      elements.pdfOcrLanguageGroup.classList.toggle('hidden', mode !== 'ocr' || ocrOption?.disabled !== false);
+    }
     updateAbstractVisibility();
     const langCode = await getUILanguage();
+    if (elements.modeSelect.value !== mode) return;
     const locale = UI_LOCALES[langCode] || UI_LOCALES.en;
     
     if (mode === 'ocr') {

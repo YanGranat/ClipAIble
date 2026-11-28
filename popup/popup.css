@@ -204,6 +204,38 @@ html[data-theme="light"]::-webkit-scrollbar-corner {
   overflow-x: hidden;
 }
 
+#privacyConsent,
+body[data-privacy-gate] .container > :not(#privacyConsent) {
+  display: none;
+}
+
+body[data-privacy-gate="required"] #privacyConsent {
+  display: block;
+  padding: 4px 4px 12px;
+  color: var(--text-primary);
+}
+
+#privacyConsent h1 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+#privacyConsent p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#privacyConsent a {
+  color: var(--accent-primary);
+  font-size: 13px;
+}
+
+#privacyConsent .btn {
+  width: 100%;
+  margin-top: 16px;
+}
+
 /* Header */
 .header {
   margin-bottom: 12px;

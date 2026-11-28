@@ -9,11 +9,12 @@ import { promisify } from 'util';
 import { createHash } from 'node:crypto';
 import JSZip from './lib/jszip-wrapper.js';
 import { OCR_RUNTIME_ASSETS } from './build-offscreen.js';
+import { PDF_OCR_LANGUAGE_LABELS } from './scripts/offscreen/pdf/ocr-languages.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const execFileAsync = promisify(execFile);
 const runtimeFiles = ['manifest.json', 'offscreen.html', 'offscreen.js', 'README.md', 'PRIVACY.md', 'PERMISSIONS.md', 'LICENSE', 'docs/technical-overview.md'];
-const runtimeDirectories = ['icons', 'popup', 'scripts', 'config', 'print', 'lib'];
+const runtimeDirectories = ['_locales', 'icons', 'popup', 'scripts', 'config', 'print', 'lib'];
 const sourceFiles = [
   ...runtimeFiles, '.gitattributes', '.gitignore', 'package.json', 'package-lock.json',
   'build-extraction.js', 'build-offscreen.js', 'build-piper.js', 'build-tts-worker.js',
@@ -153,10 +154,10 @@ async function createArchive() {
     );
     await copyRuntimeLibraries(stagingDirectory);
     for (const filename of [
-      'manifest.json', 'scripts/background.js', 'popup/popup.html', 'print/print.html',
+      'manifest.json', '_locales/' + manifest.default_locale + '/messages.json', 'scripts/background.js', 'popup/popup.html', 'print/print.html',
       'dist/offscreen-bundle.js', 'dist/tts-worker-bundle.js', ...ORT_RUNTIME_FILES.map(filename => 'lib/' + filename),
       ...Object.keys(OCR_RUNTIME_ASSETS).map(filename => 'dist/ocr/' + filename),
-      'lib/ocr/eng.traineddata.gz', 'lib/ocr/rus.traineddata.gz', 'lib/ocr/ukr.traineddata.gz',
+      ...Object.keys(PDF_OCR_LANGUAGE_LABELS).map(language => 'lib/ocr/' + language + '.traineddata.gz'),
       'lib/piper-wasm/piper_phonemize.data', 'lib/piper-wasm/piper_phonemize.wasm'
     ]) await fs.access(path.join(stagingDirectory, filename));
     await createZip(stagingDirectory, outputPath);

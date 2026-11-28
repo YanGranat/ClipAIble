@@ -10,7 +10,7 @@ import { embedImages } from '../utils/images.js';
 import { buildHtmlForPdf, applyCustomStyles } from './html-builder.js';
 import { putPrintJob, removePrintJob } from '../api/print-storage.js';
 import { downloadBlob } from '../api/blob-download.js';
-import { closeOwnedPrintTab } from '../api/print-lifecycle.js';
+import { closeOwnedPrintTab, getPrintTabJobId } from '../api/print-lifecycle.js';
 import { getPdfMetadata } from '../api/pdf-offscreen.js';
 import { formatDateForDisplay } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
@@ -344,13 +344,9 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
   
   try {
     if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab?.url) {
-      try {
-        const actual = new URL(tab.url);
-        const expected = new URL(chrome.runtime.getURL('print/print.html'));
-        if (actual.protocol === expected.protocol && actual.host === expected.host && actual.pathname === expected.pathname) ownedJobId = actual.searchParams.get('job');
-      } catch {}
+    ownedJobId = await getPrintTabJobId(tabId);
+    if (!ownedJobId) {
+      throw Object.assign(new Error('The print tab is unavailable'), { translationKey: 'errorPdfGenerationFailed' });
     }
     if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
     // Attach debugger to the tab
@@ -358,6 +354,9 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
     await chrome.debugger.attach(debuggee, '1.3');
     attached = true;
     log('Debugger attached');
+    if (await getPrintTabJobId(tabId) !== ownedJobId) {
+      throw Object.assign(new Error('The print tab changed'), { translationKey: 'errorPdfGenerationFailed' });
+    }
     
     // Calculate page size
     const paperWidth = 8.27; // A4 width in inches

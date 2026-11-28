@@ -7,6 +7,7 @@ import { handleDeleteHistoryItem } from '../../scripts/message-handlers/stats.js
 
 vi.mock('../../scripts/locales.js', async importOriginal => ({ ...(await importOriginal()), getUILanguage: vi.fn(async () => 'en') }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
+vi.mock('../../scripts/utils/security/key-store.js', () => import('../helpers/installation-key.js'));
 
 describe('statistics rendering', () => {
   let dom;

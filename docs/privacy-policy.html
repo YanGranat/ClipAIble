@@ -141,6 +141,7 @@
         <p>Last updated: November 2026</p>
         <p>ClipAIble processes selected web pages, video subtitles, and PDFs in the browser and through the external services used by enabled features.</p>
         <p>ClipAIble uses this data to provide and support the features described in this policy. Its use of user data complies with the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
+        <p>The extension shows a data notice and asks for your agreement before processing a source. It stores your response on this device.</p>
         <h2>Local data</h2>
         <p>The extension uses Chrome extension storage, IndexedDB, and local model caches for:</p>
         <ul>
@@ -150,7 +151,7 @@
             <li>Usage statistics and saved-item history, including page titles and URLs. Collection is enabled by default. To stop recording new entries, turn off <strong>Enable statistics collection</strong> in <strong>Statistics</strong>.</li>
             <li>Cached content selectors and downloaded local speech models.</li>
         </ul>
-        <p>API keys are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. Older encrypted settings are migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.</p>
+        <p>API keys, usage statistics, and saved-item history are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. Existing data is migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.</p>
         <h2>External requests</h2>
         <p>Custom AI prompts are sent to the provider when the corresponding feature runs.</p>
         <p>AI extraction, translation, summaries, and key claims send the required page content and metadata to the selected AI service. Depending on the extraction mode, this can include page HTML, extracted text, or rendered PDF pages. For YouTube exports, the selected AI service can receive the title and description to help select a subtitle track. For YouTube and Vimeo, it receives the subtitles to structure an article.</p>

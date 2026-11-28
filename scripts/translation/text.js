@@ -19,6 +19,7 @@ import { getOpenAIRequestConfig } from '../api/openai.js';
 import { getGrokRequestConfig } from '../api/grok.js';
 import { getOpenRouterRequestConfig } from '../api/openrouter.js';
 import { imageCaptionItem, verifiedTableLayout, synchronizeTableAliases } from '../generation/document-content.js';
+import { isPrivateUrlReference } from '../extraction/html-utils.js';
 
 async function checkActive(options) {
   if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : new DOMException('Translation cancelled', 'AbortError');
@@ -39,19 +40,21 @@ function sourceFragmentAttribute(token, attribute) {
 
 function withSourceFragments(token, original = null) {
   if (token.type !== 'tag' || token.closing) return token.raw;
-  const originals = original?.attrs || [];
-  const link = original?.name === 'a' && originals.find(attribute => attribute.name === 'href');
-  const fragmentLink = link && decodeEntities(link.value).includes('#') ? link : null;
+  const source = original ?? token;
+  const originals = source.attrs;
+  const link = source.name === 'a' && originals.find(attribute => attribute.name === 'href');
+  const href = link && decodeEntities(link.value);
+  const localLink = href && (href.includes('#') || isPrivateUrlReference(href)) ? link : null;
   let result = token.raw;
   for (const attribute of token.attrs.slice().reverse()) {
-    if (sourceFragmentAttribute(token, attribute) || (fragmentLink && attribute.name === 'href')) {
+    if (sourceFragmentAttribute(token, attribute) || (localLink && attribute.name === 'href')) {
       result = result.slice(0, attribute.start) + result.slice(attribute.end);
     }
   }
   if (!original) return result;
   const attributes = new Map();
   for (const attribute of originals) {
-    if ((sourceFragmentAttribute(original, attribute) || attribute === fragmentLink) && !attributes.has(attribute.name)) {
+    if ((sourceFragmentAttribute(original, attribute) || attribute === localLink) && !attributes.has(attribute.name)) {
       attributes.set(attribute.name, decodeEntities(attribute.value));
     }
   }
@@ -63,7 +66,7 @@ function cleanTranslationHtml(text) {
   return tokenizeHtml(text).map(token => withSourceFragments(token)).join('');
 }
 
-/** Anchor identity belongs to the source. Restore it only when the markup still corresponds. */
+/** Keep source anchor IDs and restricted link destinations local. */
 function restoreTranslationFragments(text, original) {
   const sourceTags = tokenizeHtml(original).filter(token => token.type === 'tag');
   const tokens = tokenizeHtml(text);

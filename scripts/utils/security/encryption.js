@@ -114,6 +114,29 @@ async function getLegacyEncryptionKey() {
 const ENCRYPTION_PREFIX = 'ENC:';
 const CURRENT_ENCRYPTION_PREFIX = 'ENC:v2:';
 
+/** Encrypt a local record with the non-extractable key of this installation. */
+export async function encryptLocalData(plaintext) {
+  const key = await getInstallationKey(true);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
+  const combined = new Uint8Array(iv.length + encrypted.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(encrypted), iv.length);
+  let binary = '';
+  for (let offset = 0; offset < combined.length; offset += 0x8000) {
+    binary += String.fromCharCode(...combined.subarray(offset, offset + 0x8000));
+  }
+  return CURRENT_ENCRYPTION_PREFIX + btoa(binary);
+}
+
+/** Read a local record only if it authenticates with this installation's key. */
+export async function decryptLocalData(value) {
+  if (typeof value !== 'string' || !value.startsWith(CURRENT_ENCRYPTION_PREFIX)) {
+    throw new TypeError('Invalid encrypted local data');
+  }
+  return decryptStoredValue(value);
+}
+
 /**
  * Check if string is encrypted (base64 format with specific pattern)
  * Supports both new format (with ENC: prefix) and old format (backward compatibility)
@@ -163,25 +186,7 @@ export async function encryptApiKey(plaintext) {
   }
 
   try {
-    const key = await getInstallationKey(true);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(plaintext);
-
-    const encrypted = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      key,
-      encoded
-    );
-
-    // Combine IV + encrypted data
-    const combined = new Uint8Array(iv.length + encrypted.byteLength);
-    combined.set(iv, 0);
-    combined.set(new Uint8Array(encrypted), iv.length);
-
-    // Convert to base64 for storage
-    const base64 = btoa(String.fromCharCode(...combined));
-    // Add prefix marker for better validation
-    return CURRENT_ENCRYPTION_PREFIX + base64;
+    return await encryptLocalData(plaintext);
   } catch (error) {
     logError('Encryption failed', error);
     throw new Error(`Failed to encrypt API key: ${error.message}`);

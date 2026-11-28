@@ -9,6 +9,7 @@ import { t, tSync, getUILanguage, UI_LOCALES } from '../scripts/locales.js';
 import { log, logError, logWarn } from '../scripts/utils/logging.js';
 import { CONFIG } from '../scripts/utils/config.js';
 import { isPdfTab } from '../scripts/utils/pdf.js';
+import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 import { resolveStoredModelSelection } from '../scripts/utils/model-catalog.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, IMAGE_TRANSLATION_PROVIDERS, readGeminiImageModel } from '../scripts/api/image-translation-catalog.js';
 import { refreshCustomSelectSelection } from './utils/custom-select.js';
@@ -138,6 +139,7 @@ export function initSettings(deps) {
         STORAGE_KEYS.HIDDEN_MODELS,
         STORAGE_KEYS.MODE,
         STORAGE_KEYS.PDF_OCR,
+        STORAGE_KEYS.PDF_OCR_LANGUAGE,
         STORAGE_KEYS.USE_CACHE,
         STORAGE_KEYS.ENABLE_CACHE,
         STORAGE_KEYS.ENABLE_STATS,
@@ -336,6 +338,10 @@ export function initSettings(deps) {
         /** @type {HTMLOptionElement} */ (pdfOcrOption).disabled = !available;
         if (available && result[STORAGE_KEYS.PDF_OCR] === true) elements.modeSelect.value = 'ocr';
         refreshCustomSelectSelection(elements.modeSelect);
+      }
+      if (elements.pdfOcrLanguage) {
+        elements.pdfOcrLanguage.value = normalizePdfOcrLanguage(result[STORAGE_KEYS.PDF_OCR_LANGUAGE]);
+        refreshCustomSelectSelection(elements.pdfOcrLanguage);
       }
       
       // Default: enabled (true) - cache selectors by default

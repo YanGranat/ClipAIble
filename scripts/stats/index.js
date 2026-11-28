@@ -10,6 +10,7 @@
 import { log, logError } from '../utils/logging.js';
 import { getUILanguage, tSync } from '../locales.js';
 import { stripHtml } from '../utils/html.js';
+import { decryptLocalData, encryptLocalData } from '../utils/encryption.js';
 
 const STORAGE_KEY = 'extension_stats';
 const HISTORY_LIMIT = 50;
@@ -98,7 +99,8 @@ export async function loadStats() {
  */
 async function saveStats(stats) {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEY]: stats });
+    const encrypted = await encryptLocalData(JSON.stringify(stats));
+    await chrome.storage.local.set({ [STORAGE_KEY]: encrypted });
   } catch (error) {
     logError('Failed to save stats', error);
     throw error; // Re-throw to let caller handle it
@@ -107,11 +109,22 @@ async function saveStats(stats) {
 
 async function readStats(forBackup = false) {
   const result = await chrome.storage.local.get([STORAGE_KEY]);
-  const value = result[STORAGE_KEY];
+  const stored = result[STORAGE_KEY];
+  const value = typeof stored === 'string' ? JSON.parse(await decryptLocalData(stored)) : stored;
   if (forBackup && value != null && (typeof value !== 'object' || Array.isArray(value))) {
     throw new TypeError('Invalid stored statistics');
   }
   return normalizeStats(value);
+}
+
+/** Protect a retained legacy snapshot without overwriting an unreadable record. */
+export function protectStoredStats() {
+  return mutateStats(async () => {
+    const { [STORAGE_KEY]: stored } = await chrome.storage.local.get([STORAGE_KEY]);
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      await saveStats(normalizeStats(stored));
+    }
+  });
 }
 
 export function replaceStats(value) {
@@ -210,25 +223,13 @@ async function recordSaveUnlocked(data) {
   try {
     const { title, url, format, processingTime } = data;
     
-    // Check if statistics collection is enabled
-    try {
-      const settingsResult = await chrome.storage.local.get(['enable_statistics']);
-      const enableStats = settingsResult.enable_statistics;
-      
-      // If explicitly disabled, don't record stats
-      if (enableStats === false) {
-        log('Statistics collection disabled, skipping recordSave');
-        return null;
-      }
-      
-      // If undefined/null, default to enabled (backward compatibility)
-      // This allows existing users to continue collecting stats until they explicitly disable
-    } catch (error) {
-      logError('Failed to check enable_statistics setting', error);
-      // On error, continue with recording (fail-safe)
+    const { enable_statistics: enabled } = await chrome.storage.local.get(['enable_statistics']);
+    if (enabled === false) {
+      log('Statistics collection disabled, skipping recordSave');
+      return null;
     }
     
-    log(`📊 Recording statistics: ${format.toUpperCase()} saved`, { title, processingTime: `${(processingTime / 1000).toFixed(1)}s` });
+    log(`Recording statistics: ${format.toUpperCase()} saved`, { processingTime: `${(processingTime / 1000).toFixed(1)}s` });
     
     const stats = await readStats();
     
@@ -251,7 +252,7 @@ async function recordSaveUnlocked(data) {
     
     await saveStats(stats);
     
-    log('Stats updated successfully', { totalSaved: stats.totalSaved, format, domain: item.domain });
+    log('Stats updated successfully', { totalSaved: stats.totalSaved, format });
     
     return stats;
   } catch (error) {

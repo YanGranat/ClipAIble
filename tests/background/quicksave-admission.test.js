@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleQuickSave } from '../../scripts/background/quicksave.js';
+import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 const mocks = vi.hoisted(() => ({
   state: { isProcessing: false, error: null }, error: vi.fn(), notice: vi.fn(),
   extract: vi.fn(), prepare: vi.fn()
@@ -9,17 +10,29 @@ vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn() }));
 vi.mock('../../scripts/background/notifications.js', () => ({ createNotification: vi.fn() }));
 vi.mock('../../scripts/utils/processing-helpers.js', () => ({ showQuickSaveNotification: mocks.notice,
   extractPageContent: mocks.extract, prepareQuickSaveProcessingData: mocks.prepare, handleQuickSaveError: mocks.error }));
-beforeEach(() => {
+beforeEach(async () => {
   mocks.state = { isProcessing: false, error: null };
   vi.clearAllMocks();
   mocks.notice.mockResolvedValue(undefined);
   mocks.error.mockResolvedValue(undefined);
   mocks.extract.mockResolvedValue({ url: 'https://example.org/article', tabId: 8 });
   mocks.prepare.mockResolvedValue({ url: 'https://example.org/article', outputFormat: 'markdown' });
+  await acceptPrivacyDisclosure();
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('Quick Save admission', () => {
+  it('requires consent before any source capture and gives a next action', async () => {
+    await chrome.storage.local.remove('privacy_consent_version');
+    const start = vi.fn();
+    await handleQuickSave('markdown', start, 8);
+    expect(mocks.notice).not.toHaveBeenCalled();
+    expect(mocks.extract).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledWith(
+      expect.objectContaining({ translationKey: 'privacyConsentRequired' }), expect.any(Function)
+    );
+  });
   it('awaits and handles an asynchronous processing admission failure', async () => {
     let rejectAdmission, finished = false;
     const admission = new Promise((_, reject) => { rejectAdmission = reject; });

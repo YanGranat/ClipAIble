@@ -2,6 +2,7 @@
 import { PROMPTS, PROMPT_IDS, PROMPT_STORAGE_KEYS, PROMPT_STORAGE_PREFIX, readPromptOverrides, validatePrompt, withPromptStorageLock } from '../scripts/settings/prompt-catalog.js';
 import { getUILanguage, getLocaleTag, tSync } from '../scripts/locales.js';
 import { getPromptDisplayName } from '../scripts/settings/advanced-locales.js';
+import { hasPrivacyConsent } from '../scripts/privacy-consent.js';
 
 /** @typedef {import('../scripts/settings/prompt-catalog.js').PromptId} PromptId */
 const node = (id) => document.getElementById(id);
@@ -251,6 +252,10 @@ applyTheme();
 
 async function init() {
   await localize();
+  if (!(await hasPrivacyConsent())) {
+    feedback('privacyConsentRequired', 'error');
+    return;
+  }
   try {
     const snapshot = await chrome.storage.local.get([...PROMPT_STORAGE_KEYS, 'popup_theme']);
     theme = snapshot.popup_theme ?? 'auto';

@@ -52,10 +52,14 @@ it('preserves a failed key and retries migration without re-encrypting an accept
   expect(data).toMatchObject({ openai_api_key: 'ENC:unit:example-primary-key', claude_api_key: 'ENC:unit:example-secondary-key', use_selector_cache: false, enable_selector_caching: false });
 });
 
-it('drains both startup phases before reporting a failure and permitting a retry', async () => {
+it('drains startup phases before reporting a failure and permitting a retry', async () => {
   const error = new Error('Migration read unavailable');
-  let releaseDefaults, finished = false;
-  storage.get.mockImplementation(keys => keys.includes('openai_api_key') ? Promise.reject(error) : new Promise(resolve => { releaseDefaults = resolve; }));
+  let releaseDefaults, releaseStatistics, finished = false;
+  storage.get.mockImplementation(keys => {
+    if (keys.includes('openai_api_key')) return Promise.reject(error);
+    if (keys.includes('extension_stats')) return new Promise(resolve => { releaseStatistics = resolve; });
+    return new Promise(resolve => { releaseDefaults = resolve; });
+  });
   const result = runInitialization().catch(error => { finished = true; return error; });
   await Promise.resolve();
   await Promise.resolve();
@@ -63,6 +67,9 @@ it('drains both startup phases before reporting a failure and permitting a retry
   expect(finished).toBe(false);
   expect(typeof releaseDefaults).toBe('function');
   releaseDefaults(structuredClone(data));
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  releaseStatistics({});
   expect(await result).toBe(error);
   expect(finished).toBe(true);
 });

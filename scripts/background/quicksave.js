@@ -11,6 +11,7 @@ import {
 } from '../utils/processing-helpers.js';
 import { createNotification } from './notifications.js';
 import { tSync } from '../locales.js';
+import { requirePrivacyConsent } from '../privacy-consent.js';
 
 /**
  * Handle quick save from context menu
@@ -20,15 +21,14 @@ import { tSync } from '../locales.js';
  * @returns {Promise<void>}
  */
 export async function handleQuickSave(outputFormat, startArticleProcessing, tabId = null) {
-  log('Quick save triggered', { outputFormat, tabId });
-  
-  const state = getProcessingState();
-  if (state.isProcessing) {
-    log('Already processing, ignoring quick save');
-    return;
-  }
-  
   try {
+    await requirePrivacyConsent();
+    log('Quick save triggered', { outputFormat, tabId });
+    if (getProcessingState().isProcessing) {
+      log('Already processing, ignoring quick save');
+      return;
+    }
+
     await showQuickSaveNotification(outputFormat, createNotification);
     // Extract page content - use provided tabId if available (from context menu)
     const pageData = await extractPageContent(tabId);
@@ -46,6 +46,14 @@ export async function handleQuickSave(outputFormat, startArticleProcessing, tabI
     }
     
   } catch (error) {
+    if (error?.translationKey === 'privacyConsentRequired' && chrome.action?.openPopup) {
+      try {
+        await chrome.action.openPopup();
+        return;
+      } catch {
+        // Older Chrome versions may restrict programmatic popup access.
+      }
+    }
     await handleQuickSaveError(error, createNotification);
   }
 }

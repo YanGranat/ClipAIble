@@ -3,6 +3,7 @@ import { loadStats, deleteHistoryItem, recordSave, clearStats } from '../../scri
 import { handleDeleteHistoryItem } from '../../scripts/message-handlers/stats.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logError: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn() }));
+vi.mock('../../scripts/utils/security/key-store.js', () => import('../helpers/installation-key.js'));
 
 const item = (title, id) => ({ title, id, url: `https://example.org/${title}`, format: 'markdown', date: 100, processingTime: 0, domain: 'example.org' });
 

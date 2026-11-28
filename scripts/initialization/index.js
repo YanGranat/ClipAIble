@@ -6,6 +6,7 @@
 import { log, logError } from '../utils/logging.js';
 import { encryptApiKey, isMaskedKey, withApiKeyStorageLock } from '../utils/encryption.js';
 import { OPENROUTER_KEY_SLOTS, OPENROUTER_KEY_STORAGE_FIELDS, planOpenRouterKeySeparation } from '../utils/storage/openrouter-key-slots.js';
+import { protectStoredStats } from '../stats/index.js';
 
 /**
  * Migrate existing plain text API keys to encrypted format
@@ -148,7 +149,11 @@ export async function runInitialization() {
   if (typeof chrome.storage.local.setAccessLevel === 'function') {
     await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   }
-  const phases = await Promise.allSettled([migrateApiKeys(), initializeDefaultSettings()]);
+  const phases = await Promise.allSettled([
+    migrateApiKeys(),
+    initializeDefaultSettings(),
+    protectStoredStats().catch(error => logError('Could not protect existing statistics', error))
+  ]);
   const failure = phases.find(phase => phase.status === 'rejected');
   if (failure) throw failure.reason;
 }

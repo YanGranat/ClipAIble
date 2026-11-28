@@ -12,6 +12,7 @@ import { GEMINI_IMAGE_MODELS, IMAGE_TRANSLATION_PROVIDERS, OPENROUTER_IMAGE_MODE
 import { PROMPT_IDS, PROMPT_STORAGE_KEYS, PROMPT_STORAGE_PREFIX, validatePrompt, withPromptStorageLock } from './prompt-catalog.js';
 import { OPENROUTER_TTS_MODELS, getOpenRouterTtsModel, findOpenRouterTtsVoice, resolveGoogleTtsModel } from '../api/tts-catalog.js';
 import { OPENROUTER_SPEECH_SETTINGS_KEY, readOpenRouterSpeechProfiles } from '../api/openrouter-speech-options.js';
+import { DEFAULT_PDF_OCR_LANGUAGE, PDF_OCR_LANGUAGE_LABELS } from '../offscreen/pdf/ocr-languages.js';
 import { OPENROUTER_KEY_SLOTS } from '../utils/storage/openrouter-key-slots.js';
 
 /** Keep missing and empty settings unchanged when transferring a backup. */
@@ -79,6 +80,7 @@ const STORAGE_KEYS_TO_EXPORT = [
   'hidden_models',
   'extraction_mode',
   'pdf_ocr',
+  'pdf_ocr_language',
   'use_selector_cache',
   'enable_selector_caching',
   'enable_statistics',
@@ -352,6 +354,7 @@ async function importSettingsLocked(jsonData, options) {
       openrouter_tts_voice: [...new Set(OPENROUTER_TTS_MODELS.flatMap(entry => entry.voices.map(voice => voice.id)))],
       audio_provider: ['offline', 'supertonic', 'openai', 'elevenlabs', 'google', 'openrouter', 'qwen', 'respeecher'],
       extraction_mode: ['automatic', 'selector', 'extract'],
+      pdf_ocr_language: [DEFAULT_PDF_OCR_LANGUAGE, ...Object.keys(PDF_OCR_LANGUAGE_LABELS)],
       page_mode: ['single', 'multi'],
       pdf_style_preset: ['light', 'dark', 'sepia', 'contrast', 'custom'],
       pdf_font_family: DOCUMENT_FONT_FAMILIES,

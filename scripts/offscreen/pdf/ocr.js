@@ -3,8 +3,8 @@ import { CONFIG } from '../../utils/config.js';
 import { createPdfError } from '../../utils/pdf-errors.js';
 import { loadPdfDocument } from './core/pdf-loader.js';
 import { renderPdfPage } from './render-page.js';
-
-const LANGUAGES = ['eng', 'rus', 'ukr'];
+import { normalizePdfOcrLanguage } from './ocr-languages.js';
+import { DEFAULT_PDF_OCR_RENDER_SCALE, getPdfOcrRenderScale } from './ocr-render-scale.js';
 
 /** Send one command to the pinned Tesseract worker. */
 function request(worker, signal, action, jobId, payload) {
@@ -37,7 +37,8 @@ function request(worker, signal, action, jobId, payload) {
 }
 
 /** Read each full page from its rendered pixels. */
-export async function recognizePdfPages(url, pdfData, operation, onProgress) {
+export async function recognizePdfPages(url, pdfData, operation, onProgress, language = undefined) {
+  const languages = normalizePdfOcrLanguage(language).split('+');
   const { pdf, numPages, metadata } = await loadPdfDocument(url, pdfData, {
     signal: operation.signal, checkCancelled: operation.check
   });
@@ -51,15 +52,18 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress) {
     const langPath = chrome.runtime.getURL('lib/ocr');
     await run('load', { options: { corePath, lstmOnly: true, logging: false } });
     await run('loadLanguage', {
-      langs: LANGUAGES, options: { langPath, gzip: true, cacheMethod: 'none', lstmOnly: true }
+      langs: languages, options: { langPath, gzip: true, cacheMethod: 'none', lstmOnly: true }
     });
-    await run('initialize', { langs: LANGUAGES, oem: 1, config: {} });
+    await run('initialize', { langs: languages, oem: 1, config: {} });
     const content = [];
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
       operation.check();
       const page = await pdf.getPage(pageNum);
       try {
-        const rendered = await renderPdfPage(page, pageNum, 4, operation, false, undefined, 'image/png');
+        // Keep the established render scale for the combined language preset.
+        const scale = languages.length === 1
+          ? await getPdfOcrRenderScale(page, operation) : DEFAULT_PDF_OCR_RENDER_SCALE;
+        const rendered = await renderPdfPage(page, pageNum, scale, operation, false, undefined, 'image/png');
         if (!rendered) throw createPdfError('PDF page could not be rendered', 'errorPdfRenderFailed');
         const image = new Uint8Array(await rendered.blob.arrayBuffer());
         const result = await run('recognize', { image, options: {}, output: { text: true } });

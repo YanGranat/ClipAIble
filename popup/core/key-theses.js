@@ -404,6 +404,7 @@ export function initKeyTheses(deps) {
           provider,
           model,
           mode: elements.modeSelect.value,
+          ...(elements.modeSelect.value === 'ocr' ? { ocrLanguage: elements.pdfOcrLanguage?.value } : {}),
           useCache: elements.useCache.checked,
           tabId: tab.id,
           autoGenerateKeyTheses: true,

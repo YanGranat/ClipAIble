@@ -359,6 +359,22 @@ it('observes the current operation when the popup reopens with an independent pa
   }
 });
 
+it.each([['de', 'de'], ['ua', 'uk']])('restores %s for settings that render during startup', async (locale, languageTag) => {
+  const documentElement = { lang: 'en' };
+  vi.stubGlobal('document', { documentElement, getElementById: () => null });
+  const showModelStatus = () => formatMessage('supertonicModelMissing', documentElement.lang);
+  let status;
+  const refreshLocalization = vi.fn(() => { status = showModelStatus(); });
+  await finalizeInitialization({
+    settingsModule: { loadSettings: async () => { status = showModelStatus(); }, refreshLocalization },
+    uiModule: { applyLocalization: async () => { documentElement.lang = languageTag; }, applyTheme() {} },
+    handlersModule: { setupEventListeners() {} },
+    coreModule: { startStatePolling() {} }
+  }, () => {});
+  expect(refreshLocalization).toHaveBeenCalledExactlyOnceWith(languageTag);
+  expect(status).toBe(formatMessage('supertonicModelMissing', locale));
+});
+
 it('does not render or resume polling after its popup releases the timer owner', async () => {
   vi.useFakeTimers();
   try {

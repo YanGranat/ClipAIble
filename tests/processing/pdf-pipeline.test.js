@@ -53,6 +53,18 @@ async function settle(operation) {
 }
 
 describe('PDF pipeline integrity', () => {
+  it('passes the selected OCR source language independently of output translation', async () => {
+    const content = [{ type: 'paragraph', text: 'Text recognized by OCR.' }];
+    extractPdfContent.mockResolvedValue({ title: 'Scanned document', content });
+    const url = 'https://example.org/document.pdf';
+    const result = await processPdfDocument({ ...input, mode: 'ocr', ocrLanguage: 'jpn', language: 'en' }, url);
+    expect(result.content).toEqual(content);
+    expect(extractPdfContent).toHaveBeenCalledWith(url, pdfBytes, expect.objectContaining({
+      ocr: true, ocrLanguage: 'jpn', preserveImagePages: false
+    }));
+    expect(callAIWithImageAndHistory).not.toHaveBeenCalled();
+  });
+
   it.each(['selector', 'extract'])('uses visual extraction for the %s mode', async mode => {
     extractPdfContent.mockResolvedValue({ title: 'Document', content: [{ type: 'paragraph', text: 'Native text.' }] });
     await processPdfDocument({ ...input, mode }, 'https://example.org/document.pdf');

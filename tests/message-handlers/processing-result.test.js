@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleProcessArticle } from '../../scripts/message-handlers/processing.js';
 import { routeMessage } from '../../scripts/message-handlers/index.js';
+import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 import * as state from '../../scripts/state/processing.js';
 const mocks = vi.hoisted(() => ({ sizeValid: false }));
 
@@ -34,12 +35,15 @@ describe('processing admission responses', () => {
   it('reports the existing owner without invoking a second processor', async () => {
     mocks.sizeValid = true;
     await state.resetState();
+    await acceptPrivacyDisclosure();
     try {
       expect(await state.startProcessing()).toBe(true);
       const activeRunId = state.getProcessingRunId();
       const start = vi.fn(), send = vi.fn();
       routeMessage({ action: 'processArticle', data: {} }, { id: chrome.runtime.id, url: chrome.runtime.getURL('popup.html') }, send, { startArticleProcessing: start });
-      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ started: false, success: false, busy: true, activeRunId }));
+      await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ started: false, success: false, busy: true, activeRunId })
+      ));
       expect(start).not.toHaveBeenCalled();
       expect(state.getProcessingState()).toMatchObject({ processingRunId: activeRunId, isProcessing: true });
     } finally {

@@ -11,9 +11,13 @@ Enregistrez des articles web au format PDF, EPUB, FB2, Markdown ou audio.
 3. Choisissez le format de sortie et le mode d’extraction.
 4. Cliquez sur **Enregistrer**.
 
+À la première ouverture, lisez l’avis sur le traitement des données et sélectionnez **Accepter et continuer**.
+
 Le menu contextuel de la page propose aussi des actions d’enregistrement. Pour les PDF locaux, autorisez l’accès aux fichiers dans les paramètres de l’extension Chrome ou sélectionnez le fichier correspondant lorsque cela vous est demandé. Gardez le panneau de l’extension ouvert si une sélection de fichier est nécessaire.
 
 Pour les articles web, **Automatique** utilise des heuristiques locales et les sélecteurs disponibles en cache. **AI Selector** demande à un service d’IA des sélecteurs CSS, puis extrait le contenu correspondant. **AI Extract** demande au service de structurer le contenu. Pour les PDF, Automatique extrait la couche de texte ; les modes IA traitent les pages rendues. **OCR (Tesseract)** reconnaît localement le texte de toutes les pages du PDF.
+
+Ouvrez le PDF numérisé dans Chrome et choisissez **OCR (Tesseract)** dans **Paramètres → Mode d’extraction**. Juste en dessous, sélectionnez la langue du document dans **Langue source**. Pour traduire le texte reconnu, choisissez séparément la **Langue cible**.
 
 L’exportation de vidéos YouTube et Vimeo nécessite des sous-titres et une clé API du fournisseur d’IA choisi pour les articles. Cela s’applique aussi au mode **Automatique**.
 

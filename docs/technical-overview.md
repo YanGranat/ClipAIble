@@ -24,7 +24,7 @@ For web articles:
 - **AI Selector** uses cached CSS selectors when available and enabled. Otherwise, it asks the selected AI provider for selectors. ClipAIble extracts the matching content locally.
 - **AI Extract** asks the provider to produce structured content from page HTML, using chunks for large inputs.
 
-For PDFs, Automatic parses the text layer and layout with PDF.js. OCR renders every page with PDF.js and recognizes text with a bundled Tesseract worker. AI modes render pages with PDF.js and send them to an image-capable AI model. To open a local PDF, ClipAIble tries direct file access if Chrome allows it, then tries to read the PDF from the active tab before requesting the matching file in the popup. See the [PDF module](../scripts/offscreen/pdf/README.md).
+For PDFs, Automatic parses the text layer and layout with PDF.js. OCR renders every page with PDF.js and recognizes text on the device with a bundled Tesseract worker. **Source Language** selects the bundled recognition model or the default combined model set. **Target Language** controls optional translation of the recognized text. AI modes render pages with PDF.js and send them to an image-capable AI model. To open a local PDF, ClipAIble tries direct file access if Chrome allows it, then tries to read the PDF from the active tab before requesting the matching file in the popup. See the [PDF module](../scripts/offscreen/pdf/README.md).
 
 YouTube and Vimeo exports use the selected article AI provider to turn available subtitles into an article, regardless of the extraction mode. The output generators create PDF, EPUB, FB2, Markdown, or audio.
 

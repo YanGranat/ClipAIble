@@ -26,7 +26,8 @@ afterEach(() => { dom.window.close(); vi.unstubAllGlobals(); });
 describe('settings load generation ownership', () => {
   it('restores Automatic when OCR is turned off with no saved web extraction mode', async () => {
     await chrome.storage.local.set({ pdf_ocr: true });
-    vi.stubGlobal('chrome', { ...chrome, tabs: { query: vi.fn(async () => [{ id: 5, url: 'https://example.org/report.pdf' }]) } });
+    const query = vi.fn(async () => [{ id: 5, url: 'https://example.org/report.pdf' }]);
+    vi.stubGlobal('chrome', { ...chrome, tabs: { query } });
     const elements = {};
     initializeDOMElements(elements);
     const noop = vi.fn();
@@ -37,10 +38,23 @@ describe('settings load generation ownership', () => {
 
     await settings.loadSettings();
     expect(elements.modeSelect.value).toBe('ocr');
-    await importSettings(JSON.stringify({ settings: { pdf_ocr: false } }), { overwriteExisting: true });
+    expect(elements.pdfOcrLanguage.value).toBe('eng+rus+ukr');
+    await importSettings(JSON.stringify({
+      settings: { pdf_ocr: false, pdf_ocr_language: 'jpn', pdf_language: 'de' }
+    }), { overwriteExisting: true });
     expect((await chrome.storage.local.get(['pdf_ocr'])).pdf_ocr).toBe(false);
     await settings.loadSettings();
     expect(elements.modeSelect.value).toBe('automatic');
+    expect(elements.pdfOcrLanguage.value).toBe('jpn');
+    expect(elements.languageSelect.value).toBe('de');
+    await chrome.storage.local.set({ pdf_ocr: true });
+    query.mockResolvedValueOnce([{ id: 5, url: 'https://example.org/article' }]);
+    await settings.loadSettings();
+    expect(elements.modeSelect.value).toBe('automatic');
+    await settings.loadSettings();
+    expect(elements.modeSelect.value).toBe('ocr');
+    expect(elements.pdfOcrLanguage.value).toBe('jpn');
+    expect(elements.languageSelect.value).toBe('de');
   });
 
   it.each(['ENC:v2:unavailable-ciphertext', '****stored-mask'])('retains unreadable speech key settings %s', async value => {

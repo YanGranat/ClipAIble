@@ -7,30 +7,185 @@ import { renderContentText, stripHtml } from '../utils/html/html.js';
 import { decodeEntities, escapeText, tokenizeHtml } from '../utils/html/tokenizer.js';
 import { collectRenderedFragmentIds } from '../generation/source-fragments.js';
 
+const OMITTED_ELEMENTS = new Set('script style template noscript iframe frame frameset noembed noframes object embed svg canvas form input textarea select option button plaintext xmp'.split(' '));
+const EMPTY_ELEMENTS = new Set('area base br col embed frame hr img input link meta param source track wbr'.split(' '));
+const STRUCTURE_ATTRIBUTES = new Set('id class role itemprop lang dir slot headers rel'.split(' '));
+const IMAGE_URL_ATTRIBUTES = new Set('src data-src data-lazy-src data-original data-original-src data-full-src data-high-res data-lazy'.split(' '));
+const PUBLICATION_METADATA = /^(?:article:published_time|datepublished|pubdate|publication_date|citation_publication_date|dc\.date(?:\.issued)?)$/i;
+const ARTICLE_TEST_IDS = new Set(['tweet', 'tweetText', 'twitterArticleReadView', 'twitterArticleRichTextView']);
+
+export function pageUrlForAI(url) {
+  try {
+    const page = new URL(url);
+    return /^https?:$/.test(page.protocol) ? page.origin + page.pathname : '';
+  } catch { return ''; }
+}
+
+export function isPrivateUrlReference(value) {
+  try {
+    const url = new URL(value, 'https://example.invalid/');
+    return Boolean(url.username || url.password || url.search || url.hash || !/^https?:$/.test(url.protocol));
+  } catch { return true; }
+}
+
+function mapSrcset(value, mapUrl) {
+  const result = [];
+  let rest = value.trim();
+  while (rest) {
+    const candidate = rest.match(/^\S+/)?.[0] || '';
+    const url = candidate.replace(/,+$/, '');
+    rest = rest.slice(candidate.length).trimStart();
+    let descriptor = '';
+    if (url === candidate) {
+      const delimiter = rest.indexOf(',');
+      descriptor = (delimiter < 0 ? rest : rest.slice(0, delimiter)).trim();
+      rest = delimiter < 0 ? '' : rest.slice(delimiter + 1);
+    }
+    rest = rest.replace(/^[,\s]+/, '');
+    const mapped = url && mapUrl(url);
+    if (mapped && /^(?:\d+w|\d*\.?\d+x)?$/.test(descriptor)) result.push(descriptor ? `${mapped} ${descriptor}` : mapped);
+  }
+  return result.join(', ');
+}
+
+function imageReference(tag, attribute) {
+  return (tag === 'img' || tag === 'source') && IMAGE_URL_ATTRIBUTES.has(attribute);
+}
+
+function urlAttribute(tag, attribute) {
+  return (tag === 'a' && attribute === 'href') || (['q', 'blockquote'].includes(tag) && attribute === 'cite') ||
+    (tag === 'video' && attribute === 'poster') || imageReference(tag, attribute);
+}
+
+function srcsetAttribute(tag, attribute) {
+  return (tag === 'img' || tag === 'source') && ['srcset', 'data-srcset'].includes(attribute);
+}
+
+/** Keep article structure for the model and retain private resource URLs only for the local export. */
+export function projectArticleHtml(html, sourceUrl) {
+  const references = new Map();
+  const aliases = new Map();
+  let namespace;
+  let documentBase;
+  const projectUrl = value => {
+    let url = value.trim();
+    if (!url || /^(?:javascript|vbscript):/i.test(url.replace(/[\u0000-\u0020]/g, ''))) return '';
+    if (!documentBase && /^#[\p{L}\p{N}_.:%-]+$/u.test(url) && !url.includes(':~:')) return url;
+    if (documentBase) {
+      try { url = new URL(url, documentBase).href; }
+      catch { return ''; }
+    }
+    if (!isPrivateUrlReference(url)) return url;
+    if (aliases.has(url)) return aliases.get(url);
+    namespace ??= `https://clipaible.invalid/${crypto.randomUUID()}/`;
+    const alias = namespace + references.size;
+    aliases.set(url, alias);
+    references.set(alias, url);
+    return alias;
+  };
+  const blocked = [];
+  const output = [];
+  for (const token of tokenizeHtml(html, { skipRawText: true })) {
+    if (token.type === 'comment') continue;
+    if (token.type === 'text') {
+      if (!blocked.length) output.push(token.raw);
+      continue;
+    }
+    const { name, closing } = token;
+    if (closing) {
+      if (blocked.length) {
+        const matching = blocked.lastIndexOf(name);
+        if (matching >= 0) blocked.length = matching;
+      } else if (!OMITTED_ELEMENTS.has(name) && !EMPTY_ELEMENTS.has(name)) output.push(`</${name}>`);
+      continue;
+    }
+    const attributes = new Map();
+    for (const attr of token.attrs) if (!attributes.has(attr.name)) attributes.set(attr.name, decodeEntities(attr.value));
+    const isHidden = attributes.has('hidden') || attributes.has('inert') || attributes.get('aria-hidden')?.toLowerCase() === 'true' ||
+      /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!\s*important)?\s*(?:;|$)/i.test(attributes.get('style') || '');
+    if (blocked.length || isHidden || OMITTED_ELEMENTS.has(name)) {
+      if (!EMPTY_ELEMENTS.has(name) && !token.raw.endsWith('/>')) blocked.push(name);
+      continue;
+    }
+    if (name === 'base') {
+      const href = attributes.get('href');
+      if (!documentBase && href) {
+        try {
+          const base = new URL(href, pageUrlForAI(sourceUrl) || sourceUrl);
+          if (/^(?:https?|file):$/.test(base.protocol)) documentBase = base.href;
+        } catch {}
+      }
+      continue;
+    }
+    const metadata = attributes.get('name') || attributes.get('property') || attributes.get('itemprop') || '';
+    if (name === 'link' || (name === 'meta' && !PUBLICATION_METADATA.test(metadata))) continue;
+    const allowed = [];
+    for (const [attribute, value] of attributes) {
+      let projected;
+      if (urlAttribute(name, attribute)) projected = projectUrl(value);
+      else if (srcsetAttribute(name, attribute)) projected = mapSrcset(value, projectUrl);
+      else if ((STRUCTURE_ATTRIBUTES.has(attribute) || (name === 'a' && attribute === 'name')) &&
+        /^[\p{L}\p{N}_:.\-\s]{1,256}$/u.test(value)) projected = value;
+      else if (attribute === 'data-testid' && ARTICLE_TEST_IDS.has(value)) projected = value;
+      else if (attribute === 'data-toc') allowed.push('data-toc');
+      else if (['rowspan', 'colspan', 'start', 'width', 'height'].includes(attribute) && /^-?\d{1,6}$/.test(value)) projected = value;
+      else if ((name === 'meta' && ['name', 'property', 'itemprop'].includes(attribute))) projected = metadata === value ? value : '';
+      else if (((name === 'meta' && attribute === 'content') || attribute === 'datetime') && /^[\dTtZz:+.\-\s]{4,40}$/.test(value)) projected = value;
+      else if (name === 'img' && attribute === 'alt') projected = value.slice(0, 500);
+      if (projected) allowed.push(`${attribute}="${escapeText(projected)}"`);
+    }
+    output.push(`<${name}${allowed.length ? ` ${allowed.join(' ')}` : ''}>`);
+  }
+  return { html: output.join(''), references };
+}
+
+/** Restore only link and resource references emitted by this extraction. */
+export function restoreArticleReferences(content, references, sourceUrl) {
+  if (!references.size) return content;
+  const url = value => references.get(value) ?? value;
+  const markup = value => {
+    if (typeof value !== 'string' || !value.includes('https://clipaible.invalid/')) return value;
+    return tokenizeHtml(value).map(token => {
+      if (token.type !== 'tag' || token.closing) return token.raw;
+      let raw = token.raw;
+      for (const attr of token.attrs.slice().reverse()) {
+        const original = decodeEntities(attr.value);
+        const restored = urlAttribute(token.name, attr.name) ? url(original) : srcsetAttribute(token.name, attr.name) ? mapSrcset(original, url) : original;
+        if (restored !== original) raw = raw.slice(0, attr.start) + ` ${attr.name}="${escapeText(restored)}"` + raw.slice(attr.end);
+      }
+      return raw;
+    }).join('');
+  };
+  return content.map(item => {
+    if (!item || item.type === 'code') return item;
+    const copy = { ...item };
+    if (typeof item.src === 'string' && references.has(item.src)) {
+      const original = url(item.src);
+      try { copy.src = new URL(original, pageUrlForAI(sourceUrl) || sourceUrl).href; }
+      catch { copy.src = original; }
+    }
+    for (const name of ['html', 'text', 'caption']) if (typeof item[name] === 'string') copy[name] = markup(item[name]);
+    if (Array.isArray(item.items)) copy.items = item.items.map(value => {
+      if (typeof value === 'string') return markup(value);
+      if (typeof value?.html === 'string') return { ...value, html: markup(value.html) };
+      return value;
+    });
+    if (Array.isArray(item.headers)) copy.headers = item.headers.map(markup);
+    if (Array.isArray(item.rows)) copy.rows = item.rows.map(row => Array.isArray(row) ? row.map(markup) : row);
+    return copy;
+  });
+}
+
 /**
  * Trim HTML for AI analysis - removes noise while preserving structure
  * @param {string} html - Original HTML
  * @param {number} maxLength - Maximum character length
+ * @param {string} [sourceUrl] - Page URL used to recognize relative references
  * @returns {string} Trimmed HTML
  */
-export function trimHtmlForAnalysis(html, maxLength = CONFIG.MAX_HTML_FOR_ANALYSIS) {
+export function trimHtmlForAnalysis(html, maxLength = CONFIG.MAX_HTML_FOR_ANALYSIS, sourceUrl = '') {
   log('trimHtmlForAnalysis', { inputLength: html.length, maxLength });
-  
-  let trimmed = html;
-  
-  // Remove script content
-  const scriptsRemoved = trimmed.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '<script></script>');
-  log('Scripts removed', { before: trimmed.length, after: scriptsRemoved.length });
-  trimmed = scriptsRemoved;
-  
-  // Remove style content
-  trimmed = trimmed.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '<style></style>');
-  
-  // Remove comments
-  trimmed = trimmed.replace(/<!--[\s\S]*?-->/g, '');
-  
-  // Remove SVG content
-  trimmed = trimmed.replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '<svg></svg>');
+  let trimmed = projectArticleHtml(html, sourceUrl).html;
   
   // Trim long text content but keep structure visible
   trimmed = trimmed.replace(/>([^<]{300,})</g, (match, text) => {

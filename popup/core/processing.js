@@ -510,6 +510,7 @@ export function initProcessing(deps) {
           imageApiKey,
           model: model,
           mode,
+          ...(mode === 'ocr' ? { ocrLanguage: settings.pdfOcrLanguage?.value } : {}),
           useCache: settings.useCache ? settings.useCache.checked : false,
           outputFormat,
           generateToc: settings.generateToc ? settings.generateToc.checked : false,

@@ -11,9 +11,13 @@ Guarda artículos web como PDF, EPUB, FB2, Markdown o audio.
 3. Selecciona el formato de salida y el modo de extracción.
 4. Haz clic en **Guardar**.
 
+Al abrir ClipAIble por primera vez, lee el aviso sobre el tratamiento de datos y selecciona **Aceptar y continuar**.
+
 El menú contextual de la página también ofrece acciones para guardar. Para los PDF locales, permite el acceso a archivos en la configuración de la extensión en Chrome o selecciona el archivo correspondiente cuando se solicite. Mantén abierto el panel de la extensión si es necesario seleccionar un archivo.
 
 Para artículos web, **Automático** utiliza heurísticas locales y selectores disponibles en caché. **AI Selector** pide a un servicio de IA que identifique selectores CSS y después extrae el contenido correspondiente. **AI Extract** pide al servicio que estructure el contenido. Para los PDF, Automático extrae la capa de texto; los modos de IA procesan las páginas renderizadas. **OCR (Tesseract)** reconoce localmente el texto de todas las páginas del PDF.
+
+Abre el PDF escaneado en Chrome y selecciona **OCR (Tesseract)** en **Configuración → Modo de extracción**. Justo debajo, selecciona el idioma del documento en **Idioma de origen**. Si quieres traducir el texto reconocido, elige el **Idioma objetivo** por separado.
 
 Para exportar vídeos de YouTube y Vimeo se necesitan subtítulos y una clave API del proveedor de IA seleccionado para artículos. Esto también se aplica al modo **Automático**.
 

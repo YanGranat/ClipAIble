@@ -57,7 +57,8 @@ vi.mock('../../scripts/message-handlers/video.js', () => ({
 
 vi.mock('../../scripts/message-handlers/complex.js', () => ({
   handleExtractContentOnly: vi.fn(() => Promise.resolve(true)),
-  handleGenerateSummary: vi.fn(() => Promise.resolve(true))
+  handleGenerateSummary: vi.fn(() => Promise.resolve(true)),
+  handleGenerateKeyTheses: vi.fn(() => Promise.resolve(true))
 }));
 
 import { routeMessage } from '../../scripts/message-handlers/index.js';
@@ -67,6 +68,8 @@ import * as cacheHandlers from '../../scripts/message-handlers/cache.js';
 import * as settingsHandlers from '../../scripts/message-handlers/settings.js';
 import * as processingHandlers from '../../scripts/message-handlers/processing.js';
 import * as complexHandlers from '../../scripts/message-handlers/complex.js';
+import * as videoHandlers from '../../scripts/message-handlers/video.js';
+import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 
 describe('background.js message handlers', () => {
   const mockSender = {
@@ -221,14 +224,32 @@ describe('background.js message handlers', () => {
       ['processArticle', processingHandlers.handleProcessArticle, ['startArticleProcessing', 'stopKeepAlive']],
       ['extractContentOnly', complexHandlers.handleExtractContentOnly, ['processWithSelectorMode', 'processWithExtractMode', 'processWithoutAI', 'startKeepAlive', 'stopKeepAlive']],
       ['generateSummary', complexHandlers.handleGenerateSummary, ['startKeepAlive', 'stopKeepAlive']]
-    ])('dispatches %s with the captured request, dependencies and one response', (action, handler, dependencyNames) => {
+    ])('dispatches %s with the captured request, dependencies and one response', async (action, handler, dependencyNames) => {
+      await acceptPrivacyDisclosure();
       const request = { action, data: {} };
       const response = { success: true, result: action };
       const sendResponse = vi.fn();
       handler.mockImplementationOnce((_request, _sender, respond) => { respond(response); return true; });
       expect(routeMessage(request, mockSender, sendResponse, mockDeps)).toBe(true);
+      await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledExactlyOnceWith(response));
       expect(handler).toHaveBeenCalledExactlyOnceWith(request, mockSender, expect.any(Function), ...dependencyNames.map(name => mockDeps[name]));
-      expect(sendResponse).toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it.each([
+      ['processArticle', processingHandlers.handleProcessArticle],
+      ['generatePdfDebugger', processingHandlers.handleGeneratePdfDebugger],
+      ['extractYouTubeSubtitlesForSummary', videoHandlers.handleExtractYouTubeSubtitlesForSummary],
+      ['extractContentOnly', complexHandlers.handleExtractContentOnly],
+      ['generateSummary', complexHandlers.handleGenerateSummary],
+      ['generateKeyTheses', complexHandlers.handleGenerateKeyTheses]
+    ])('does not dispatch %s with outdated privacy consent', async (action, handler) => {
+      await chrome.storage.local.set({ privacy_consent_version: 0 });
+      const respond = vi.fn();
+      expect(routeMessage({ action, data: {} }, mockSender, respond, mockDeps)).toBe(true);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ translationKey: 'privacyConsentRequired' })
+      ));
+      expect(handler).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -292,6 +313,7 @@ describe('background.js message handlers', () => {
     });
 
     it('should handle async handler errors gracefully', async () => {
+      await acceptPrivacyDisclosure();
       vi.mocked(processingHandlers.handleProcessArticle).mockRejectedValueOnce(new Error('Async handler error'));
       
       const request = { action: 'processArticle', data: {} };

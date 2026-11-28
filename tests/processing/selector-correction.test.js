@@ -142,7 +142,7 @@ describe('selector request and publication structure', () => {
     expect(mocks.callAI).toHaveBeenCalledOnce();
     expect(mocks.callAI.mock.calls[0].slice(0, 2)).toEqual([
       PROMPTS.selector.template,
-      `URL: ${url}\nTitle: ${title}\n\nHTML:\n${sourceHtml}`,
+      `URL: ${url}\nTitle: ${title}\n\nBuild selectors from the structure, without matching the values of resource URLs.\n\nHTML:\n${sourceHtml}`,
     ]);
     expect(result.title).toBe(title);
     const extracted = result.content.map(item => item.text || '').join(' ');

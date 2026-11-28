@@ -698,6 +698,7 @@ export function initSummary(deps) {
                 provider: provider,
                 model: model,
                 mode: elements.modeSelect.value,
+                ...(elements.modeSelect.value === 'ocr' ? { ocrLanguage: elements.pdfOcrLanguage?.value } : {}),
                 useCache: elements.useCache.checked,
                 tabId: tab.id,
                 autoGenerateSummary: true, // CRITICAL: Auto-generate summary after extraction

@@ -13,7 +13,7 @@ import {
   buildChunkUserPrompt,
   buildSelectorUserPrompt
 } from '../extraction/prompts.js';
-import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filterExtractionNoise, trimHtmlForAnalysis } from '../extraction/html-utils.js';
+import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filterExtractionNoise, trimHtmlForAnalysis, projectArticleHtml, restoreArticleReferences } from '../extraction/html-utils.js';
 import { cleanTitleFromServiceTokens, stripHtml } from '../utils/html.js';
 import { detectLanguageByCharacters } from '../translation/index.js';
 import { extractAutomaticallyInlined } from '../extraction/automatic.js';
@@ -50,7 +50,10 @@ export async function getSelectorsFromAI(html, url, title, apiKey, model, option
   }
   
   const systemPrompt = renderPrompt('selector', options);
-  let userPrompt = buildSelectorUserPrompt(html, url, title);
+  const provider = getProviderFromModel(model);
+  const hasSmallContext = provider === 'deepseek' || (provider === 'openrouter' && model?.toLowerCase().includes('qwen'));
+  const maxLength = hasSmallContext ? 200000 : CONFIG.MAX_HTML_FOR_ANALYSIS;
+  let userPrompt = buildSelectorUserPrompt(trimHtmlForAnalysis(html, maxLength, url), url, title);
   if (repairFeedback) {
     userPrompt += `\n\nThe previous selector set returned no article content when applied to this page. Recheck the positive selectors and exclusions against the same HTML without assuming either has priority. Return a corrected selector set in the required JSON format.\nPrevious selector set:\n${JSON.stringify(repairFeedback.previousSelectors)}`;
   }
@@ -687,19 +690,8 @@ export async function processWithExtractMode(data) {
 
   await updateProgress(PROCESSING_STAGES.ANALYZING, 'statusAnalyzingPage', 5);
 
-  // FULL HTML BEFORE CHUNKING
-  log('=== FULL HTML BEFORE CHUNKING (AI EXTRACT MODE) ===', {
-    url,
-    title,
-    model,
-    htmlLength: html.length,
-    htmlFull: html, // FULL HTML - NO TRUNCATION
-    htmlPreview: html.substring(0, 2000) + (html.length > 2000 ? '...' : ''),
-    htmlEnd: html.length > 2000 ? html.substring(html.length - 2000) : html,
-    timestamp: Date.now()
-  });
-  
-  const chunks = splitHtmlIntoChunks(html, CONFIG.CHUNK_SIZE, CONFIG.CHUNK_OVERLAP);
+  const projected = projectArticleHtml(html, url);
+  const chunks = splitHtmlIntoChunks(projected.html, CONFIG.CHUNK_SIZE, CONFIG.CHUNK_OVERLAP);
   
   const avgChunkSize = chunks.length > 0 ? Math.round(chunks.reduce((sum, c) => sum + c.length, 0) / chunks.length) : 0;
   const maxChunkSize = chunks.length > 0 ? Math.max(...chunks.map(c => c.length)) : 0;
@@ -731,7 +723,7 @@ export async function processWithExtractMode(data) {
   await checkCancellation('extracted content publication');
   if (Array.isArray(result.content)) {
     const prepared = prepareExtractedMainTitle(result.content, result.title || title, html);
-    result.content = filterExtractionNoise(prepared.content);
+    result.content = restoreArticleReferences(filterExtractionNoise(prepared.content), projected.references, url);
     delete result.titleFragmentIds;
     if (prepared.titleFragmentIds) result.titleFragmentIds = prepared.titleFragmentIds;
   }
@@ -767,13 +759,7 @@ async function processSingleChunk(html, url, title, apiKey, model, data) {
   // Check if processing was cancelled before single chunk processing
   await checkCancellation('single chunk processing');
   
-  const userPrompt = `Extract article content with ALL formatting preserved. Copy text EXACTLY.
-
-Base URL: ${url}
-Page title: ${title}
-
-HTML:
-${html}`;
+  const userPrompt = buildChunkUserPrompt(html, url, title);
 
   await updateProgress(PROCESSING_STAGES.ANALYZING, 'stageAnalyzing', 10);
   
@@ -1212,7 +1198,6 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
 
   let selectorAiCalls = 0;
   let extractionAttempted = false;
-  let htmlForAnalysis;
   let requestOptions;
   let repairFeedback = null;
   let extractedContent;
@@ -1221,19 +1206,13 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
       await checkCancellation('AI selector analysis');
       await updateProgress(PROCESSING_STAGES.ANALYZING, 'stageAnalyzing', extractionAttempted ? 5 : 3);
 
-      if (htmlForAnalysis === undefined) {
-        const provider = getProviderFromModel(model);
-        const isQwen = provider === 'openrouter' && model && model.toLowerCase().includes('qwen');
-        const maxHtmlLength = (provider === 'deepseek' || isQwen) ? 200000 : CONFIG.MAX_HTML_FOR_ANALYSIS;
-        htmlForAnalysis = trimHtmlForAnalysis(html, maxHtmlLength);
-        requestOptions = getAIRequestOptions(data);
-      }
+      requestOptions ??= getAIRequestOptions(data);
 
       selectorAiCalls++;
       let requestActive = true;
       let waiting = false;
       try {
-        selectors = await getSelectorsFromAI(htmlForAnalysis, url, title, apiKey, model, {
+        selectors = await getSelectorsFromAI(html, url, title, apiKey, model, {
           ...requestOptions,
           onRequestStart: () => {
             if (!requestActive || requestOptions.signal?.aborted) return;
@@ -1265,7 +1244,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
         cachedEntry = null;
       }
       if (error.code === 'SELECTOR_MISS' && selectorAiCalls < 2) {
-        repairFeedback = { previousSelectors: selectors };
+        repairFeedback = selectorAiCalls ? { previousSelectors: selectors } : null;
         selectors = null;
         continue;
       }

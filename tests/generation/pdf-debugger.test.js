@@ -10,16 +10,36 @@ vi.mock('../../scripts/state/processing.js', async load => ({ ...(await load()),
 
 const runId = 'test-run';
 const pdfBytes = '%PDF-1.7\n%%EOF\n';
+const printUrl = chrome.runtime.getURL('print/print.html') + '?job=print-job';
 
 beforeEach(() => {
   vi.clearAllMocks();
   isCancelled.mockReturnValue(false);
+  chrome.tabs.get.mockResolvedValue({ id: 1, url: printUrl });
+  chrome.tabs.remove = vi.fn().mockResolvedValue(undefined);
   getPdfMetadata.mockResolvedValue({ numPages: 1 });
   chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
     if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 1200, paperWidth: 8.27 } } };
     if (method === 'Page.printToPDF') return { data: btoa(pdfBytes) };
     return {};
   });
+});
+
+it('skips ordinary tabs before attaching a debugger', async () => {
+  chrome.tabs.get.mockResolvedValueOnce({ id: 1, url: 'https://example.org/article' });
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId))
+    .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+  expect(chrome.debugger.attach).not.toHaveBeenCalled();
+});
+
+it('detaches before printing when the print tab no longer belongs to the job', async () => {
+  chrome.tabs.get.mockResolvedValueOnce({ id: 1, url: printUrl });
+  chrome.tabs.get.mockResolvedValue({ id: 1, url: 'https://example.org/article' });
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId))
+    .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+  expect(chrome.debugger.detach).toHaveBeenCalledOnce();
+  expect(chrome.debugger.sendCommand).not.toHaveBeenCalled();
+  expect(chrome.tabs.remove).not.toHaveBeenCalled();
 });
 
 it('prints the measured DOM and reports completion only after the shared download terminates', async () => {

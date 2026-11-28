@@ -3,7 +3,7 @@ Third-party notices for PDF OCR
 Apache License 2.0. The full license text is in LICENSE in this directory.
 
 Tesseract.js and Tesseract.js Core 7.0.0
-Tesseract OCR and tessdata_fast (English, Russian, and Ukrainian language data)
+Tesseract OCR and tessdata_fast 4.1.0 language data
 
 The OCR engine uses the Emscripten runtime. See Emscripten runtime in
 THIRD_PARTY_NOTICES.txt at the root of the distribution.

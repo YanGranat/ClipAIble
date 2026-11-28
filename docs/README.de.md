@@ -11,9 +11,13 @@ Webartikel als PDF, EPUB, FB2, Markdown oder Audio speichern.
 3. Ausgabeformat und Extraktionsmodus auswählen.
 4. Auf **Speichern** klicken.
 
+Lesen Sie beim ersten Öffnen den Hinweis zur Datenverarbeitung und wählen Sie **Zustimmen und fortfahren**.
+
 Auch das Kontextmenü der Seite bietet Speicheraktionen. Für lokale PDFs den Dateizugriff in den Chrome-Erweiterungseinstellungen erlauben oder bei Aufforderung die passende Datei auswählen. Das Popup geöffnet lassen, wenn eine Dateiauswahl erforderlich ist.
 
 Bei Webartikeln verwendet **Automatisch** lokale Heuristiken und vorhandene zwischengespeicherte Selektoren. **AI Selector** lässt einen KI-Dienst CSS-Selektoren bestimmen und extrahiert anschließend die entsprechenden Seiteninhalte. **AI Extract** lässt den Dienst die Inhalte strukturieren. Bei PDFs liest Automatisch die Textebene; die KI-Modi verarbeiten gerenderte Seiten. Mit **OCR (Tesseract)** lässt sich der Text aller PDF-Seiten lokal erkennen.
+
+Öffnen Sie bei einem Scan das PDF in Chrome und wählen Sie unter **Einstellungen → Extraktionsmodus** die Option **OCR (Tesseract)**. Stellen Sie direkt darunter unter **Ausgangssprache** die Sprache der Vorlage ein. Die **Zielsprache** bestimmt die Sprache einer optionalen Übersetzung nach der Texterkennung.
 
 Für den Export von YouTube- und Vimeo-Videos sind Untertitel und ein API-Schlüssel des für Artikel ausgewählten KI-Anbieters erforderlich. Das gilt auch im Modus **Automatisch**.
 

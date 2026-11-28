@@ -2,6 +2,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { PROMPTS } from '../../scripts/settings/prompt-catalog.js';
+import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 
 let stored, notifications, textarea, save, restore, discard, status;
 const click = id => document.getElementById(id).click();
@@ -20,6 +21,8 @@ beforeEach(async () => {
   chrome.storage.local.set.mockImplementation(async values => Object.assign(stored, values));
   chrome.storage.local.remove.mockImplementation(async key => { delete stored[key]; });
   chrome.storage.onChanged.addListener.mockImplementation(listener => notifications.push(listener));
+  await acceptPrivacyDisclosure();
+  chrome.storage.local.set.mockClear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn() })));
   vi.stubGlobal('navigator', { language: 'en', locks: { request: vi.fn(async (_name, operation) => operation()) } });
   await import('../../popup/advanced.js');

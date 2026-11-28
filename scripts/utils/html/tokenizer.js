@@ -23,8 +23,10 @@ function richText(value) {
   return String(value).replace(/&(?!(?:#[xX][a-f\d]+|#\d+|[a-z][a-z\d]+);)/gi, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+const RAW_TEXT = new Set(['script', 'style', 'iframe', 'noembed', 'noframes', 'noscript', 'textarea', 'xmp']);
+
 /** Quote-aware HTML tokens retain source ranges for attribute-only edits. */
-export function tokenizeHtml(value) {
+export function tokenizeHtml(value, { skipRawText = false } = {}) {
   const input = String(value ?? '');
   const tokens = [];
   let cursor = 0;
@@ -48,7 +50,10 @@ export function tokenizeHtml(value) {
       else if (char === '"' || char === "'") quote = char;
       else if (char === '>') break;
     }
-    if (end === input.length) { tokens.push({ type: 'text', raw: input.slice(start) }); break; }
+    if (end === input.length) {
+      if (!skipRawText) tokens.push({ type: 'text', raw: input.slice(start) });
+      break;
+    }
     const raw = input.slice(start, end + 1);
     const attrs = [];
     const attrRegex = /\s+([^\s/=>"'<]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
@@ -57,8 +62,16 @@ export function tokenizeHtml(value) {
     while ((match = attrRegex.exec(raw))) {
       attrs.push({ name: match[1].toLowerCase(), value: match[2] ?? match[3] ?? match[4] ?? '', start: match.index, end: attrRegex.lastIndex });
     }
-    tokens.push({ type: 'tag', raw, name: prefix[2].toLowerCase(), closing: !!prefix[1], attrs });
+    const name = prefix[2].toLowerCase();
+    const closing = Boolean(prefix[1]);
+    tokens.push({ type: 'tag', raw, name, closing, attrs });
     cursor = end + 1;
+    if (skipRawText && !closing && RAW_TEXT.has(name)) {
+      const endTag = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])[^>]*>`, 'ig');
+      endTag.lastIndex = cursor;
+      cursor = endTag.exec(input)?.index ?? input.length;
+    }
+    if (skipRawText && !closing && name === 'plaintext') break;
   }
   return tokens;
 }

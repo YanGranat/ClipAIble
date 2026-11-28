@@ -7,7 +7,7 @@ vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
   getUILanguageCached: async () => 'en', getAIRequestOptions: data => ({ provider: data.provider, processingRunId: data.processingRunId }),
   getProcessingCallbacks: () => ({ updateState: vi.fn(), updateProgress: mocks.progress, checkCancellation: mocks.cancel })
 }));
-import { processWithExtractMode } from '../../scripts/processing/modes.js';
+import { getSelectorsFromAI, processWithExtractMode } from '../../scripts/processing/modes.js';
 import { splitHtmlIntoChunks } from '../../scripts/extraction/html-utils.js';
 import { CONFIG } from '../../scripts/utils/config.js';
 
@@ -31,6 +31,71 @@ function input() {
 beforeEach(() => { vi.clearAllMocks(); mocks.ai.mockReset(); mocks.cancel.mockReset(); });
 
 describe('AI extraction chunk boundaries', () => {
+  const pageUrl = 'https://reader:page-password@example.org/measurements?session=page-ticket#section';
+  const sourceImage = '/figure.png?signature=asset-ticket&amp;width=900';
+  const sourceLink = '/reference?access=reference-ticket';
+  const projectedSource = `<html><head><meta name="csrf-token" content="meta-ticket">
+    <meta property="article:published_time" content="2031-04-12">
+    <script>const example = '<div class="script-ticket';</script></head><body>
+    <article id="findings" class="document-body" data-state="app-ticket">
+    <div hidden><div>hidden-ticket</div></div>
+    <form action="/submit"><input value="field-ticket"><textarea>editor-ticket</textarea></form>
+    <template><p>template-ticket</p></template><iframe srcdoc="embedded-ticket">frame-ticket</iframe>
+    <p>Comparison of <a href="${sourceLink}" onclick="event-ticket">measurements</a>.</p>
+    <p>See <a href="#measurements">the table</a> for details.</p>
+    <picture><source srcset="data:image/png;base64,inline-ticket 1x, /figure-hd.png?signature=second-image-ticket 2x">
+    <img src="${sourceImage}" alt="Sample chart"></picture>
+    <h2 id="measurements" data-testid="unrelated-test-id">Measured values</h2>
+    <table><tr><th>Control</th><td>42</td></tr></table></article></body></html>`;
+  const absent = /(?:-ticket|page-password|event-ticket|unrelated-test-id)/;
+
+  it('sends structural selector cues without private DOM state or page credentials', async () => {
+    mocks.ai.mockResolvedValueOnce({ content: 'article.document-body', exclude: [] });
+    await getSelectorsFromAI(projectedSource, pageUrl, data.title, data.apiKey, data.model);
+    const prompt = mocks.ai.mock.calls[0][1];
+    expect(prompt).not.toMatch(absent);
+    expect(prompt).toContain('https://example.org/measurements');
+    expect(prompt).toContain('<article id="findings" class="document-body">');
+    expect(prompt).toContain('<h2 id="measurements">Measured values</h2>');
+    expect(prompt).toContain('<a href="#measurements">the table</a>');
+    expect(prompt).toContain('<meta property="article:published_time" content="2031-04-12">');
+    expect(prompt).toContain('<table><tr><th>Control</th><td>42</td></tr></table>');
+  });
+
+  it('restores source URLs to local export content after masked extraction', async () => {
+    mocks.ai.mockImplementationOnce(async (_system, prompt) => {
+      expect(prompt).not.toMatch(absent);
+      const href = /<a href="(https:\/\/clipaible\.invalid\/[^\"]+)">measurements/.exec(prompt)?.[1];
+      const src = /<img src="(https:\/\/clipaible\.invalid\/[^\"]+)" alt="Sample chart"/.exec(prompt)?.[1];
+      const alternate = /<source srcset="(https:\/\/clipaible\.invalid\/[^\" ]+) 1x, (https:\/\/clipaible\.invalid\/[^\" ]+) 2x/.exec(prompt);
+      expect(href).toBeDefined();
+      expect(src).toBeDefined();
+      expect(alternate?.[1]).toBeDefined();
+      expect(alternate?.[2]).toBeDefined();
+      return { content: [
+        { type: 'paragraph', text: `Comparison of <a href="${href}">measurements</a>.` },
+        { type: 'image', src, alt: 'Sample chart' },
+        { type: 'image', src: alternate[2], alt: 'High-resolution chart' }
+      ] };
+    });
+    const result = await processWithExtractMode({ ...data, html: projectedSource, url: pageUrl });
+    expect(result.content[0].html).toBe(`Comparison of <a href="${sourceLink}">measurements</a>.`);
+    expect(result.content[1].src).toBe('https://example.org/figure.png?signature=asset-ticket&width=900');
+    expect(result.content[2].src).toBe('https://example.org/figure-hd.png?signature=second-image-ticket');
+    expect(projectedSource).toContain('field-ticket');
+  });
+
+  it('protects every request in multi-chunk extraction', async () => {
+    const { html, tail } = input();
+    const source = `<input value="first-field-ticket">${html}<div data-state="last-state-ticket">Last note.</div>`;
+    mocks.ai.mockResolvedValueOnce({ content: shared });
+    mocks.ai.mockResolvedValueOnce({ content: [...shared, { type: 'paragraph', text: tail }] });
+    const result = await processWithExtractMode({ ...data, html: source, url: pageUrl });
+    expect(result.content.at(-1).text).toBe(tail);
+    expect(mocks.ai).toHaveBeenCalledTimes(2);
+    for (const call of mocks.ai.mock.calls) expect(call[1]).not.toMatch(absent);
+  });
+
   it('keeps title metadata once when a single-chunk response includes its source H1 after publisher metadata', async () => {
     const publication = { type: 'paragraph', text: 'Published on: April 12, 2031' };
     mocks.ai.mockResolvedValueOnce({ title: data.title, content: [publication, { type: 'heading', level: 1, text: data.title }, { type: 'paragraph', text: 'An authored observation.' }] });

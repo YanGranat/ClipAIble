@@ -42,6 +42,7 @@ beforeEach(async () => {
   global.chrome.storage.local.remove.mockResolvedValue(undefined);
   global.chrome.windows = { getCurrent: vi.fn(async () => ({ id: 1 })) };
   global.chrome.tabs.create = vi.fn(async () => ({ id: 12 }));
+  global.chrome.tabs.get.mockResolvedValue({ id: 12, url: chrome.runtime.getURL('print/print.html') + '?job=print-job' });
   global.chrome.tabs.remove = vi.fn(async () => {});
   global.chrome.debugger = { attach: vi.fn(async () => {}), detach: vi.fn(async () => {}), sendCommand: vi.fn(async () => ({ data: 'JVBERi0xLjQ=', result: { value: { contentHeight: 1000, paperWidth: 8.27 } } })) };
   global.fetch = vi.fn(async () => ({ ok: true, text: async () => 'body { color: #111; }' }));

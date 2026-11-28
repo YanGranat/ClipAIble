@@ -745,6 +745,7 @@
  * @property {string} provider - AI provider name
  * @property {string} model - Model name
  * @property {ExtractionMode} mode - Extraction mode
+ * @property {string} [ocrLanguage] - Language model selection for scanned PDF pages
  * @property {boolean} [useCache] - Whether to use selector cache
  * @property {ExportFormat} outputFormat - Output format
  * @property {boolean} [generateToc] - Whether to generate table of contents
@@ -1155,6 +1156,7 @@
  * @property {function(string): Promise<void>} resetStyleSetting - Reset style setting
  * @property {function(): Promise<void>} resetAllStyles - Reset all styles
  * @property {function(): Promise<void>} updateModelList - Update model list
+ * @property {function(string): void} [refreshLocalization] - Re-render dynamic setting labels in the active UI language
  * @property {function(): Promise<void>} showAddModelDialog - Show add model dialog
  * @property {function(): Promise<void>} showCustomModelDropdown - Show custom model dropdown
  */

@@ -97,6 +97,8 @@ export const ELEMENT_IDS = {
   // Settings Panel
   SETTINGS_PANEL: 'settingsPanel',
   MODE_SELECT: 'modeSelect',
+  PDF_OCR_LANGUAGE: 'pdfOcrLanguage',
+  PDF_OCR_LANGUAGE_GROUP: 'pdfOcrLanguageGroup',
   MODE_HINT: 'modeHint',
   USE_CACHE: 'useCache',
   USE_CACHE_GROUP: 'useCacheGroup',
@@ -256,6 +258,7 @@ export const STORAGE_KEYS = {
   // Settings
   MODE: 'extraction_mode',
   PDF_OCR: 'pdf_ocr',
+  PDF_OCR_LANGUAGE: 'pdf_ocr_language',
   USE_CACHE: 'use_selector_cache',
   ENABLE_CACHE: 'enable_selector_caching',
   ENABLE_STATS: 'enable_statistics',

@@ -23,6 +23,8 @@ ClipAIble is a Chrome extension for saving web articles, PDFs, and subtitled vid
 
 Install ClipAIble from the Chrome Web Store and pin it from Chrome’s Extensions menu if you want the icon to stay visible. ClipAIble requires **Chrome 116 or newer**. Chrome updates installations from the store. The popup footer shows the version you are running. This guide describes the current source version. For an unpacked installation, see [Build from source](#build-from-source).
 
+Open ClipAIble and review the data notice before your first export. Select **Agree and continue** to use the extension.
+
 ## First export
 
 1. Open an article in Chrome. Wait until its text has loaded.
@@ -75,7 +77,12 @@ To check a PDF, select and copy a paragraph in Chrome. If it pastes in the corre
 
 ### OCR for scanned PDFs
 
-Open a PDF, then choose **Settings → Extraction Mode → OCR (Tesseract)**. ClipAIble recognizes text on every rendered page using its bundled English, Russian, and Ukrainian models. Recognition runs locally and works offline. The resulting text can be saved in any supported format. Translation and cloud narration use their selected providers when enabled.
+1. Open a scanned PDF in Chrome and click the ClipAIble toolbar icon.
+2. Open **Settings** and choose **OCR (Tesseract)** under **Extraction Mode**.
+3. Under **Source Language**, which appears directly below **Extraction Mode**, choose the language of the scan. The default combines English, Russian, and Ukrainian.
+4. Choose an output format and click **Save**.
+
+ClipAIble uses bundled language models to recognize text on every page on your device. OCR works offline once Chrome has the PDF. To translate the recognized text, set **Target Language** separately. Translation and cloud narration use their selected providers when enabled.
 
 ### Local PDFs
 
@@ -284,7 +291,7 @@ Reusing selectors saves the step that asks a provider to identify the same artic
 ### Make a translated reading copy of a report
 
 1. Open the report in Chrome. Decide whether you have a web article or a PDF. For a PDF, check whether ordinary text selection works.
-2. Choose the extraction mode for the source. Use **Automatic** on a clean PDF text layer, **OCR (Tesseract)** to recover text from a scan locally, or an AI mode with an image-capable model to read page content and structure.
+2. Choose the extraction mode for the source. Use **Automatic** on a clean PDF text layer, **OCR (Tesseract)** to recover text from a scan locally, or an AI mode with an image-capable model to read page content and structure. For OCR, set **Source Language** to the language of the scan.
 3. Set **Target Language**. Use **PDF** with A4 pages if the report needs a fixed layout, or **EPUB** if the reader wants to adjust the size of the text.
 4. If the report has important labels inside images, choose an extraction mode that preserves illustrations, enable **Translate images**, and choose an editor. Confirm that the configured provider can run the detection and edit steps for that editor.
 5. Export and check the table headings, units, citations, and image captions. Save another copy with **Auto (original)** if readers need the original wording beside the translation.
@@ -311,7 +318,7 @@ When you use OpenRouter for more than one step, save a key for each feature you 
 | The provider reports that a model is unavailable | Open the model catalog for the chosen provider. Check the full ID, any variant suffix, and whether the model is active for your account. If you added reasoning effort manually, check that the model accepts it. |
 | The job cannot reach the provider or hits a rate limit | Check the provider’s service status and usage dashboard. For rate limits, wait for the provider’s quota to reset or use a suitable model available to your key. **Cancel** stops the current job in ClipAIble. |
 | The export includes page controls or misses the end of the article | Confirm that the full article is visible in Chrome. Try **AI Selector** with **Use cached selectors** turned off. If the article is still incomplete, compare an **AI Extract** run against the source. |
-| A PDF has few selectable characters | Copy a paragraph from the original PDF to check its text layer. If the visible page is mostly a scan, select **OCR (Tesseract)** in **Settings → Extraction Mode**. |
+| A PDF has few selectable characters | Copy a paragraph from the original PDF to check its text layer. For a scan, choose **OCR (Tesseract)** under **Settings → Extraction Mode** and choose the language of the scan under **Source Language**. |
 | ClipAIble asks for a file while reading a local PDF | Select the same PDF while the popup is open. For direct access in the future, enable **Allow access to file URLs** in the extension’s Chrome details. |
 | A video job cannot find usable subtitles | Open the video on its own page and check for a caption track. Verify the article AI key even when Automatic is selected. |
 | **Translate images** is missing | Choose PDF, EPUB, or FB2 and set a specific target language. Use an extraction mode that preserves images. **OCR (Tesseract)** extracts text. |

@@ -70,7 +70,8 @@ export function handleExtractContentOnly(request, sender, sendResponse, processW
         extractionOnly: true, checkCancelled: checkExtraction, promptOverrides,
         autoGenerateKeyTheses: Boolean(autoGenerateKeyTheses),
         html: html || '', url, title, apiKey, provider: data.provider ?? getProviderFromModel(model), model,
-        mode, useCache, tabId, outputFormat: 'markdown', generateAbstract: false, generateToc: false
+        mode, ...(mode === 'ocr' ? { ocrLanguage: data.ocrLanguage } : {}),
+        useCache, tabId, outputFormat: 'markdown', generateAbstract: false, generateToc: false
       };
       let result;
       if (isPdf) {

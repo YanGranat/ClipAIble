@@ -9,6 +9,7 @@ import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { isValidMessageSize } from '../utils/security/security.js';
 import { isTrustedExtensionSender, isYouTubeContentSender } from '../utils/security/message-sender.js';
 import { tSync } from '../locales.js';
+import { requirePrivacyConsent } from '../privacy-consent.js';
 
 // Simple handlers
 import {
@@ -91,6 +92,11 @@ const VALID_ACTIONS = [
   // TTS Progress
   'TTS_PROGRESS'
 ];
+
+const SOURCE_PROCESSING_ACTIONS = new Set([
+  'processArticle', 'generatePdfDebugger', 'extractYouTubeSubtitlesForSummary',
+  'extractContentOnly', 'generateSummary', 'generateKeyTheses'
+]);
 
 /**
  * Validate message sender origin for privileged actions
@@ -562,7 +568,11 @@ export function routeMessage(request, sender, sendResponse, deps) {
 
   if (handler) {
     try {
-      const result = handler();
+      const result = SOURCE_PROCESSING_ACTIONS.has(request.action)
+        ? requirePrivacyConsent().then(handler, error => safeSendResponse({
+          success: false, error: error.message, ...getErrorTranslation(error)
+        }))
+        : handler();
       
       if (result && typeof result.then === 'function') {
         Promise.resolve(result).catch((error) => handleRouterError(error, 'handlerAsyncError'));
