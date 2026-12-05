@@ -19,6 +19,7 @@ import { getOpenAIRequestConfig } from '../api/openai.js';
 import { getGrokRequestConfig } from '../api/grok.js';
 import { getOpenRouterRequestConfig } from '../api/openrouter.js';
 import { imageCaptionItem, verifiedTableLayout, synchronizeTableAliases } from '../generation/document-content.js';
+import { hasExternalLinkRelation } from '../generation/source-fragments.js';
 import { isPrivateUrlReference } from '../extraction/html-utils.js';
 
 async function checkActive(options) {
@@ -44,10 +45,13 @@ function withSourceFragments(token, original = null) {
   const originals = source.attrs;
   const link = source.name === 'a' && originals.find(attribute => attribute.name === 'href');
   const href = link && decodeEntities(link.value);
-  const localLink = href && (href.includes('#') || isPrivateUrlReference(href)) ? link : null;
+  const sourceReference = hasExternalLinkRelation(source);
+  const externalRelation = sourceReference || hasExternalLinkRelation(token);
+  const localLink = href && (sourceReference || href.includes('#') || isPrivateUrlReference(href)) ? link : null;
   let result = token.raw;
   for (const attribute of token.attrs.slice().reverse()) {
-    if (sourceFragmentAttribute(token, attribute) || (localLink && attribute.name === 'href')) {
+    if (sourceFragmentAttribute(token, attribute) || (localLink && attribute.name === 'href') ||
+        (externalRelation && attribute.name === 'rel')) {
       result = result.slice(0, attribute.start) + result.slice(attribute.end);
     }
   }
@@ -58,6 +62,7 @@ function withSourceFragments(token, original = null) {
       attributes.set(attribute.name, decodeEntities(attribute.value));
     }
   }
+  if (sourceReference) attributes.set('rel', 'external');
   const end = result.endsWith('/>') ? -2 : -1;
   return result.slice(0, end) + Array.from(attributes, ([name, value]) => ` ${name}="${escapeText(value)}"`).join('') + result.slice(end);
 }

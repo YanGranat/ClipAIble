@@ -12,6 +12,7 @@ import { CANDIDATE_SELECTOR } from './constants.js';
 import { isDocumentHeadline, isReadingOwned, isLayoutTable, isFlowContainer, isReferencedReadingAside } from './reading-context.js';
 import { collectAnnotationTargets, emittedReadingIds, reuseAnnotationCitations } from './annotations.js';
 import { projectAtomicMedia } from './atomic-media.js';
+import { hasReadingRoute } from '../page-address.js';
 
 const CODE_NON_TEXT_NODES = 'svg,canvas,script,style,template,noscript';
 
@@ -149,9 +150,10 @@ function originalFigureContent(element, baseUrl, layers, caption) {
   const document = element.ownerDocument;
   const paragraph = document.createElement('p');
   const original = new URL(baseUrl);
-  if (element.id) original.hash = element.id;
+  if (element.id && !hasReadingRoute(original)) original.hash = element.id;
   const link = document.createElement('a');
   link.href = original.href;
+  link.rel = 'external';
   link.textContent = 'View the original layered figure';
   paragraph.append('This figure could not be reproduced in the export. ', link, ' · ');
   layers.forEach((source, index) => {

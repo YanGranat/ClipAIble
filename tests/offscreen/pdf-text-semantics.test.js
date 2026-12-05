@@ -23,6 +23,15 @@ it.each([90, 180, 270])('corrects a consistently sideways or inverted text layer
   expect(getPdfTextViewport(rotatedPage(rotation), { items }).rotation).toBe(0);
 });
 
+it('corrects inverted right-to-left text without changing horizontally mirrored runs', () => {
+  const text = ['\u05EA\u05D5\u05E6\u05D0\u05D4', '\u05DE\u05D3\u05D9\u05D3\u05D4'];
+  const items = horizontal => text.map(str => ({
+    str, dir: 'rtl', transform: [horizontal, 0, 0, 12, 40, 340]
+  }));
+  expect(getPdfTextViewport(rotatedPage(180), { items: items(12) }).rotation).toBe(0);
+  expect(getPdfTextViewport(rotatedPage(0), { items: items(-12) }).rotation).toBe(0);
+});
+
 it('leaves visually upright native text, vertical writing, and isolated rotated labels on the display viewport', () => {
   const upright = [
     { str: 'The opening sentence of the report.', dir: 'ltr', transform: [0, 12, -12, 0, 30, 25] },
@@ -117,6 +126,12 @@ it('collates right-to-left glyph fragments and preserves left-to-right numbers a
     '\u062A\u0639\u0644\u0627\u062F \uFF21\uFF22 12.34 \u0645\u0631\u0629',
     '\u05E0\u05E1\u05E4\u05D7'
   ]);
+});
+
+it('normalizes Arabic presentation marks without adding a word break', () => {
+  const input = '\u0639\uFE76\u0644\u0645 \u0639\uFC5E\u0644\u0645';
+  const [line] = iterItemsToLines([{ str: input, dir: 'rtl', x: 30, y: 50, width: 80, fontSize: 16 }]);
+  expect(line.text).toBe('\u0639\u064E\u0644\u0645 \u0639\u064C\u0651\u0644\u0645');
 });
 
 it.each(['ltr', 'rtl'])('keeps physical columns separate and reads them in %s order', dir => {

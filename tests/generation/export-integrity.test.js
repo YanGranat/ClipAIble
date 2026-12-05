@@ -59,6 +59,36 @@ describe('document content integrity', () => {
     expect(link?.getAttribute('href')).toBe('https://example.org/search?a=1&b=2');
   });
 
+  it('keeps a passive reference for an unavailable relative image in EPUB and FB2', async () => {
+    const content = [
+      { type: 'paragraph', text: 'The first observation.' },
+      { type: 'image', src: '/figures/chart.png?width=800&scale=2', caption: '<em>Sample chart</em>', captionFormat: 'html' },
+      { type: 'image', src: 'file:///sample.png', alt: 'Local graphic' },
+      { type: 'image', src: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.png', alt: 'Private graphic' },
+      { type: 'paragraph', text: 'The final observation.' }
+    ];
+    const data = { ...base, content };
+    const epub = await generateEpub(data);
+    const fb2 = await generateFb2(data);
+    const outputs = [epubEntry(await epub.arrayBuffer(), 'OEBPS/content.xhtml'), await fb2.text()];
+    for (const xml of outputs) {
+      const dom = new JSDOM(xml, { contentType: 'application/xml' });
+      try {
+        const doc = dom.window.document;
+        const imageLinks = [...doc.querySelectorAll('a')].filter(link => link.textContent === 'Sample chart');
+        expect(imageLinks).toHaveLength(1);
+        expect(imageLinks[0].getAttribute('href') ?? imageLinks[0].getAttribute('l:href')).toBe('https://example.org/figures/chart.png?width=800&scale=2');
+        expect(doc.documentElement.textContent).toContain('The first observation.');
+        expect(doc.documentElement.textContent).toContain('The final observation.');
+        expect(doc.documentElement.textContent).toContain('Local graphic');
+        expect(doc.documentElement.textContent).toContain('Private graphic');
+        expect(xml).not.toMatch(/file:\/\/|chrome-extension:\/\//);
+      } finally {
+        dom.window.close();
+      }
+    }
+  });
+
   it.each([
     ['Station%20readout.pdf', 'Station readout.pdf'],
     ['Station%FFreadout.pdf', 'Station%FFreadout.pdf']

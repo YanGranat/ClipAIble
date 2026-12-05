@@ -349,6 +349,15 @@ export function getDocumentLanguageTag(language) {
   catch { return 'und'; }
 }
 
+const documentLanguageNames = new Intl.DisplayNames('en', { type: 'language', fallback: 'none' });
+
+/** Give provider prompts an English language name, retaining a known dialect or script. */
+export function getDocumentLanguageName(language) {
+  const tag = getDocumentLanguageTag(language);
+  if (tag === 'und' || tag.startsWith('und-')) return null;
+  return documentLanguageNames.of(tag) ?? null;
+}
+
 /** Resolve the document's base direction from its language and script. */
 export function getDocumentDirection(language) {
   const locale = new Intl.Locale(getDocumentLanguageTag(language));

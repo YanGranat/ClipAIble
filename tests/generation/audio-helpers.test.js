@@ -121,6 +121,15 @@ describe('generation/audio-helpers', () => {
       expect(instructions).toBeNull();
     });
 
+    it.each([
+      ['pt-BR', 'Brazilian Portuguese'],
+      ['en-GB', 'British English'],
+      ['uk', 'Ukrainian'],
+      ['zh-Hant', 'Traditional Chinese'],
+    ])('keeps the detected language or dialect in the narration instructions for %s', (tag, name) => {
+      expect(getTTSInstructions(tag)).toBe(`Read in clear ${name} with natural pronunciation.`);
+    });
+
     it('should return instructions for different languages', () => {
       const languages = ['en', 'ru', 'de', 'fr', 'es', 'it', 'pt', 'zh', 'ja', 'ko'];
       

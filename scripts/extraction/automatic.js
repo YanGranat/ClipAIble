@@ -1568,6 +1568,8 @@ var clipaibleArticleExtractor = (() => {
   var CARD_CLASS = /(?:^|[-_/])(?:cards?|teaser|preview)(?:$|[-_/])/i;
   var ACTION_PANEL_CLASS = /(?:^|[-_])(?:cta|call[-_]to[-_]action|next[-_]steps)(?:$|[-_])/i;
   var BUTTON_CLASS = /(?:^|[-_])(?:btn|button)(?:$|[-_])/i;
+  var PUBLISHER_ACTION_PATH = /(?:^|\/)(?:account|contact|feedback|log[-_]?in|register|sign[-_]?(?:in|up)|subscribe|subscription|newsletter|donate)(?:\/|$)/i;
+  var PUBLISHER_ACTION_COPY = /\b(?:contact (?:us|the (?:editor|publisher))|get in touch with the publisher|send (?:us )?feedback|sign (?:in|up)|log in|subscribe|join our newsletter|donate)\b/i;
   var hasClass = (element, pattern) => Array.from(element.classList).some((name) => pattern.test(name));
   function findReplicatedCarouselSlides(root) {
     const carouselSelector = '[aria-roledescription="carousel" i],[class*="carousel" i]';
@@ -1650,18 +1652,13 @@ var clipaibleArticleExtractor = (() => {
       const container = parent.parentElement;
       const header = parent.previousElementSibling;
       const outsideHeading = container !== root && container.children.length === 2 && container.firstElementChild === header && !header?.querySelector("h1,p,img,article," + ACCESSORY_EXCLUSIONS) && header?.querySelectorAll("a[href]").length <= 1 && !containsLinkedTarget(container) ? header.querySelector(HEADINGS) : null;
-      if (cards.some((card) => splitLinkCards.has(card))) {
-        const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter((heading2) => !cards.some((card) => card.contains(heading2)));
-        const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
-        if (heading && RELATED_HEADING.test(normalizedLabel(heading.textContent)) && containsOnlyCardText(parent, heading, cards)) {
-          groups.add(heading === outsideHeading ? container : parent);
-        }
-        continue;
-      }
-      if (!containsOnlyCardText(parent, null, cards)) continue;
-      if (!hasClass(parent, CARD_CLASS) && !cards.every((card) => hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) || Array.from(card.children).some((child) => hasClass(child, CARD_CLASS)))) continue;
-      if (outsideHeading) groups.add(container);
-      else groups.add(parent);
+      const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter((heading2) => !cards.some((card) => card.contains(heading2)));
+      const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
+      const label = normalizedLabel(heading?.textContent).replace(/[:：]$/, "");
+      const publisherIndex = heading === outsideHeading && /^elsewhere (?:in|on|from)\b/i.test(label) && header.querySelector("a[href]");
+      if (!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !publisherIndex || !containsOnlyCardText(parent, heading, cards)) continue;
+      if (!cards.some((card) => splitLinkCards.has(card)) && !hasClass(parent, CARD_CLASS) && !cards.every((card) => hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) || Array.from(card.children).some((child) => hasClass(child, CARD_CLASS)))) continue;
+      groups.add(heading === outsideHeading ? container : parent);
     }
     return [...groups];
   }
@@ -1669,10 +1666,15 @@ var clipaibleArticleExtractor = (() => {
     return Array.from(root.querySelectorAll('div[class*="cta"],section[class*="cta"],div[class*="next-steps"],section[class*="next-steps"],[class*="call-to-action"]')).filter((panel) => {
       if (!hasClass(panel, ACTION_PANEL_CLASS) || panel.closest(ACCESSORY_EXCLUSIONS) || panel.querySelector("article,main,h1,img,picture,video," + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return false;
       const links = Array.from(panel.querySelectorAll("a[href]"));
-      if (links.length < 1 || links.length > 3 || !links.every((link) => !link.closest("p") && linkedPage(link) && (link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS)))) return false;
+      if (links.length < 1 || links.length > 3 || !links.every((link) => {
+        if (link.closest("p") || !(link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS))) return false;
+        const destination = linkedPage(link);
+        return !!destination && PUBLISHER_ACTION_PATH.test(new URL(destination).pathname);
+      })) return false;
       const headings = panel.querySelectorAll(HEADINGS);
       const descriptions = Array.from(panel.querySelectorAll("p"));
-      return headings.length === 1 && descriptions.length <= 2 && descriptions.every((paragraph) => normalizedLabel(paragraph.textContent).length <= 260) && normalizedLabel(panel.textContent).length <= 650;
+      const text = normalizedLabel(panel.textContent);
+      return headings.length === 1 && descriptions.length <= 2 && descriptions.every((paragraph) => normalizedLabel(paragraph.textContent).length <= 260) && text.length <= 650 && PUBLISHER_ACTION_COPY.test(text);
     });
   }
   function findRecommendationRegions(root) {
@@ -1803,20 +1805,28 @@ var clipaibleArticleExtractor = (() => {
     }
     if (headline < 1 || lastParagraph <= headline) return [];
     const pageUrl = body.ownerDocument.URL.split("#")[0];
+    const alphabetDestination = (link) => {
+      const label = normalizedLabel(link.textContent);
+      if (!new RegExp("^\\p{L}$", "u").test(label) || typeof link.href !== "string") return null;
+      const [page, fragment] = link.href.split("#");
+      return page !== pageUrl && fragment?.toLowerCase() === label ? link.href : null;
+    };
     const indexLinks = (region) => {
-      const hrefs = /* @__PURE__ */ new Set();
-      for (const link of region.querySelectorAll('a[href*="#"]')) {
-        const label = normalizedLabel(link.textContent);
-        if (!new RegExp("^\\p{L}$", "u").test(label)) continue;
-        const href = (
-          /** @type {HTMLAnchorElement} */
-          link.href
-        );
-        const [page, fragment] = href.split("#");
-        if (page !== pageUrl && fragment?.toLowerCase() === label) hrefs.add(href);
-      }
+      const hrefs = new Set(Array.from(region.querySelectorAll('a[href*="#"]'), alphabetDestination).filter(Boolean));
       if (hrefs.size < 8 || new Set(Array.from(hrefs, (href) => href.split("#")[0])).size !== 1) return "";
       return [...hrefs].sort().join("\n");
+    };
+    const containsReading = ({ region, links }) => {
+      if (region.querySelector(HEADINGS + ",article,blockquote,pre,math,figure,svg,canvas,video,audio,caption,th")) return true;
+      const index = new Set(links.split("\n"));
+      const blocks = region.matches("table") ? region.querySelectorAll("p,li,dt,dd") : [region];
+      return Array.from(blocks).some((block) => {
+        const copy = block.cloneNode(true);
+        for (const link of copy.querySelectorAll('a[href*="#"]')) {
+          if (index.has(alphabetDestination(link))) link.remove();
+        }
+        return /[\p{L}\p{N}]/u.test(copy.textContent || "");
+      });
     };
     const candidates = (regions) => regions.filter((region) => region.matches("table,div,p")).map((region) => ({ region, links: indexLinks(region) })).filter((entry) => entry.links);
     const before = candidates(children.slice(0, headline));
@@ -1824,7 +1834,7 @@ var clipaibleArticleExtractor = (() => {
     return [
       ...before.filter((entry) => after.some((other) => entry.links === other.links)),
       ...after.filter((entry) => before.some((other) => entry.links === other.links))
-    ].map((entry) => entry.region);
+    ].filter((entry) => !containsReading(entry)).map((entry) => entry.region);
   }
   function isWhitespaceNode(node) {
     return node.nodeType === 8 || node.nodeType === 3 && !node.textContent?.trim();
@@ -3450,6 +3460,7 @@ var clipaibleArticleExtractor = (() => {
       return "und";
     }
   }
+  var documentLanguageNames = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
 
   // scripts/utils/html/image-bytes.js
   var MAX_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -4695,6 +4706,19 @@ var clipaibleArticleExtractor = (() => {
     return items;
   }
 
+  // scripts/extraction/page-address.js
+  function hasReadingRoute(url) {
+    return /^#!?\//.test(url.hash);
+  }
+  function isSameReadingPage(first, second) {
+    const normalize = (value) => {
+      const url = new URL(value);
+      if (!hasReadingRoute(url)) url.hash = "";
+      return url.href;
+    };
+    return normalize(first) === normalize(second);
+  }
+
   // scripts/extraction/extractor/graphics.js
   var SVG_NS = "http://www.w3.org/2000/svg";
   var GRAPHIC_SURFACE = "svg:not(svg svg),canvas";
@@ -4876,8 +4900,9 @@ var clipaibleArticleExtractor = (() => {
     if (articleTarget || allowPageLink) {
       const url = new URL(doc.URL);
       if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
-        url.hash = articleTarget ? encodeURIComponent(target.id) : "";
+        if (!hasReadingRoute(url)) url.hash = articleTarget ? encodeURIComponent(target.id) : "";
         link.href = url.href;
+        link.rel = "external";
       }
     }
     if (!link.hasAttribute("href") && !text) return null;
@@ -6142,7 +6167,6 @@ var clipaibleArticleExtractor = (() => {
       if (isReadingBoxVisible(win, paragraph)) return false;
       paragraphs++;
       textLength += text.length;
-      if (paragraphs === 10) break;
     }
     return paragraphs >= 2 && textLength >= 100;
   }
@@ -7218,9 +7242,10 @@ var clipaibleArticleExtractor = (() => {
     const document2 = element.ownerDocument;
     const paragraph = document2.createElement("p");
     const original = new URL(baseUrl);
-    if (element.id) original.hash = element.id;
+    if (element.id && !hasReadingRoute(original)) original.hash = element.id;
     const link = document2.createElement("a");
     link.href = original.href;
+    link.rel = "external";
     link.textContent = "View the original layered figure";
     paragraph.append("This figure could not be reproduced in the export. ", link, " · ");
     layers.forEach((source, index) => {
@@ -8175,16 +8200,6 @@ var clipaibleArticleExtractor = (() => {
     if (bestParagraphs >= 3) admit(best);
     admit(doc.body);
     return roots;
-  }
-
-  // scripts/extraction/page-address.js
-  function isSameReadingPage(first, second) {
-    const normalize = (value) => {
-      const url = new URL(value);
-      if (!/^#!?\//.test(url.hash)) url.hash = "";
-      return url.href;
-    };
-    return normalize(first) === normalize(second);
   }
 
   // scripts/extraction/extractor/index.js

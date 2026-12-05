@@ -1,5 +1,5 @@
 import { downloadBlob } from '../api/blob-download.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName } from './document-content.js';
 // @ts-check
 // EPUB generation module for ClipAIble extension
 // EPUB is a ZIP archive with specific structure
@@ -15,7 +15,7 @@ import ZipWriter from '../../lib/zip-writer.js';
 import { getDocumentLocalization, getDocumentLanguageTag, getDocumentDirection, formatDateForDisplay, getLocaleFromLanguage } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { PROCESSING_STAGES, isCancelled } from '../state/processing.js';
-import { isValidExternalUrl, sanitizeFilename } from '../utils/security.js';
+import { sanitizeFilename } from '../utils/security.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
@@ -539,7 +539,7 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
       const src = item._epubSrc || '';
       const idAttr = item.id ? ` id="${escapeXml(item.id)}"` : '';
       if (!src) {
-        const reference = isValidExternalUrl(item.src) ? item.src : '';
+        const reference = passiveImageReference(item.src, sourceUrl);
         const label = escapeXml(documentPlainText(imageCaptionItem(item, item.alt || reference), sourceUrl));
         if (!label) return '';
         const fallback = reference ? `<a href="${escapeXml(reference)}">${label}</a>` : label;

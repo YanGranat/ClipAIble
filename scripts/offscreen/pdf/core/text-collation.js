@@ -40,7 +40,9 @@ function collateRightToLeft(items, xTolerance) {
       : first.str || '';
     previousLeft = first.x;
   }
-  return text.replace(ARABIC_PRESENTATION_FORM, glyph => glyph.normalize('NFKC')).replace(/\u00AD/g, '');
+  // Compatibility forms can include a synthetic space used to display detached marks.
+  return text.replace(ARABIC_PRESENTATION_FORM, glyph => glyph.normalize('NFKC').replace(/^ (?=\p{M}+$)/u, ''))
+    .replace(/\u00AD/g, '');
 }
 
 function collateLeftToRight(items, xTolerance) {

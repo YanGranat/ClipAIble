@@ -203,6 +203,24 @@ describe('Reading ownership', () => {
     expect(result.content.some(item => item.type === 'image')).toBe(false);
   });
 
+  it.each([null, {}])('keeps illustrated results and instructions that belong to the article (%j)', async selectors => {
+    const cards = ['north', 'south'].map(direction =>
+      '<a class="card" href="/survey/' + direction + '"><img src="/' + direction +
+      '.png" alt="' + direction + ' chart" width="640" height="420"><h3>' + direction +
+      ' station</h3><p>Verified readings are included in the public dataset.</p></a>').join('');
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The monitoring team checked the instruments before observing changes in air temperature.</p>' +
+      '<section><header><h2>Study outcomes</h2></header><div class="cards">' + cards + '</div></section>' +
+      '<section class="next-steps"><h2>Practical next steps</h2>' +
+      '<p>Repeat the exercise at two nearby reference sites and preserve the original measurements.</p>' +
+      '<a class="button" href="/survey/procedure">Download the procedure</a></section>' +
+      '<p>The last reading was signed off after a second review of the calibration records.</p></article>', selectors);
+    expect(result.plain).toContain('Study outcomes');
+    expect(result.plain).toContain('Verified readings are included in the public dataset.');
+    expect(result.plain).toContain('Repeat the exercise at two nearby reference sites');
+    expect(result.content.filter(item => item.type === 'image').map(item => item.alt)).toEqual(['north chart', 'south chart']);
+  });
+
   it.each([null, {}])('keeps authored side material while dropping independently linked article previews (%j)', async selectors => {
     const opening = 'The station recorded the temperature every hour and verified the sensors. '.repeat(5).trim();
     const result = await extract('<article><div class="kicker"><a rel="tag" href="/topics/outdoors">Site topic navigation</a></div>' +

@@ -25,7 +25,6 @@ function hasPendingReadingLayout(owner) {
     if (isReadingBoxVisible(win, paragraph)) return false;
     paragraphs++;
     textLength += text.length;
-    if (paragraphs === 10) break;
   }
   return paragraphs >= 2 && textLength >= 100;
 }

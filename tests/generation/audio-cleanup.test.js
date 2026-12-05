@@ -27,6 +27,12 @@ it('keeps a complete Supertonic sentence together when an earlier paragraph boun
 const prepare = options => prepareChunkForAudio(original, 0, 1, 'synthetic-key', 'synthetic-model', 'en', options);
 beforeEach(() => vi.clearAllMocks());
 describe('Narration preparation', () => {
+  it('passes the detected dialect to optional text preparation', async () => {
+    callAI.mockResolvedValue(original);
+    await prepareChunkForAudio(original, 0, 1, 'synthetic-key', 'synthetic-model', 'pt-BR');
+    expect(callAI.mock.calls[0][0]).toContain('Keep the original Brazilian Portuguese text.');
+  });
+
   it.each(['', '   ', null, { text: 'Unexpected response shape' }])('retains the complete source when optional cleanup returns no text: %j', async response => {
     callAI.mockResolvedValue(response);
     expect(await prepare()).toBe(narration);

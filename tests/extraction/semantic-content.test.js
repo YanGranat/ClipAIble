@@ -88,6 +88,24 @@ describe('Semantic article content', () => {
     expect(result.content.some(item => item.type === 'table')).toBe(false);
   });
 
+  it('preserves independent appendix prose in a wrapper containing repeated index links', async () => {
+    const links = 'abcdefghij'.split('').map(letter =>
+      '<a href="/catalogue#' + letter + '">' + letter.toUpperCase() + '</a>').join(' | ');
+    const protectedText = 'The final appendix documents a separate measurement made after the main survey.';
+    const win = unwrappedPage('<table><tr><td>' + links + '</td></tr></table>' +
+      '<h1>Field report</h1><h2>Methods</h2>' +
+      '<p>The research team recorded the reference amplitude after the equipment had stabilized.</p>' +
+      '<p>Two observers independently compared their notebooks before plotting the measured waveform.</p>' +
+      '<h2>Conclusions</h2><p>The final comparison used a separate reference recorded before the survey.</p>' +
+      '<p>The results aligned with the reference samples selected in the first phase of the survey.</p>' +
+      '<div id="appendix"><p>' + protectedText + '</p>' + links + '</div>', 'Field report');
+    const result = await runExtraction(win.location.href);
+    const text = result.content.map(item => item.text).join(' ');
+    expect(text).toContain(protectedText);
+    expect(text).toContain('independently compared their notebooks');
+    expect(result.content.some(item => item.type === 'table')).toBe(false);
+  });
+
   it('selects the strongest article instead of the first qualifying teaser', () => {
     const win = page(`<article id="teaser"><p>${'A short overview introduces another story. '.repeat(16)}</p></article><article id="body">${Array.from({ length: 12 }, (_, i) => `<p>Observation ${i} explains the method and the measured response in sufficient detail. ${'The independent analysis includes repeated samples and explicit controls. '.repeat(4)}</p>`).join('')}</article>`);
     const container = win.document.querySelector('article');

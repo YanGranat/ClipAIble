@@ -20,7 +20,7 @@ export function encodeFragmentIdentifier(value) {
 }
 
 /** Resolve document references against actual exported logical identifiers. */
-export function resolveSourceFragment(href, sourceUrl, targetIds, aliases = new Map()) {
+export function resolveSourceFragment(href, sourceUrl, targetIds, aliases = new Map(), keepSource = false) {
   if (!sourceUrl || !String(href).includes('#')) return href;
   try {
     const source = new URL(sourceUrl), target = new URL(href, source);
@@ -29,11 +29,18 @@ export function resolveSourceFragment(href, sourceUrl, targetIds, aliases = new 
     const fragment = decodeFragmentIdentifier(target.hash.slice(1));
     source.hash = ''; target.hash = '';
     const localId = aliases.get(fragment) ?? (targetIds.has(fragment) ? fragment : null);
-    return source.href === target.href && localId !== null ? '#' + encodeFragmentIdentifier(localId) : absolute;
+    return !keepSource && source.href === target.href && localId !== null ? '#' + encodeFragmentIdentifier(localId) : absolute;
   } catch (_) { return href; }
 }
 
 const LITERAL_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea', 'template']);
+
+/** Identify a link that should stay addressed to the source document. */
+export function hasExternalLinkRelation(token) {
+  if (token.type !== 'tag' || token.closing || token.name !== 'a') return false;
+  const relation = token.attrs.find(attr => attr.name === 'rel');
+  return !!relation && /(?:^|[\t\n\f\r ])external(?:$|[\t\n\f\r ])/i.test(decodeEntities(relation.value));
+}
 
 /** Read identifiers only from already rendered HTML, excluding literal code. */
 export function collectRenderedFragmentIds(html, inlineFragmentTargets = true) {
@@ -71,7 +78,8 @@ export function rewriteHtmlFragmentLinks(html, sourceUrl, targetIds, aliases) {
     if (literal.length || token.closing || token.name !== 'a') return token.raw;
     const attr = token.attrs.find(attr => attr.name === 'href');
     if (!attr) return token.raw;
-    const href = decodeEntities(attr.value), resolved = resolveSourceFragment(href, sourceUrl, targetIds, aliases);
+    const href = decodeEntities(attr.value);
+    const resolved = resolveSourceFragment(href, sourceUrl, targetIds, aliases, hasExternalLinkRelation(token));
     return resolved === href ? token.raw : token.raw.slice(0, attr.start) + ` href="${escapeText(resolved)}"` + token.raw.slice(attr.end);
   }).join('');
 }

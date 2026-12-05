@@ -83,12 +83,16 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
           ? AUTOMATIC_PAGE_SEGMENTATION : {};
         const result = await run('recognize', { image, options, output: { text: true, blocks: numPages >= 3 } });
         if (typeof result?.text !== 'string') throw createPdfError('OCR returned no text result', 'errorPdfOcrFailed');
-        const margin = measureOcrMargins(result.blocks, rendered.width, rendered.height, pageNum);
-        if (margin) margins.push(margin);
+        const paragraphs = [];
         for (const part of result.text.split(/\r?\n[ \t]*\r?\n/)) {
           const text = part.replace(/[ \t]*\r?\n[ \t]*/g, ' ').trim();
-          if (text) content.push({ type: 'paragraph', format: 'text', text, pageNum });
+          if (!text) continue;
+          const paragraph = { type: 'paragraph', format: 'text', text, pageNum };
+          paragraphs.push(paragraph);
+          content.push(paragraph);
         }
+        const margin = measureOcrMargins(result.blocks, rendered.width, rendered.height, pageNum, paragraphs);
+        if (margin) margins.push(margin);
         operation.check();
         onProgress(pageNum, numPages);
       } finally {

@@ -81,6 +81,22 @@ it.each(['hidden', 'aria-hidden="true"'])('does not wait on suppressed material 
   await status.settled;
 });
 
+it.each([false, true])('accepts visible prose after hidden alternatives (%s)', async layoutOnly => {
+  const alternative = '<p>' + longBody + '</p>';
+  const doc = await loadedDocument('<main><div style="display: none">' + alternative.repeat(12) +
+    '</div><article><p>' + longBody + '</p></article></main>');
+  doc.querySelector('main').getBoundingClientRect = () => ({ width: 800, height: 340 });
+  const article = doc.querySelector('article');
+  article.getBoundingClientRect = () => ({ width: 600, height: 90 });
+  article.querySelector('p').getBoundingClientRect = () => ({ width: 600, height: 90 });
+  vi.useFakeTimers();
+
+  const status = observeReadiness(doc, { layoutOnly });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.ready).toBe(true);
+  await status.settled;
+});
+
 it('accepts painted prose inside a zero-height container', async () => {
   const doc = await loadedDocument(`<main><div style="position:absolute"><p>${longBody}</p><p>${longBody}</p></div></main>`);
   doc.querySelector('main').getBoundingClientRect = () => ({ width: 800, height: 0 });

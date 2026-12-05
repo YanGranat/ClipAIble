@@ -14,7 +14,7 @@ export function getPdfTextViewport(page, textContent) {
     if (!weight || !item.transform) continue;
     totalWeight += weight;
     if (item.dir === 'ttb' || textContent.styles?.[item.fontName]?.vertical) continue;
-    const [x, y] = item.transform;
+    const [x, y, upX, upY] = item.transform;
     const screenX = a * x + c * y;
     const screenY = b * x + d * y;
     const horizontal = Math.abs(screenX);
@@ -22,7 +22,8 @@ export function getPdfTextViewport(page, textContent) {
     if (!Number.isFinite(horizontal + vertical) || horizontal + vertical === 0) continue;
     let turn;
     if (horizontal >= 5 * vertical) {
-      if (screenX < 0 && item.dir === 'rtl') continue;
+      // An inverted line has both axes reversed. A reflected run may only reverse X.
+      if (screenX < 0 && !(b * upX + d * upY > 0)) continue;
       turn = screenX >= 0 ? 0 : 2;
     } else if (vertical >= 5 * horizontal) {
       turn = screenY >= 0 ? 1 : 3;

@@ -10,8 +10,8 @@ import { buildHtmlForPdf } from '../../scripts/generation/html-builder.js';
 vi.mock('html-to-image', { spy: true });
 
 const windows = [];
-function page(markup) {
-  const win = new JSDOM(`<!doctype html><article>${markup}</article>`, { url: 'https://example.test/report' }).window;
+function page(markup, url = 'https://example.test/report') {
+  const win = new JSDOM(`<!doctype html><article>${markup}</article>`, { url }).window;
   windows.push(win);
   const doc = win.document, root = doc.querySelector('article');
   return { win, doc, root, owner: selector => getGraphicReadingOwner(doc.querySelector(selector), [root]) };
@@ -230,8 +230,8 @@ describe('Reading graphic ownership', () => {
       expect([...loadingOverlays]).toEqual([overlay]);
       expect(items.some(item => item.text === 'Loading…')).toBe(false);
       expect(context.fillRect).not.toHaveBeenCalled();
-      expect(items[0]).toEqual({ type: 'paragraph', html: '<a href="https://example.test/report#measurements">Interactive chart</a>',
-        text: '<a href="https://example.test/report#measurements">Interactive chart</a>' });
+      expect(items[0]).toEqual({ type: 'paragraph', html: '<a href="https://example.test/report#measurements" rel="external">Interactive chart</a>',
+        text: '<a href="https://example.test/report#measurements" rel="external">Interactive chart</a>' });
     }
   });
 
@@ -258,7 +258,7 @@ describe('Reading graphic ownership', () => {
     expect(state.readingGraphics.get(figure)).toMatchObject({ type: 'paragraph' });
     expect(items).toEqual([
       expect.objectContaining({ type: 'paragraph', text: expect.stringContaining('The first observation') }),
-      expect.objectContaining({ type: 'paragraph', html: `<a href="https://example.test/report${fragment}">Observed sample distribution.</a>` }),
+      expect.objectContaining({ type: 'paragraph', html: `<a href="https://example.test/report${fragment}" rel="external">Observed sample distribution.</a>` }),
       expect.objectContaining({ type: 'paragraph', text: expect.stringContaining('The final observation') }),
     ]);
     expect(root.outerHTML).toBe(before);
@@ -271,15 +271,16 @@ describe('Reading graphic ownership', () => {
     doc.querySelector('path').checkVisibility = () => true;
     const { graphics: captured } = await captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS);
     expect(captured.get(doc.querySelector('figure'))).toMatchObject({
-      type: 'paragraph', html: '<a href="https://example.test/report">Observed data.</a>'
+      type: 'paragraph', html: '<a href="https://example.test/report" rel="external">Observed data.</a>'
     });
   });
 
-  it('continues through an unavailable figure and conserves the next graphic and surrounding text', async () => {
+  it.each(['', '#/survey/one', '#!/survey/one'])('retains a failed graphic link and surrounding content (%s)', async route => {
+    const url = 'https://example.test/report' + route;
     const { win, doc, root } = page('<p>The opening observation.</p>' +
       '<figure id="unavailable"><svg role="img"><path/></svg><figcaption>A measured sample.</figcaption></figure>' +
       '<svg id="working" role="img" aria-label="Independent chart" style="width:100px;height:80px"><path/></svg>' +
-      '<p>The closing observation.</p>');
+      '<p>The closing observation.</p>', url);
     const failed = doc.querySelector('#unavailable svg');
     failed.checkVisibility = () => true;
     const working = doc.getElementById('working');
@@ -293,7 +294,8 @@ describe('Reading graphic ownership', () => {
     const content = parseElements(win, elements, state, CONSTANTS, doc.URL);
     expect(content).toEqual([
       expect.objectContaining({ type: 'paragraph', text: 'The opening observation.' }),
-      expect.objectContaining({ type: 'paragraph', id: 'unavailable', html: '<a href="https://example.test/report#unavailable">A measured sample.</a>' }),
+      expect.objectContaining({ type: 'paragraph', id: 'unavailable',
+        html: '<a href="' + (route ? url : url + '#unavailable') + '" rel="external">A measured sample.</a>' }),
       expect.objectContaining({ type: 'image', id: 'working', alt: 'Independent chart' }),
       expect.objectContaining({ type: 'paragraph', text: 'The closing observation.' }),
     ]);
@@ -311,7 +313,7 @@ describe('Reading graphic ownership', () => {
 
     if (width === 'auto') {
       expect((await capture).graphics.get(doc.querySelector('figure'))).toMatchObject({
-        type: 'paragraph', html: '<a href="https://example.test/report#profile">Profile of the field.</a>',
+        type: 'paragraph', html: '<a href="https://example.test/report#profile" rel="external">Profile of the field.</a>',
       });
     } else expect((await capture).graphics.get(doc.querySelector('figure'))).toMatchObject({ type: 'paragraph' });
   });
@@ -384,6 +386,7 @@ describe('Reading graphic ownership', () => {
     expect([...links].map(link => link.getAttribute('href'))).toEqual([
       'https://example.test/report#layers', 'https://assets.example.test/base.jpg', 'https://assets.example.test/overlay.png', 'https://example.test/method'
     ]);
+    expect([...links].map(link => link.rel)).toEqual(['external', '', '', '']);
     expect(block.html).toMatch(/could not be reproduced.*Credit and/s);
     expect(content.map(item => item.type)).toEqual(['paragraph', 'paragraph', 'table', 'paragraph']);
     expect(content[2].rows).toEqual([['First', '17']]);
@@ -433,7 +436,7 @@ describe('Reading graphic ownership', () => {
     const capture = captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS);
     if (allowed) expect((await capture).graphics.get(svg)).toMatchObject({ type: 'image', alt: 'Sample chart' });
     else expect((await capture).graphics.get(svg)).toMatchObject({
-      type: 'paragraph', html: '<a href="https://example.test/report">Sample chart</a>'
+      type: 'paragraph', html: '<a href="https://example.test/report" rel="external">Sample chart</a>'
     });
   });
 

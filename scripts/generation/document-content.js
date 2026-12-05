@@ -1,5 +1,6 @@
 // @ts-check
 import { renderContentText, sanitizeMarkdownHtml, sanitizeHtml, markdownToHtml, htmlToMarkdown, stripHtml, escapeHtml, removeHtmlAttributes } from '../utils/html.js';
+import { isValidExternalUrl } from '../utils/security.js';
 import { isNativePdfContent, escapeXml, serializeXmlInline } from './xml.js';
 import { filterFigureParagraphs } from './content.js';
 import { collectRenderedFragmentIds, rewriteHtmlFragmentLinks, rewriteMarkdownFragmentLinks } from './source-fragments.js';
@@ -35,6 +36,17 @@ export function imageCaptionItem(item, fallback = '') {
   if (item.format === 'text' || isNativePdfContent(item)) return { format: 'text', text };
   if (item.format !== 'markdown' && /<[a-z][^>]*>/i.test(text)) return { html: text };
   return { format: 'markdown', text };
+}
+
+/** Resolve an unavailable image to a passive web reference in the document. */
+export function passiveImageReference(src, sourceUrl = '') {
+  if (typeof src !== 'string' || !src.trim()) return '';
+  try {
+    const resolved = new URL(src, sourceUrl || undefined).href;
+    return isValidExternalUrl(resolved) ? resolved : '';
+  } catch {
+    return '';
+  }
 }
 
 export function tableCellHtml(item, value, sourceUrl = '') {

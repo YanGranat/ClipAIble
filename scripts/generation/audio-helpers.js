@@ -3,7 +3,7 @@
 // Extracted to reduce complexity and improve maintainability
 
 import { renderPrompt } from '../settings/prompt-catalog.js';
-import { LANGUAGE_NAMES } from '../utils/config.js';
+import { getDocumentLanguageName } from '../utils/config.js';
 import { isLocalSpeechProvider } from '../api/supertonic-config.js';
 import { tSync } from '../locales.js';
 import { getUILanguageCached } from '../utils/ui-language.js';
@@ -43,7 +43,7 @@ export async function validateAudioParams(params, provider) {
  * @returns {string|null} TTS instructions or null
  */
 export function getTTSInstructions(language, options = {}) {
-  const targetLanguage = Object.hasOwn(LANGUAGE_NAMES, language) ? LANGUAGE_NAMES[language] : null;
+  const targetLanguage = getDocumentLanguageName(language);
   return targetLanguage ? renderPrompt('narrationLanguage', options, { targetLanguage }) : null;
 }
 

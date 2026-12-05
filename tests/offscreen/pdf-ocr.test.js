@@ -66,6 +66,18 @@ it('uses automatic page segmentation only for sustained side-by-side body text',
     .toEqual([{}, { tessedit_pageseg_mode: '3' }, {}]);
 });
 
+it('accepts a comparable pullout text column only alongside a sustained flowing column', () => {
+  const flowing = layoutBlock(60, 432, 180, 850);
+  const pullout = layoutBlock(530, 909, 180, 850, 7, 3);
+  const narrowSidebar = layoutBlock(530, 728, 180, 850, 7, 3);
+  const caption = layoutBlock(530, 909, 195, 230, 1, 8);
+  expect(hasParallelTextColumns([flowing, pullout], 1000, 1400)).toBe(true);
+  expect(hasParallelTextColumns([{ ...flowing, blocktype: 3 }, { ...pullout, blocktype: 1 }], 1000, 1400)).toBe(true);
+  expect(hasParallelTextColumns([flowing, narrowSidebar], 1000, 1400)).toBe(false);
+  expect(hasParallelTextColumns([flowing, caption], 1000, 1400)).toBe(false);
+  expect(hasParallelTextColumns([{ ...flowing, blocktype: 3 }, pullout], 1000, 1400)).toBe(false);
+});
+
 it('keeps vertically separated text blocks and nontext layout regions in the default mode', () => {
   const before = layoutBlock(65, 450, 70, 380);
   const after = layoutBlock(530, 940, 538, 996);
@@ -74,27 +86,36 @@ it('keeps vertically separated text blocks and nontext layout regions in the def
   expect(hasParallelTextColumns([before, figure], 1000, 1400)).toBe(false);
 });
 
-it('removes repeated scan headers and numbered folios without removing matching body text', () => {
+it('removes only standalone OCR margins at the position verified by the text stream', () => {
   const printed = (text, y0, font, x0 = 42) => ({ text, bbox: { x0, x1: x0 + 240, y0, y1: y0 + font } });
   const content = [];
   const measurements = [];
+  const header = 'Field survey archive';
+  const trailing = 'The final measurement was  confirmed.';
   for (let page = 1; page <= 4; page++) {
-    const header = 'Field survey archive';
-    const folio = `Page ${page} of 4`;
-    const leading = page === 2 ? header : `Opening statement on page ${page}.`;
-    const trailing = 'The final measurement was  confirmed.';
-    const lines = [printed(header, 25, 14), printed(leading, 185, 26), printed(trailing, 330, 26),
-      printed(folio, 1345, 14, page % 2 ? 580 : 42)];
-    measurements.push(measureOcrMargins([{ paragraphs: [{ lines }] }], 1000, 1400, page));
-    const paragraphs = page === 3 ? [header + ' belongs to this sentence.', leading, trailing, folio]
-      : [header, leading, trailing, folio];
-    content.push(...paragraphs.map(text => ({ text, pageNum: page })));
+    const folio = 'Page ' + page + ' of 4';
+    const leading = 'Opening observation on page ' + page + '.';
+    const headerLine = printed(header, 25, 14);
+    const leadingLine = printed(leading, 185, 26);
+    const trailingLine = printed(trailing, 430, 26);
+    const folioLine = printed(folio, 1345, 14, page % 2 ? 580 : 42);
+    const wrappedBody = [printed('Field survey', 240, 26), printed('archive', 275, 26)];
+    const lines = [headerLine, leadingLine, ...(page === 2 || page === 3 ? wrappedBody : []), trailingLine, folioLine];
+    const texts = [header, leading, trailing, folio];
+    if (page === 2) texts.splice(2, 0, header);
+    // The engine can read a margin and its neighboring body line as one paragraph.
+    if (page === 3) texts.splice(0, 2, header + ' ' + leading, header);
+    // Do not remove any lines when the measured and recognized streams disagree.
+    if (page === 4) lines.splice(2, 0, printed('Extra measured text.', 375, 26));
+    const paragraphs = texts.map(text => ({ text, pageNum: page }));
+    content.push(...paragraphs);
+    measurements.push(measureOcrMargins([{ paragraphs: [{ lines }] }], 1000, 1400, page, paragraphs));
   }
   const output = stripOcrMargins(content, measurements, 4);
-  expect(output.filter(row => row.text === 'Field survey archive').map(row => row.pageNum)).toEqual([2, 2]);
-  expect(output.some(row => row.text.startsWith('Field survey archive belongs'))).toBe(true);
-  expect(output.filter(row => row.text === 'The final measurement was  confirmed.')).toHaveLength(4);
-  expect(output.some(row => /^Page \d of 4$/.test(row.text))).toBe(false);
+  expect(output.filter(row => row.text === header).map(row => row.pageNum)).toEqual([2, 3, 4]);
+  expect(output.some(row => row.pageNum === 3 && row.text.startsWith(header + ' Opening observation'))).toBe(true);
+  expect(output.filter(row => row.text === trailing)).toHaveLength(4);
+  expect(output.filter(row => /^Page \d of 4$/.test(row.text)).map(row => row.pageNum)).toEqual([4]);
 });
 
 it.each([

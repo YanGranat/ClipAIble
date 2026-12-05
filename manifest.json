@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ClipAIble",
   "default_locale": "en_US",
-  "version": "3.3.32",
+  "version": "3.3.33",
   "minimum_chrome_version": "116",
   "description": "__MSG_extensionDescription__",
   "content_security_policy": {

@@ -298,6 +298,8 @@ const ACCESSORY_EXCLUSIONS = 'figure,pre,blockquote,table,math,[role~="doc-bibli
 const CARD_CLASS = /(?:^|[-_/])(?:cards?|teaser|preview)(?:$|[-_/])/i;
 const ACTION_PANEL_CLASS = /(?:^|[-_])(?:cta|call[-_]to[-_]action|next[-_]steps)(?:$|[-_])/i;
 const BUTTON_CLASS = /(?:^|[-_])(?:btn|button)(?:$|[-_])/i;
+const PUBLISHER_ACTION_PATH = /(?:^|\/)(?:account|contact|feedback|log[-_]?in|register|sign[-_]?(?:in|up)|subscribe|subscription|newsletter|donate)(?:\/|$)/i;
+const PUBLISHER_ACTION_COPY = /\b(?:contact (?:us|the (?:editor|publisher))|get in touch with the publisher|send (?:us )?feedback|sign (?:in|up)|log in|subscribe|join our newsletter|donate)\b/i;
 const hasClass = (element, pattern) => Array.from(element.classList).some(name => pattern.test(name));
 
 /** Exclude repeated carousel copies while retaining distinct and independently referenced slides. */
@@ -392,20 +394,17 @@ function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
       !header?.querySelector('h1,p,img,article,' + ACCESSORY_EXCLUSIONS) &&
       header?.querySelectorAll('a[href]').length <= 1 && !containsLinkedTarget(container)
       ? header.querySelector(HEADINGS) : null;
-    if (cards.some(card => splitLinkCards.has(card))) {
-      const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter(heading => !cards.some(card => card.contains(heading)));
-      const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
-      if (heading && RELATED_HEADING.test(normalizedLabel(heading.textContent)) && containsOnlyCardText(parent, heading, cards)) {
-        groups.add(heading === outsideHeading ? container : parent);
-      }
-      continue;
-    }
-    if (!containsOnlyCardText(parent, null, cards)) continue;
-    if (!hasClass(parent, CARD_CLASS) && !cards.every(card =>
+    const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter(heading => !cards.some(card => card.contains(heading)));
+    const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
+    const label = normalizedLabel(heading?.textContent).replace(/[:：]$/, '');
+    const publisherIndex = heading === outsideHeading && /^elsewhere (?:in|on|from)\b/i.test(label) &&
+      header.querySelector('a[href]');
+    if ((!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !publisherIndex) ||
+        !containsOnlyCardText(parent, heading, cards)) continue;
+    if (!cards.some(card => splitLinkCards.has(card)) && !hasClass(parent, CARD_CLASS) && !cards.every(card =>
       hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) ||
       Array.from(card.children).some(child => hasClass(child, CARD_CLASS)))) continue;
-    if (outsideHeading) groups.add(container);
-    else groups.add(parent);
+    groups.add(heading === outsideHeading ? container : parent);
   }
   return [...groups];
 }
@@ -416,13 +415,17 @@ function findActionPanels(root, linkedPage, containsLinkedTarget) {
     if (!hasClass(panel, ACTION_PANEL_CLASS) || panel.closest(ACCESSORY_EXCLUSIONS) ||
         panel.querySelector('article,main,h1,img,picture,video,' + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return false;
     const links = Array.from(panel.querySelectorAll('a[href]'));
-    if (links.length < 1 || links.length > 3 || !links.every(link => !link.closest('p') && linkedPage(link) &&
-        (link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS)))) return false;
+    if (links.length < 1 || links.length > 3 || !links.every(link => {
+      if (link.closest('p') || !(link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS))) return false;
+      const destination = linkedPage(link);
+      return !!destination && PUBLISHER_ACTION_PATH.test(new URL(destination).pathname);
+    })) return false;
     const headings = panel.querySelectorAll(HEADINGS);
     const descriptions = Array.from(panel.querySelectorAll('p'));
+    const text = normalizedLabel(panel.textContent);
     return headings.length === 1 && descriptions.length <= 2 &&
       descriptions.every(paragraph => normalizedLabel(paragraph.textContent).length <= 260) &&
-      normalizedLabel(panel.textContent).length <= 650;
+      text.length <= 650 && PUBLISHER_ACTION_COPY.test(text);
   });
 }
 
@@ -576,24 +579,36 @@ function findRepeatedAlphabeticalNavigation(body) {
   if (headline < 1 || lastParagraph <= headline) return [];
 
   const pageUrl = body.ownerDocument.URL.split('#')[0];
+  const alphabetDestination = link => {
+    const label = normalizedLabel(link.textContent);
+    if (!/^\p{L}$/u.test(label) || typeof link.href !== 'string') return null;
+    const [page, fragment] = link.href.split('#');
+    return page !== pageUrl && fragment?.toLowerCase() === label ? link.href : null;
+  };
   const indexLinks = region => {
-    const hrefs = new Set();
-    for (const link of region.querySelectorAll('a[href*="#"]')) {
-      const label = normalizedLabel(link.textContent);
-      if (!/^\p{L}$/u.test(label)) continue;
-      const href = /** @type {HTMLAnchorElement} */ (link).href;
-      const [page, fragment] = href.split('#');
-      if (page !== pageUrl && fragment?.toLowerCase() === label) hrefs.add(href);
-    }
+    const hrefs = new Set(Array.from(region.querySelectorAll('a[href*="#"]'), alphabetDestination).filter(Boolean));
     if (hrefs.size < 8 || new Set(Array.from(hrefs, href => href.split('#')[0])).size !== 1) return '';
     return [...hrefs].sort().join('\n');
+  };
+  const containsReading = ({ region, links }) => {
+    if (region.querySelector(HEADINGS + ',article,blockquote,pre,math,figure,svg,canvas,video,audio,caption,th')) return true;
+    const index = new Set(links.split('\n'));
+    const blocks = region.matches('table') ? region.querySelectorAll('p,li,dt,dd') : [region];
+    return Array.from(blocks).some(block => {
+      const copy = block.cloneNode(true);
+      for (const link of copy.querySelectorAll('a[href*="#"]')) {
+        if (index.has(alphabetDestination(link))) link.remove();
+      }
+      return /[\p{L}\p{N}]/u.test(copy.textContent || '');
+    });
   };
   const candidates = regions => regions.filter(region => region.matches('table,div,p'))
     .map(region => ({ region, links: indexLinks(region) })).filter(entry => entry.links);
   const before = candidates(children.slice(0, headline));
   const after = candidates(children.slice(lastParagraph + 1));
   return [...before.filter(entry => after.some(other => entry.links === other.links)),
-    ...after.filter(entry => before.some(other => entry.links === other.links))].map(entry => entry.region);
+    ...after.filter(entry => before.some(other => entry.links === other.links))]
+    .filter(entry => !containsReading(entry)).map(entry => entry.region);
 }
 
 function isWhitespaceNode(node) {

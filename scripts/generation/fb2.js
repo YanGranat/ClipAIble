@@ -1,6 +1,6 @@
 import { fb2ListParagraphs } from './fb2-list.js';
 import { downloadBlob } from '../api/blob-download.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection } from './document-content.js';
 // @ts-check
 // FB2 (FictionBook 2) generation module for ClipAIble extension
 // FB2 is an XML-based format popular for e-readers in Russian-speaking countries
@@ -14,7 +14,7 @@ import { imageToBase64, processImagesInBatches } from '../utils/images.js';
 import { getDocumentLocalization, getDocumentLanguageTag, formatDateForDisplay, getLocaleFromLanguage, getExtensionVersion } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { PROCESSING_STAGES, isCancelled } from '../state/processing.js';
-import { isValidExternalUrl, sanitizeFilename } from '../utils/security.js';
+import { sanitizeFilename } from '../utils/security.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
@@ -778,7 +778,7 @@ function contentItemToFb2(item, sourceUrl = '', indent = 1) {
     
     case 'image': {
       if (!item._fb2Id) {
-        const reference = isValidExternalUrl(item.src) ? item.src : '';
+        const reference = passiveImageReference(item.src, sourceUrl);
         const label = documentPlainText(imageCaptionItem(item, item.alt || reference), sourceUrl);
         const fallback = reference ? convertInlineHtmlToFb2(`<a href="${escapeXml(reference)}">${escapeXml(label)}</a>`, sourceUrl) : escapeXml(label);
         return fallback ? `\n${indentStr}  <p${anchor}>${fallback}</p>` : '';

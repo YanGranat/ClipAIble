@@ -4,6 +4,7 @@ import { CONFIG } from '../../utils/config.js';
 import { MAX_IMAGE_BYTES, detectImageMime, imageDataUrlBytes, readImageBytes, imageDataError } from '../../utils/html/image-bytes.js';
 import { isExternalLinkAdornment, isSourceExcluded } from './dom-utils.js';
 import { isCollapsedImageLayer, isPlaceholderUrl } from './images.js';
+import { hasReadingRoute } from '../page-address.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const GRAPHIC_SURFACE = 'svg:not(svg svg),canvas';
@@ -200,8 +201,9 @@ function unavailableGraphicReference(owner, roots, text, allowPageLink = false) 
   if (articleTarget || allowPageLink) {
     const url = new URL(doc.URL);
     if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
-      url.hash = articleTarget ? encodeURIComponent(target.id) : '';
+      if (!hasReadingRoute(url)) url.hash = articleTarget ? encodeURIComponent(target.id) : '';
       link.href = url.href;
+      link.rel = 'external';
     }
   }
   if (!link.hasAttribute('href') && !text) return null;

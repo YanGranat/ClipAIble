@@ -3,6 +3,7 @@
 // Handles text chunking and cleanup for TTS conversion
 
 import { renderPrompt } from '../settings/prompt-catalog.js';
+import { getDocumentLanguageName } from '../utils/config.js';
 import { log, logWarn } from '../utils/logging.js';
 import { splitNarrationText } from '../utils/narration-chunks.js';
 import { isLocalSpeechProvider } from '../api/supertonic-config.js';
@@ -138,25 +139,9 @@ export function splitTextIntoChunks(text, maxLength = AUDIO_CONFIG.MAX_CHUNK_SIZ
   return splitNarrationText(text, maxLength, options).map((text, index) => ({ text, index }));
 }
 
-// Language names for prompts
-const LANGUAGE_NAMES_FOR_PROMPT = {
-  'en': 'English',
-  'ru': 'Russian',
-  'ua': 'Ukrainian',
-  'de': 'German',
-  'fr': 'French',
-  'es': 'Spanish',
-  'it': 'Italian',
-  'pt': 'Portuguese',
-  'zh': 'Chinese',
-  'ja': 'Japanese',
-  'ko': 'Korean',
-  'auto': null
-};
-
 /** Rewrite a segment only when the user explicitly chose a custom preparation prompt. */
 export async function prepareChunkForAudio(chunkText, chunkIndex, totalChunks, apiKey, model, language = 'auto', requestOptions = {}) {
-  const langName = LANGUAGE_NAMES_FOR_PROMPT[language];
+  const langName = getDocumentLanguageName(language);
   const languageInstruction = langName ? `Keep the original ${langName} text.` : 'Keep the original language of the text.';
   const systemPrompt = renderPrompt('audioPreparation', requestOptions, { languageInstruction });
   const userPrompt = `Clean this text chunk (${chunkIndex + 1} of ${totalChunks}) for audio narration:\n\n${chunkText}`;

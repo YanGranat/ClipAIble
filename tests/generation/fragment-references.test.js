@@ -162,6 +162,20 @@ describe.each(['pdf', 'markdown', 'epub', 'fb2'])('%s document fragment referenc
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('keeps a graphic reference local and its original graphic link external', async () => {
+    const originalGraphic = sourceUrl + '#field-chart';
+    const content = [
+      { type: 'paragraph', html: '<a href="#field-chart">Chart reference</a>' },
+      { type: 'paragraph', id: 'field-chart', html: `<a href="${originalGraphic}" rel="external">Original chart</a> <a href="#notes">Chart notes</a>` },
+      { type: 'paragraph', id: 'notes', text: 'Measurement notes.' }
+    ];
+
+    const output = await render(format, content);
+    assertTarget(output, 'Chart reference', 'field-chart', 'Original chart');
+    assertTarget(output, 'Chart notes', 'notes', 'Measurement notes.');
+    expect(hrefFor(output, 'Original chart')).toBe(originalGraphic);
+  });
+
   it('distinguishes URI escaping from logical identifiers and avoids identifier collisions', async () => {
     const content = [
       { type: 'paragraph', html: '<a href="#x%26y">Amp ref</a> <a href="#x%2526y">Percent ref</a> <a href="#1">Digit ref</a> <a href="#id-31">Prefix ref</a>' },
@@ -279,6 +293,25 @@ it('resolves a translated EPUB reference to the translated title and preserves a
     assertTarget(output, 'Retour au texte', 'inline-reading', 'Phrase de lecture');
     expect(output.document.querySelectorAll('h1')).toHaveLength(1);
   } finally { page.window.close(); }
+});
+
+it('preserves the original graphic link when the model translates its caption', async () => {
+  const originalGraphic = sourceUrl + '#field-chart';
+  const input = { ...base, title: '', author: '', content: [
+    { type: 'paragraph', html: '<a href="#field-chart">Chart reference</a>' },
+    { type: 'paragraph', id: 'field-chart', html: `<a href="${originalGraphic}" rel="external">Original chart</a>` }
+  ] };
+  const fetchTranslation = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: {
+    content: JSON.stringify({ translations: ['<a rel="external">Voir la figure</a>', '<a rel="noopener">Figure originale</a>'] })
+  } }] })));
+  vi.stubGlobal('fetch', fetchTranslation);
+
+  const translated = await translateContent(input, 'fr', 'synthetic-key', 'gpt-example', undefined, { provider: 'openai' });
+  const request = JSON.parse(fetchTranslation.mock.calls[0][1].body);
+  expect(request.messages[1].content).not.toMatch(/field-chart|rel=/);
+  const output = await render('epub', translated.content);
+  assertTarget(output, 'Voir la figure', 'field-chart', 'Figure originale');
+  expect(hrefFor(output, 'Figure originale')).toBe(originalGraphic);
 });
 
 describe.each(['pdf', 'epub', 'fb2'])('%s generated navigation', format => {
