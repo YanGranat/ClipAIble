@@ -2,7 +2,9 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { PROMPTS } from '../../scripts/settings/prompt-catalog.js';
-import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
+import { ADVANCED_LOCALES } from '../../scripts/settings/advanced-locales.js';
+import { acceptPrivacyDisclosure, PRIVACY_CONSENT_STORAGE_KEY } from '../../scripts/privacy-consent.js';
+import { tSync } from '../../scripts/locales.js';
 
 let stored, notifications, textarea, save, restore, discard, status;
 const click = id => document.getElementById(id).click();
@@ -70,6 +72,39 @@ it('rejects missing variables and renders pasted markup as editable text only', 
   discard.click();
   expect(textarea.value).toBe(PROMPTS.summary.template);
   expect(textarea.getAttribute('aria-invalid')).toBe('false');
+});
+
+it('relocalizes save feedback without closing the default prompt or replacing the saved text', async () => {
+  const editedPrompt = 'Select the article in its original order.';
+  type(editedPrompt);
+  save.click();
+  await vi.waitFor(() => expect(status.dataset.state).toBe('saved'));
+  const defaultPrompt = document.getElementById('default-prompt');
+  defaultPrompt.open = true;
+
+  stored.ui_language = 'fr';
+  notifications[0]({ ui_language: { newValue: 'fr' } }, 'local');
+  await vi.waitFor(() => expect(document.documentElement.lang).toBe('fr'));
+
+  expect(status.textContent).toBe(ADVANCED_LOCALES.fr.promptSaved);
+  expect(defaultPrompt.open).toBe(true);
+  expect(textarea.value).toBe(editedPrompt);
+});
+
+it('relocalizes the consent notice and opens the editor when consent is saved', async () => {
+  const previousConsent = stored[PRIVACY_CONSENT_STORAGE_KEY];
+  delete stored[PRIVACY_CONSENT_STORAGE_KEY];
+  notifications[0]({ [PRIVACY_CONSENT_STORAGE_KEY]: { oldValue: previousConsent } }, 'local');
+  await vi.waitFor(() => expect(textarea.disabled).toBe(true));
+
+  stored.ui_language = 'ua';
+  notifications[0]({ ui_language: { newValue: 'ua' } }, 'local');
+  await vi.waitFor(() => expect(status.textContent).toBe(tSync('privacyConsentRequired', 'ua')));
+
+  await acceptPrivacyDisclosure();
+  notifications[0]({ [PRIVACY_CONSENT_STORAGE_KEY]: { newValue: stored[PRIVACY_CONSENT_STORAGE_KEY] } }, 'local');
+  await vi.waitFor(() => expect(textarea.disabled).toBe(false));
+  expect(status.textContent).toBe('');
 });
 
 it('does not replace or silently overwrite a draft after the saved prompt changes elsewhere', () => {

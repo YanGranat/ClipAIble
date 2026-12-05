@@ -96,9 +96,12 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
     const grid = rows.map(() => []);
     const projected = rows.map(row => ({ row, cells: [] }));
     const headerOwners = new Map();
+    let groupEnd = 0;
     rows.forEach((row, rowIndex) => {
-      let groupEnd = rowIndex + 1;
-      while (groupEnd < rows.length && rows[groupEnd].parentElement === row.parentElement) groupEnd++;
+      if (rowIndex === groupEnd) {
+        groupEnd = rowIndex + 1;
+        while (groupEnd < rows.length && rows[groupEnd].parentElement === row.parentElement) groupEnd++;
+      }
       let column = 0;
       for (const cell of Array.from(row.cells)) {
         const width = cell.colSpan, height = Math.min(cell.rowSpan || groupEnd - rowIndex, groupEnd - rowIndex);
@@ -212,7 +215,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
           else emittedIds.add(id);
         }
       }
-      target.append(...(copy.id ? [copy] : Array.from(copy.childNodes)));
+      target.append(...(copy.id || copy.className ? [copy] : Array.from(copy.childNodes)));
     }
     if (projection.tableHeading) {
       const caption = document.createElement('header');

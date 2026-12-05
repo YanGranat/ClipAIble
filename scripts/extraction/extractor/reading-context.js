@@ -8,6 +8,7 @@ export const EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY
 export const DOCUMENT_CONTENTS = '[role~="doc-toc"],nav.toc,nav#toc,nav[data-toc],ol.toc,ul.toc';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
 const RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|also in .+)$/i;
+const ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
 const FLAT_RECOMMENDATION_LABELS = 'p,h2,h3,h4,h5,h6,b,strong,span';
 const normalizedLabel = value => (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const relatedLabels = new Set(Object.values(RELATED_ARTICLES_PATTERNS).flat().map(normalizedLabel));
@@ -167,6 +168,52 @@ export function isReadingOwned(element, roots = []) {
   return (roots || []).some(root => root.contains(element));
 }
 
+/** A contents list identifies its own document section headings, including nested anchors. */
+function readDeclaredContents(root) {
+  const candidates = DOCUMENT_CONTENTS + ',div#toc,section#toc,div.contents,section.contents';
+  const groups = [];
+  for (const contents of root.querySelectorAll(candidates)) {
+    if (!contents.matches(DOCUMENT_CONTENTS + ',#toc') &&
+        !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || '')) continue;
+    const links = Array.from(contents.querySelectorAll('a[href]'));
+    const headings = links.map(link => {
+      const target = getDocumentFragmentTarget(link);
+      const heading = target?.closest(HEADINGS) || target?.firstElementChild;
+      return heading?.matches(HEADINGS) && root.contains(heading) && !contents.contains(heading) &&
+        normalizedLabel(link.textContent) === normalizedLabel(heading.textContent) ? heading : null;
+    });
+    if (new Set(headings.filter(Boolean)).size >= 2) groups.push({ contents, headings });
+  }
+  return groups;
+}
+
+export function findContentsHeadings(root) {
+  return [...new Set(readDeclaredContents(root).flatMap(group => group.headings).filter(Boolean))];
+}
+
+/** Exclude contents panels made entirely of navigation while keeping annotated reading lists. */
+export function findSourceContents(root) {
+  const groups = readDeclaredContents(root);
+  if (!groups.length) return [];
+  const narrativeTargets = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget);
+  const regions = [];
+  for (const { contents, headings } of groups) {
+    if (headings.includes(null) || contents.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') ||
+        contents.querySelector('p,figure,table,pre,blockquote,math,form,video,audio') ||
+        narrativeTargets.some(target => target && contents.contains(target))) continue;
+    const walker = contents.ownerDocument.createTreeWalker(contents, contents.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+    let navigationOnly = true;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!/[\p{L}\p{N}]/u.test(node.textContent || '')) continue;
+      if (node.parentElement?.closest('a[href],' + HEADINGS + ',script,style,template')) continue;
+      navigationOnly = false;
+      break;
+    }
+    if (navigationOnly) regions.push(contents);
+  }
+  return regions;
+}
+
 /** An article card points to a different document instead of owning its own body. */
 export function linkedArticlePreview(element) {
   if (!element.matches('article,[role~="article"]') || isEditorialOwner(element) ||
@@ -189,10 +236,42 @@ export function linkedArticlePreview(element) {
   } catch { return null; }
 }
 
+/** A linked preview owns controls and artwork for a different article. */
+function findLinkedArticleCards(root, linkedPage, containsLinkedTarget) {
+  const regions = [];
+  const independentContent = 'p,article,main,h1,figure,table,pre,blockquote,math,video,audio,[role~="doc-bibliography"],[role~="doc-endnotes"]';
+  for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
+    if (containsLinkedTarget(aside) || aside.querySelector(independentContent) ||
+        !aside.querySelector('button,[role~="button"],a[rel~="bookmark"]')) continue;
+    const headings = aside.querySelectorAll(HEADINGS);
+    if (headings.length !== 1) continue;
+    const target = linkedPage(headings[0]);
+    const images = Array.from(aside.querySelectorAll('img'));
+    if (target && images.length > 0 && images.every(image => linkedPage(image) === target)) regions.push(aside);
+  }
+  for (const heading of root.querySelectorAll(HEADINGS)) {
+    if (!ARTICLE_NAVIGATION_LABEL.test(normalizedLabel(heading.textContent)) ||
+        heading.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]')) continue;
+    for (let region = heading.parentElement; region && region !== root; region = region.parentElement) {
+      if (containsLinkedTarget(region) || region.querySelector(independentContent)) break;
+      const headings = Array.from(region.querySelectorAll(HEADINGS));
+      const links = Array.from(region.querySelectorAll('a[href]'));
+      if (headings[0] !== heading || headings.length > 2 || normalizedLabel(region.textContent).length > 280) break;
+      if (!links.length) continue;
+      const destinations = new Set(links.map(linkedPage));
+      const followsSequence = links.some(link => link.matches('[rel~="next"],[rel~="prev"]'));
+      if (destinations.size === 1 && !destinations.has(null) && !followsSequence && region.querySelector('img,picture')) regions.push(region);
+      break;
+    }
+  }
+  return regions;
+}
+
 /** Find independent navigation collections by their heading and linked card structure. */
 export function findRecommendationRegions(root) {
-  const regions = [];
   const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
+  for (const heading of findContentsHeadings(root)) linkedTargets.add(heading);
+  const containsLinkedTarget = region => Array.from(linkedTargets).some(target => target && region.contains(target));
   const page = new URL(root.ownerDocument.URL);
   page.hash = '';
   function linkedPage(element) {
@@ -204,6 +283,7 @@ export function findRecommendationRegions(root) {
       return /^https?:$/.test(url.protocol) && url.href !== page.href ? url.href : null;
     } catch { return null; }
   }
+  const regions = findLinkedArticleCards(root, linkedPage, containsLinkedTarget);
   for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
     if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') ||
         Array.from(linkedTargets).some(target => target && panel.contains(target))) continue;
@@ -377,10 +457,23 @@ function containsOnlyCardText(region, label, cards, previewOwners = null, descri
 /** Presentation tables provide flow layout rather than data-cell ownership. */
 export function isLayoutTable(element) {
   if (!element || element.tagName !== 'TABLE') return false;
-  if (['presentation', 'none'].includes(element.getAttribute('role') || '')) return true;
-  if (element.querySelector('th,thead') || !element.querySelector('h1,h2,h3')) return false;
-  const rows = Array.from(/** @type {HTMLTableElement} */ (element).rows).filter(row => row.closest('table') === element);
-  return rows.length > 0 && rows.every(row => row.cells.length === 1 && row.cells[0].colSpan === 1);
+  const role = element.getAttribute('role');
+  if (role === 'presentation' || role === 'none') return true;
+  const table = /** @type {HTMLTableElement} */ (element);
+  const rows = Array.from(table.rows);
+  if (!rows.length || role === 'table' || role === 'grid' || table.caption || table.tHead || table.hasAttribute('summary') ||
+    rows.some(row => Array.from(row.cells).some(cell => cell.tagName === 'TH' || cell.hasAttribute('headers')))) return false;
+  if (rows.every(row => row.cells.length === 1 && row.cells[0].colSpan === 1) && table.querySelector('h1,h2,h3')) return true;
+
+  // Older pages used a borderless row to position prose beside a spacer or image-based navigation.
+  if (rows.length !== 1 || table.getAttribute('border') !== '0' ||
+    !table.matches('[cellpadding],[cellspacing]')) return false;
+  const readingCells = Array.from(rows[0].cells).filter(cell => cell.textContent?.trim());
+  if (readingCells.length !== 1) return false;
+  const cell = readingCells[0];
+  const paragraphs = Array.from(cell.querySelectorAll('p')).filter(paragraph => paragraph.textContent?.trim().length >= 50);
+  return paragraphs.length >= 3 || paragraphs.some(paragraph =>
+    paragraph.textContent.trim().length >= 250 && paragraph.querySelectorAll('br + br').length >= 2);
 }
 
 /** Semantic flow containers keep direct text and partition around owned child blocks. */

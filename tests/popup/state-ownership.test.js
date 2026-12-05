@@ -375,6 +375,19 @@ it.each([['de', 'de'], ['ua', 'uk']])('restores %s for settings that render duri
   expect(status).toBe(formatMessage('supertonicModelMissing', locale));
 });
 
+it('does not present a working popup when the action handlers fail to initialize', async () => {
+  vi.stubGlobal('document', { documentElement: { lang: 'en' }, getElementById: () => null });
+  const error = new Error('Could not register the save action');
+  const startStatePolling = vi.fn();
+  await expect(finalizeInitialization({
+    settingsModule: { loadSettings: async () => {} },
+    uiModule: { applyLocalization: async () => {}, applyTheme() {} },
+    handlersModule: { setupEventListeners() { throw error; } },
+    coreModule: { startStatePolling }
+  }, () => {})).rejects.toBe(error);
+  expect(startStatePolling).not.toHaveBeenCalled();
+});
+
 it('does not render or resume polling after its popup releases the timer owner', async () => {
   vi.useFakeTimers();
   try {

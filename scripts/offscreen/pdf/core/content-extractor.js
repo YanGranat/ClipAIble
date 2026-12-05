@@ -88,7 +88,7 @@ export async function extractContentFromPages(pdf, numPages, metrics, requestOpt
   // If we have elements, even if hasTextContent is false, we should continue
   if (allElements.length === 0) {
     logWarn(`[PDF v3] No elements extracted from ${numPages} pages - PDF may be scanned or have no text layer`);
-    throw createPdfError('This PDF has no text layer (scanned PDF). OCR is not supported.', 'errorPdfNoTextLayer');
+    throw createPdfError('This PDF has no extractable text layer. Use OCR to read a scanned document.', 'errorPdfNoTextLayer');
   }
   
   log(`[PDF v3] Content extracted from all pages - totalElements=${allElements.length}`);

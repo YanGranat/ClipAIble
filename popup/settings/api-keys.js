@@ -2,11 +2,12 @@
 // API Keys and Provider management module
 // Handles API key encryption, validation, and provider UI updates
 
-import { encryptApiKey, decryptApiKey, maskApiKey, saveApiKeySettings } from '../../scripts/utils/encryption.js';
+import { encryptApiKey, decryptApiKey, maskApiKey, saveApiKeySettings, isMaskedKey } from '../../scripts/utils/encryption.js';
 import { t, tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
 import { logError } from '../../scripts/utils/logging.js';
 import { formatModelLabel as formatCatalogModelLabel } from '../../scripts/utils/model-catalog.js';
 import { isApiKeyToken } from '../utils/api-key-validation.js';
+import { getProviderKeyStorageKey } from '../utils/settings-helpers.js';
 
 /**
  * Initialize API keys module
@@ -16,13 +17,12 @@ import { isApiKeyToken } from '../utils/api-key-validation.js';
 export function initApiKeys(deps) {
   const {
     elements,
-    STORAGE_KEYS,
     showToast
   } = deps;
   
   // updateModelList will be set after models module is initialized
   let updateModelList = null;
-  let openRouterSaveRevision = 0;
+  const saveRevisions = new Map();
   
   // Set updateModelList function (called after models module initialization)
   function setUpdateModelList(fn) {
@@ -88,167 +88,62 @@ export function initApiKeys(deps) {
     }
   }
 
-  // Save API keys to storage
   async function saveApiKey() {
     const provider = elements.apiProviderSelect?.value || 'openai';
-    const { value: draft, type: inputType, dataset: { encrypted: previousCiphertext } } = elements.apiKey;
+    const storageKey = getProviderKeyStorageKey(provider);
+    const input = elements.apiKey;
+    const { value: draft, type, dataset: { encrypted: previousCiphertext } } = input;
     const apiKey = draft.trim();
-    
-    // Check if main API key is provided (not masked)
-    const hasKey = elements.apiKey.dataset.provider === provider && apiKey && !apiKey.startsWith('****');
-    
-    if (!hasKey) {
-      const pleaseEnterKeyText = await t('pleaseEnterAtLeastOneApiKey');
-      showToast(pleaseEnterKeyText, 'error', { key: 'pleaseEnterAtLeastOneApiKey' });
+    const toast = async (key, level, canShow = () => true) => {
+      const message = await t(key);
+      if (canShow()) showToast(message, level, { key });
+    };
+    if (!storageKey || input.dataset.provider !== provider || !apiKey || isMaskedKey(apiKey)) {
+      await toast('pleaseEnterAtLeastOneApiKey', 'error');
       return;
     }
 
-    const keysToSave = {};
-    let openRouterRevision;
-    
-    // Save API key for selected provider
-    if (apiKey) {
-      // If masked (user didn't change it), keep existing encrypted value
-      if (apiKey.startsWith('****') && elements.apiKey.dataset.encrypted) {
-        if (provider === 'openai') {
-          keysToSave[STORAGE_KEYS.API_KEY] = elements.apiKey.dataset.encrypted;
-        } else if (provider === 'claude') {
-          keysToSave[STORAGE_KEYS.CLAUDE_API_KEY] = elements.apiKey.dataset.encrypted;
-        } else if (provider === 'gemini') {
-          keysToSave[STORAGE_KEYS.GEMINI_API_KEY] = elements.apiKey.dataset.encrypted;
-        } else if (provider === 'grok') {
-          keysToSave[STORAGE_KEYS.GROK_API_KEY] = elements.apiKey.dataset.encrypted;
-        } else if (provider === 'openrouter') {
-          keysToSave[STORAGE_KEYS.OPENROUTER_API_KEY] = elements.apiKey.dataset.encrypted;
-        } else if (provider === 'deepseek') {
-          keysToSave[STORAGE_KEYS.DEEPSEEK_API_KEY] = elements.apiKey.dataset.encrypted;
-        }
-      } else if (!apiKey.startsWith('****')) {
-        // New key provided, validate and encrypt
-        if (provider === 'openai') {
-          if (!apiKey.startsWith('sk-')) {
-            const invalidOpenAiKeyText = await t('invalidOpenAiKeyFormat');
-            showToast(invalidOpenAiKeyText, 'error', { key: 'invalidOpenAiKeyFormat' });
-            return;
-          }
-          try {
-            keysToSave[STORAGE_KEYS.API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        } else if (provider === 'claude') {
-          if (!apiKey.startsWith('sk-ant-')) {
-            const invalidClaudeKeyText = await t('invalidClaudeKeyFormat');
-            showToast(invalidClaudeKeyText, 'error', { key: 'invalidClaudeKeyFormat' });
-            return;
-          }
-          try {
-            keysToSave[STORAGE_KEYS.CLAUDE_API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        } else if (provider === 'gemini') {
-          if (!isApiKeyToken(apiKey)) {
-            const invalidGeminiKeyText = await t('invalidKeyFormat');
-            showToast(invalidGeminiKeyText, 'error', { key: 'invalidKeyFormat' });
-            return;
-          }
-          try {
-            keysToSave[STORAGE_KEYS.GEMINI_API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        } else if (provider === 'grok') {
-          if (!apiKey.startsWith('xai-')) {
-            const invalidGrokKeyText = await t('invalidGrokKeyFormat');
-            showToast(invalidGrokKeyText, 'error', { key: 'invalidGrokKeyFormat' });
-            return;
-          }
-          try {
-            keysToSave[STORAGE_KEYS.GROK_API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        } else if (provider === 'openrouter') {
-          // OpenRouter API keys typically start with 'sk-or-' but we'll be lenient
-          if (!apiKey.startsWith('sk-or-') && !apiKey.startsWith('sk-')) {
-            const invalidOpenRouterKeyText = await t('invalidOpenRouterKeyFormat');
-            showToast(invalidOpenRouterKeyText, 'error', { key: 'invalidOpenRouterKeyFormat' });
-            return;
-          }
-          try {
-            openRouterRevision = ++openRouterSaveRevision;
-            keysToSave[STORAGE_KEYS.OPENROUTER_API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            if (openRouterRevision === openRouterSaveRevision) showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        } else if (provider === 'deepseek') {
-          // DeepSeek API keys start with 'sk-'
-          if (!apiKey.startsWith('sk-')) {
-            const invalidDeepSeekKeyText = await t('invalidDeepSeekKeyFormat');
-            showToast(invalidDeepSeekKeyText, 'error', { key: 'invalidDeepSeekKeyFormat' });
-            return;
-          }
-          try {
-            keysToSave[STORAGE_KEYS.DEEPSEEK_API_KEY] = await encryptApiKey(apiKey);
-          } catch (error) {
-            const failedToEncryptText = await t('failedToEncryptApiKey');
-            showToast(failedToEncryptText, 'error', { key: 'failedToEncryptApiKey' });
-            logError('Encryption error', error);
-            return;
-          }
-        }
-      }
+    const validation = {
+      openai: [apiKey.startsWith('sk-'), 'invalidOpenAiKeyFormat'],
+      claude: [apiKey.startsWith('sk-ant-'), 'invalidClaudeKeyFormat'],
+      gemini: [isApiKeyToken(apiKey), 'invalidKeyFormat'],
+      grok: [apiKey.startsWith('xai-'), 'invalidGrokKeyFormat'],
+      openrouter: [apiKey.startsWith('sk-'), 'invalidOpenRouterKeyFormat'],
+      deepseek: [apiKey.startsWith('sk-'), 'invalidDeepSeekKeyFormat']
+    };
+    const [valid, validationError] = validation[provider];
+    if (!valid) {
+      await toast(validationError, 'error');
+      return;
     }
-    
-    // Remove null values before saving (explicitly remove keys)
-    const keysToRemove = [];
-    for (const [key, value] of Object.entries(keysToSave)) {
-      if (value === null) {
-        keysToRemove.push(key);
-        delete keysToSave[key];
-      }
-    }
-    
-    const isCurrentSave = () => openRouterRevision === undefined || openRouterRevision === openRouterSaveRevision;
-    if (!isCurrentSave() || elements.apiProviderSelect?.value !== provider || elements.apiKey.dataset.provider !== provider) return;
+
+    const revision = (saveRevisions.get(provider) || 0) + 1;
+    saveRevisions.set(provider, revision);
+    const ownsSave = () => saveRevisions.get(provider) === revision &&
+      (elements.apiProviderSelect?.value || 'openai') === provider && input.dataset.provider === provider;
+
+    let ciphertext;
     try {
-      await saveApiKeySettings(keysToSave, keysToRemove);
+      ciphertext = await encryptApiKey(apiKey);
+    } catch (error) {
+      logError('Failed to encrypt API key', error);
+      await toast('failedToEncryptApiKey', 'error', ownsSave);
+      return;
+    }
+    if (!ownsSave()) return;
+    try {
+      await saveApiKeySettings({ [storageKey]: ciphertext });
     } catch (error) {
       logError('Failed to save API key', error);
-      const message = await t('failedToSave');
-      if (isCurrentSave()) showToast(message, 'error', { key: 'failedToSave' });
+      await toast('failedToSave', 'error', ownsSave);
       return;
     }
-    
-    if (openRouterRevision !== undefined && isCurrentSave() &&
-        elements.apiProviderSelect?.value === provider && elements.apiKey.dataset.provider === provider &&
-        elements.apiKey.type === inputType && elements.apiKey.value === draft &&
-        elements.apiKey.dataset.encrypted === previousCiphertext) {
-      elements.apiKey.dataset.encrypted = keysToSave[STORAGE_KEYS.OPENROUTER_API_KEY];
-      if (inputType === 'password') {
-        elements.apiKey.value = maskApiKey(apiKey);
-        delete elements.apiKey.dataset.decrypted;
-      }
-    }
 
-    const apiKeysSavedText = await t('apiKeysSaved');
-    if (isCurrentSave()) showToast(apiKeysSavedText, 'success', { key: 'apiKeysSaved' });
+    if (ownsSave() && input.type === type && input.value === draft && input.dataset.encrypted === previousCiphertext) {
+      input.dataset.encrypted = ciphertext;
+      if (type === 'password') input.value = maskApiKey(apiKey);
+    }
+    await toast('apiKeysSaved', 'success', ownsSave);
   }
 
   return {

@@ -42,7 +42,7 @@ export function initSharedApiKeys(elements) {
       showMediaMask(mediaInput, saved);
       const input = elements.apiKey;
       if (provider && elements.apiProviderSelect?.value === provider && input?.dataset.provider === provider &&
-        (isReplaceable(input) || input.value === input.dataset.decrypted)) {
+        (isReplaceable(input) || (input.type === 'text' && Boolean(input.dataset.encrypted)))) {
         showMask(input, saved);
         if (saved) input.dataset.encrypted = saved;
         setApiKeyVisibility(input, elements.toggleApiKey, false);

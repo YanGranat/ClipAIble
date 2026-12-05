@@ -266,72 +266,25 @@ export function detectTableRegionsFromGraphics(lines, rectangles, viewport, base
   return tableRegions;
 }
 
-// Track if Y-coordinates have been logged to avoid spam
-let _checkGraphicsYCoordsLogged = false;
-
 /**
- * Check if there are graphics elements (lines/rectangles) in the area of elements
- * This is a strong indicator that elements form a table
- * 
- * @param {Array} elements - Array of elements to check
- * @param {{lines?: Array<{x: number, y: number, width: number, height?: number, [key: string]: any}>, rectangles?: Array<any>, [key: string]: any}} graphicsData - Graphics data from extractPageGraphics
- * @param {number} tolerance - Tolerance for matching (default: 10px)
- * @returns {Object} Result with hasGraphics flag and details
+ * Count table lines that overlap the element bounds, expanded by a tolerance.
+ *
+ * @param {Array} elements
+ * @param {{lines?: Array<{x1: number, y1: number, x2: number, y2: number}>}|null} graphicsData
+ * @param {number|null} tolerance
+ * @param {number} baseFontSize
  */
 export function checkGraphicsInElementArea(elements, graphicsData, tolerance = null, baseFontSize = DEFAULT_METRICS.BASE_FONT_SIZE) {
-  // CRITICAL: Log all Y-coordinates of graphics lines on first call to diagnose second table issue
-  if (graphicsData && graphicsData.lines && graphicsData.lines.length > 0 && !_checkGraphicsYCoordsLogged) {
-    _checkGraphicsYCoordsLogged = true; // Mark as logged to avoid spam
-    const allLines = graphicsData.allLines || graphicsData.lines || [];
-    const yCoords = allLines.map(l => {
-      const y1 = l.y1 || 0;
-      const y2 = l.y2 || 0;
-      return (y1 + y2) / 2;
-    }).filter(y => y > 0).sort((a, b) => a - b);
-    
-    if (yCoords.length > 0) {
-      const minY = yCoords[0];
-      const maxY = yCoords[yCoords.length - 1];
-      log(`[PDF v3] checkGraphicsInElementArea: ALL GRAPHICS LINES Y-range: [${minY.toFixed(2)}, ${maxY.toFixed(2)}], totalLines=${allLines.length}`);
-      
-      const allYCoordsStr = yCoords.slice(0, 50).map(y => y.toFixed(2)).join(', '); // Limit to first 50 to avoid huge log
-      log(`[PDF v3] checkGraphicsInElementArea: All graphics Y-coordinates (first 50): [${allYCoordsStr}]`);
-      
-      const secondTableLines = yCoords.filter(y => y >= 550 && y <= 630);
-      if (secondTableLines.length > 0) {
-        log(`[PDF v3] checkGraphicsInElementArea: SECOND TABLE LINES FOUND in graphics - count=${secondTableLines.length}, Y-coords: [${secondTableLines.map(y => y.toFixed(2)).join(', ')}]`);
-      } else {
-        logWarn(`[PDF v3] checkGraphicsInElementArea: WARNING - No graphics lines found in second table Y-range [550, 630]`);
-      }
-    }
-  }
-  log(`[PDF v3] checkGraphicsInElementArea ENTRY - elements=${elements?.length || 0}, graphicsData=${!!graphicsData}, lines=${graphicsData?.lines?.length || 0}`);
-  
-  if (!graphicsData || !graphicsData.lines || graphicsData.lines.length === 0) {
-    log(`[PDF v3] checkGraphicsInElementArea: No graphics data or lines - graphicsData=${!!graphicsData}, linesCount=${graphicsData?.lines?.length || 0}`);
-    return { hasGraphics: false, horizontalLines: 0, verticalLines: 0, totalLines: 0 };
-  }
-  
-  if (!elements || elements.length === 0) {
-    log(`[PDF v3] checkGraphicsInElementArea: No elements provided - elementsCount=${elements?.length || 0}`);
-    return { hasGraphics: false, horizontalLines: 0, verticalLines: 0, totalLines: 0 };
-  }
-  
-  // Use adaptive tolerance if not provided
-  const effectiveTolerance = tolerance !== null 
-    ? tolerance 
-    : Math.max(TABLE_DETECTION.GRAPHICS_TOLERANCE_DEFAULT, baseFontSize * TABLE_DETECTION.GRAPHICS_TOLERANCE_MULTIPLIER);
-  
-  log(`[PDF v3] checkGraphicsInElementArea: START - elementsCount=${elements.length}, graphicsLinesCount=${graphicsData.lines.length}, tolerance=${effectiveTolerance.toFixed(2)}`);
-  
-  // Calculate bounding box of all elements
+  const counts = { hasGraphics: false, horizontalLines: 0, verticalLines: 0, totalLines: 0 };
+  if (!graphicsData?.lines?.length || !elements?.length) return counts;
+
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  
+
   for (const element of elements) {
-    if (element.lines && element.lines.length > 0) {
+    if (element.lines?.length) {
       for (const line of element.lines) {
         if (line.x !== undefined) {
           minX = Math.min(minX, line.x);
@@ -342,7 +295,7 @@ export function checkGraphicsInElementArea(elements, graphicsData, tolerance = n
           maxY = Math.max(maxY, line.y);
         }
       }
-    } else if (element.minX !== undefined && element.maxX !== undefined && 
+    } else if (element.minX !== undefined && element.maxX !== undefined &&
                element.minY !== undefined && element.maxY !== undefined) {
       minX = Math.min(minX, element.minX);
       maxX = Math.max(maxX, element.maxX);
@@ -350,135 +303,32 @@ export function checkGraphicsInElementArea(elements, graphicsData, tolerance = n
       maxY = Math.max(maxY, element.maxY);
     }
   }
-  
-  if (minX === Infinity || minY === Infinity) {
-    log(`[PDF v3] checkGraphicsInElementArea: Invalid bounding box - minX=${minX}, minY=${minY}, maxX=${maxX}, maxY=${maxY}`);
-    return { hasGraphics: false, horizontalLines: 0, verticalLines: 0, totalLines: 0 };
-  }
-  
-  // Expand bounding box by tolerance
-  const areaMinX = minX - effectiveTolerance;
-  const areaMaxX = maxX + effectiveTolerance;
-  const areaMinY = minY - effectiveTolerance;
-  const areaMaxY = maxY + effectiveTolerance;
-  
-  log(`[PDF v3] checkGraphicsInElementArea: Element area bounds - minX=${minX.toFixed(2)}, maxX=${maxX.toFixed(2)}, minY=${minY.toFixed(2)}, maxY=${maxY.toFixed(2)}`);
-  log(`[PDF v3] checkGraphicsInElementArea: Expanded bounds (tolerance=${effectiveTolerance.toFixed(2)}) - areaMinX=${areaMinX.toFixed(2)}, areaMaxX=${areaMaxX.toFixed(2)}, areaMinY=${areaMinY.toFixed(2)}, areaMaxY=${areaMaxY.toFixed(2)}`);
-  
-  // Find graphics lines that intersect with or are near the element area
-  const horizontalLines = [];
-  const verticalLines = [];
-  const rejectedLines = [];
-  
-  for (let i = 0; i < graphicsData.lines.length; i++) {
-    const line = graphicsData.lines[i];
-    const lineX1 = Math.min(line.x1, line.x2);
-    const lineX2 = Math.max(line.x1, line.x2);
-    const lineY1 = Math.min(line.y1, line.y2);
-    const lineY2 = Math.max(line.y1, line.y2);
-    
-    const lineWidth = lineX2 - lineX1;
-    const lineHeight = lineY2 - lineY1;
-    
-    // Check if line is a table line using helper function
-    const lineCheck = isTableLine(line, baseFontSize);
-    
-    if (lineCheck.isHorizontal) {
-      const lineY = (lineY1 + lineY2) / 2;
-      // Check if horizontal line overlaps with element area
-      const yInRange = lineY >= areaMinY && lineY <= areaMaxY;
-      const xOverlaps = lineX1 <= areaMaxX && lineX2 >= areaMinX;
-      
-      if (yInRange && xOverlaps) {
-        horizontalLines.push({ line, index: i, lineY, lineX1, lineX2 });
-        log(`[PDF v3] checkGraphicsInElementArea: Found horizontal line [${i}] - Y=${lineY.toFixed(2)}, X=[${lineX1.toFixed(2)}, ${lineX2.toFixed(2)}], width=${lineWidth.toFixed(2)}`);
-      } else {
-        rejectedLines.push({ 
-          line, 
-          index: i, 
-          type: 'horizontal', 
-          reason: !yInRange ? `Y=${lineY.toFixed(2)} not in [${areaMinY.toFixed(2)}, ${areaMaxY.toFixed(2)}]` : `X=[${lineX1.toFixed(2)}, ${lineX2.toFixed(2)}] doesn't overlap [${areaMinX.toFixed(2)}, ${areaMaxX.toFixed(2)}]`
-        });
-      }
-    }
-    // Check if line is vertical
-    else if (lineCheck.isVertical) {
-      const lineX = (lineX1 + lineX2) / 2;
-      // Check if vertical line overlaps with element area
-      const xInRange = lineX >= areaMinX && lineX <= areaMaxX;
-      const yOverlaps = lineY1 <= areaMaxY && lineY2 >= areaMinY;
-      
-      if (xInRange && yOverlaps) {
-        verticalLines.push({ line, index: i, lineX, lineY1, lineY2 });
-        log(`[PDF v3] checkGraphicsInElementArea: Found vertical line [${i}] - X=${lineX.toFixed(2)}, Y=[${lineY1.toFixed(2)}, ${lineY2.toFixed(2)}], height=${lineHeight.toFixed(2)}`);
-      } else {
-        rejectedLines.push({ 
-          line, 
-          index: i, 
-          type: 'vertical', 
-          reason: !xInRange ? `X=${lineX.toFixed(2)} not in [${areaMinX.toFixed(2)}, ${areaMaxX.toFixed(2)}]` : `Y=[${lineY1.toFixed(2)}, ${lineY2.toFixed(2)}] doesn't overlap [${areaMinY.toFixed(2)}, ${areaMaxY.toFixed(2)}]`
-        });
-      }
-    } else {
-      rejectedLines.push({ 
-        line, 
-        index: i, 
-        type: 'other', 
-        reason: `width=${lineWidth.toFixed(2)}, height=${lineHeight.toFixed(2)} - not a table line`
-      });
-    }
-  }
-  
-  const totalLines = horizontalLines.length + verticalLines.length;
-  const hasGraphics = totalLines >= TABLE_DETECTION.MIN_GRAPHICS_LINES_FOR_TABLE;
-  
-  log(`[PDF v3] checkGraphicsInElementArea: RESULT - hasGraphics=${hasGraphics}, horizontalLines=${horizontalLines.length}, verticalLines=${verticalLines.length}, totalLines=${totalLines}, rejectedLines=${rejectedLines.length}`);
-  
-  // Always log rejected lines details if there are any and we found no graphics
-  // This helps debug why graphics aren't detected
-  if (rejectedLines.length > 0 && totalLines === 0) {
-    const sampleRejected = rejectedLines.slice(0, 10);
-    log(`[PDF v3] checkGraphicsInElementArea: Rejected lines details (showing first 10 of ${rejectedLines.length}):`, {
-      rejected: sampleRejected.map(r => ({
-        index: r.index,
-        type: r.type,
-        reason: r.reason,
-        coords: `(${r.line.x1.toFixed(1)},${r.line.y1.toFixed(1)})-(${r.line.x2.toFixed(1)},${r.line.y2.toFixed(1)})`,
-        lineY: r.type === 'horizontal' ? ((r.line.y1 + r.line.y2) / 2).toFixed(2) : 'N/A',
-        lineX: r.type === 'vertical' ? ((r.line.x1 + r.line.x2) / 2).toFixed(2) : 'N/A'
-      }))
-    });
-  } else if (rejectedLines.length > 0 && rejectedLines.length <= 20) {
-    log(`[PDF v3] checkGraphicsInElementArea: Rejected lines details:`, {
-      rejected: rejectedLines.map(r => ({
-        index: r.index,
-        type: r.type,
-        reason: r.reason,
-        coords: `(${r.line.x1.toFixed(1)},${r.line.y1.toFixed(1)})-(${r.line.x2.toFixed(1)},${r.line.y2.toFixed(1)})`
-      }))
-    });
-  }
-  
-  return {
-    hasGraphics,
-    horizontalLines: horizontalLines.length,
-    verticalLines: verticalLines.length,
-    totalLines,
-    details: {
-      areaBounds: { minX, maxX, minY, maxY },
-      expandedBounds: { areaMinX, areaMaxX, areaMinY, areaMaxY },
-      tolerance: effectiveTolerance,
-      matchedHorizontalLines: horizontalLines.map(h => ({
-        index: h.index,
-        y: h.lineY.toFixed(2),
-        xRange: [h.lineX1.toFixed(2), h.lineX2.toFixed(2)]
-      })),
-      matchedVerticalLines: verticalLines.map(v => ({
-        index: v.index,
-        x: v.lineX.toFixed(2),
-        yRange: [v.lineY1.toFixed(2), v.lineY2.toFixed(2)]
-      }))
-    }
-  };
-}
+  if (minX === Infinity || minY === Infinity) return counts;
 
+  const padding = tolerance ?? Math.max(TABLE_DETECTION.GRAPHICS_TOLERANCE_DEFAULT,
+    baseFontSize * TABLE_DETECTION.GRAPHICS_TOLERANCE_MULTIPLIER);
+  const left = minX - padding;
+  const right = maxX + padding;
+  const top = minY - padding;
+  const bottom = maxY + padding;
+
+  for (const line of graphicsData.lines) {
+    const { x1, y1, x2, y2 } = line;
+    const { isHorizontal, isVertical } = isTableLine(line, baseFontSize);
+    if (isHorizontal) {
+      const y = (y1 + y2) / 2;
+      if (y >= top && y <= bottom && Math.min(x1, x2) <= right && Math.max(x1, x2) >= left) {
+        counts.horizontalLines++;
+      }
+    } else if (isVertical) {
+      const x = (x1 + x2) / 2;
+      if (x >= left && x <= right && Math.min(y1, y2) <= bottom && Math.max(y1, y2) >= top) {
+        counts.verticalLines++;
+      }
+    }
+  }
+
+  counts.totalLines = counts.horizontalLines + counts.verticalLines;
+  counts.hasGraphics = counts.totalLines >= TABLE_DETECTION.MIN_GRAPHICS_LINES_FOR_TABLE;
+  return counts;
+}

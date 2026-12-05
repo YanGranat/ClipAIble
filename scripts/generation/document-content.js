@@ -66,9 +66,12 @@ export function verifiedTableLayout(item) {
   }
   const owners = values.map(() => Array(columns).fill(null));
   const origins = [], aliases = [];
+  let groupEnd = 0;
   for (let row = 0; row < layout.length; row++) {
-    let groupEnd = row + 1;
-    while (groupEnd < layout.length && layout[groupEnd].group === layout[row].group && !layout[groupEnd].groupStart) groupEnd++;
+    if (row === groupEnd) {
+      groupEnd = row + 1;
+      while (groupEnd < layout.length && layout[groupEnd].group === layout[row].group && !layout[groupEnd].groupStart) groupEnd++;
+    }
     for (const cell of layout[row].cells) {
       if (!cell || !Number.isInteger(cell.column) || cell.column < 0 || cell.column >= values[row].length ||
           !Number.isInteger(cell.rowSpan) || cell.rowSpan < 1 || row + cell.rowSpan > groupEnd ||
@@ -108,11 +111,17 @@ export function flatTableProjection(item) {
     value != null && String(value).trim() && layout.owners[rowIndex][column]?.cell.muted === true ? `${value} (gray)` : value));
   let headerCount = 0;
   if (layout) while (layout.rows[headerCount]?.group === 'head') headerCount++;
-  if (!layout) return { headers: item.headers, rows: item.rows, hasHeaders: item.hasHeaders };
-  if (headerCount < 2) return {
-    headers: item.headers?.length ? rowsWithAnnotations[0] : item.headers,
-    rows: rowsWithAnnotations.slice(item.headers?.length ? 1 : 0), hasHeaders: item.hasHeaders
-  };
+  if (headerCount < 2) {
+    const rows = layout ? rowsWithAnnotations : item.rows;
+    const separateHeaders = Array.isArray(item.headers) && item.headers.length > 0;
+    if (separateHeaders && layout) {
+      return { headers: rows[0], rows: rows.slice(1), hasHeaders: item.hasHeaders };
+    }
+    if (!separateHeaders && item.hasHeaders === true && Array.isArray(rows?.[0]) && rows[0].length) {
+      return { headers: rows[0], rows: rows.slice(1), hasHeaders: true };
+    }
+    return { headers: item.headers, rows, hasHeaders: item.hasHeaders };
+  }
   const emitted = new Set();
   const headers = Array.from({ length: layout.columns }, (_, column) => {
     const seen = new Set(), parts = [];

@@ -161,7 +161,7 @@ describe('translation/index', () => {
       // Make retry jitter deterministic (callWithRetry adds ±20% jitter)
       const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
       const resultPromise = translateBatch(['Hello', 'Goodbye'], 'French', 'test-key', 'gpt-4');
-      // Base delay is CONFIG.TRANSLATION_RETRY_DELAYS[0] (usually 2000ms) + jitter (now 0)
+      // Base delay is 2000ms + jitter (now 0)
       await vi.advanceTimersByTimeAsync(2100);
       const result = await resultPromise;
       vi.useRealTimers();

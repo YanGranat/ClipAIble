@@ -7,23 +7,20 @@
  */
 
 import { log, logDebug, logError, logWarn } from '../logging.js';
-import { getProcessingState } from '../../state/processing.js';
 import { getInstallationKey } from './key-store.js';
 import { OPENROUTER_KEY_SLOTS, OPENROUTER_KEY_STORAGE_FIELDS, planOpenRouterKeySeparation } from '../storage/openrouter-key-slots.js';
 
 // Cache for encryption key to avoid regenerating
 let cachedEncryptionKey = null;
 
-// Cache for decrypted API keys (in-memory, per-provider, cleared after processing)
-// Security: Keys are only cached during processing, cleared on resetState()
-// Additional security: Auto-clear cache after 10 minutes of inactivity
-// Maximum security: Force clear after 30 minutes regardless of processing state
-const decryptedKeyCache = new Map(); // provider:ciphertext -> decryptedKey
+// Cache decrypted credentials until the next processing reset or expiry.
+const decryptedKeyCache = new Map();
 let cacheClearTimeout = null;
-let cacheStartTime = null; // Track when cache was first populated
+let cacheStartTime = null;
+let cacheExpiresAt = null;
 let cacheGeneration = 0;
-const CACHE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes - normal timeout
-const MAX_CACHE_TIME_MS = 30 * 60 * 1000; // 30 minutes - maximum time keys can stay in memory
+const CACHE_IDLE_MS = 10 * 60 * 1000;
+const MAX_CACHE_TIME_MS = 30 * 60 * 1000;
 
 /** Serialize API key storage transactions across extension pages and workers. */
 export function withApiKeyStorageLock(operation) {
@@ -234,7 +231,9 @@ export async function decryptApiKey(encryptedBase64) {
     logError('Decryption failed', error);
     // Unmarked legacy keys may also be genuine base64-shaped provider keys.
     if (!encryptedBase64.startsWith(ENCRYPTION_PREFIX)) return encryptedBase64;
-    throw new Error('Stored API key could not be decrypted');
+    throw Object.assign(new Error('Stored API key could not be decrypted'), {
+      translationKey: 'errorApiKeyRead', translationParams: {}
+    });
   }
 }
 
@@ -250,12 +249,11 @@ export async function getDecryptedKeyCached(encryptedKey, provider) {
     throw new Error('Invalid parameters for getDecryptedKeyCached');
   }
   
-  if (cacheStartTime !== null && Date.now() - cacheStartTime >= MAX_CACHE_TIME_MS) {
-    clearDecryptedKeyCache();
-  }
+  if (cacheExpiresAt !== null && Date.now() >= cacheExpiresAt) expireDecryptedKeys();
   const cacheKey = `${provider}:${encryptedKey}`;
   if (decryptedKeyCache.has(cacheKey)) {
     log('Using cached decrypted key', { provider });
+    scheduleCacheClear();
     return decryptedKeyCache.get(cacheKey);
   }
   
@@ -266,17 +264,9 @@ export async function getDecryptedKeyCached(encryptedKey, provider) {
     decrypted = await decryptApiKey(encryptedKey);
     if (generation !== cacheGeneration) return decrypted;
     
-    // Valid decryption - cache the result
     decryptedKeyCache.set(cacheKey, decrypted);
-    
-    // Track cache start time for maximum timeout enforcement
-    if (cacheStartTime === null) {
-      cacheStartTime = Date.now();
-    }
-    
+    cacheStartTime ??= Date.now();
     log('Decrypted key cached', { provider });
-    
-    // Schedule automatic cache clear after timeout (security: prevent keys from staying in memory too long)
     scheduleCacheClear();
   } catch (error) {
     // SECURITY: If decryption throws an error, clear cache entry for this key
@@ -289,57 +279,17 @@ export async function getDecryptedKeyCached(encryptedKey, provider) {
   return decrypted;
 }
 
-/**
- * Schedule automatic cache clear after timeout
- * Security: Ensures keys don't remain in memory indefinitely
- * Important: For long operations (>10 min), cache is cleared after max timeout (30 min) regardless of processing state
- */
+function expireDecryptedKeys() {
+  const maximumReached = Date.now() - cacheStartTime >= MAX_CACHE_TIME_MS;
+  logWarn(maximumReached ? 'Decrypted key cache reached its maximum age' : 'Decrypted key cache expired after inactivity');
+  clearDecryptedKeyCache();
+}
+
 function scheduleCacheClear() {
-  // Clear existing timeout
-  if (cacheClearTimeout) {
-    clearTimeout(cacheClearTimeout);
-  }
-  
-  // Schedule new timeout
-  cacheClearTimeout = setTimeout(() => {
-    const processingState = getProcessingState();
-    const cacheAge = cacheStartTime === null ? 0 : Date.now() - cacheStartTime;
-    
-    // SECURITY: Force clear cache after maximum time, even if processing is active
-    // This prevents keys from staying in memory indefinitely during very long operations
-    // IMPORTANT: Keys will be re-decrypted on next use - this does NOT break processing
-    if (cacheAge >= MAX_CACHE_TIME_MS) {
-      logWarn('Decrypted key cache maximum time reached, forcing clear for security (even during processing)', {
-        cacheAge,
-        maxTime: MAX_CACHE_TIME_MS,
-        isProcessing: processingState.isProcessing
-      });
-      clearDecryptedKeyCache();
-      cacheClearTimeout = null;
-      // NOTE: scheduleCacheClear() will be called again on next getDecryptedKeyCached() call
-      // This ensures continuous protection for very long operations (5+ hours)
-      return;
-    }
-    
-    // Normal timeout: Check if processing is active - don't clear cache during active processing
-    if (processingState.isProcessing) {
-      // Processing is active - reschedule cache clear (don't interrupt long operations)
-      log('Cache clear postponed - processing is active', { 
-        status: processingState.status,
-        progress: processingState.progress,
-        cacheAge
-      });
-      scheduleCacheClear(); // Reschedule for another timeout period
-      return;
-    }
-    
-    // Processing is not active - safe to clear cache
-    if (decryptedKeyCache.size > 0) {
-      logWarn('Decrypted key cache timeout reached, clearing for security');
-      clearDecryptedKeyCache();
-    }
-    cacheClearTimeout = null;
-  }, Math.min(CACHE_TIMEOUT_MS, Math.max(0, cacheStartTime + MAX_CACHE_TIME_MS - Date.now())));
+  if (cacheClearTimeout !== null) clearTimeout(cacheClearTimeout);
+  const now = Date.now();
+  cacheExpiresAt = Math.min(now + CACHE_IDLE_MS, cacheStartTime + MAX_CACHE_TIME_MS);
+  cacheClearTimeout = setTimeout(expireDecryptedKeys, Math.max(0, cacheExpiresAt - now));
 }
 
 /**
@@ -352,11 +302,10 @@ export function clearDecryptedKeyCache() {
   decryptedKeyCache.clear();
   cacheGeneration++;
   
-  // Reset cache start time
   cacheStartTime = null;
+  cacheExpiresAt = null;
   
-  // Clear timeout if exists
-  if (cacheClearTimeout) {
+  if (cacheClearTimeout !== null) {
     clearTimeout(cacheClearTimeout);
     cacheClearTimeout = null;
   }

@@ -14,10 +14,10 @@ describe('TTS worker initialization', () => {
     vi.useFakeTimers();
     state.reset();
     state.clearTTSWorkerInitPromise();
-    listeners = new Set();
+    listeners = { message: new Set(), error: new Set(), messageerror: new Set() };
     worker = {
-      addEventListener: (_type, listener) => listeners.add(listener),
-      removeEventListener: (_type, listener) => listeners.delete(listener),
+      addEventListener: (type, listener) => listeners[type].add(listener),
+      removeEventListener: (type, listener) => listeners[type].delete(listener),
       postMessage: vi.fn(), terminate: vi.fn()
     };
     vi.stubGlobal('Worker', vi.fn(function() { return worker; }));
@@ -29,8 +29,8 @@ describe('TTS worker initialization', () => {
     vi.unstubAllGlobals();
   });
 
-  function emit(type) {
-    for (const listener of [...listeners]) listener({ data: { type } });
+  function emit(type, id = worker.postMessage.mock.calls.at(-1)?.[0]?.id) {
+    for (const listener of [...listeners.message]) listener({ data: { type, id } });
   }
 
   it.each([initTTSWorker, ensureTTSWorker])('waits for a pending initialization before returning a worker', async acquire => {
@@ -42,11 +42,13 @@ describe('TTS worker initialization', () => {
     expect(secondFinished).toBe(false);
     expect(Worker).toHaveBeenCalledOnce();
     emit('WORKER_READY');
-    expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'INIT' }));
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'INIT' }));
     emit('INIT_SUCCESS');
     await expect(first).resolves.toBe(worker);
     await expect(second).resolves.toBe(worker);
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+    expect(Object.values(listeners).every(group => group.size === 0)).toBe(true);
   });
 
   it('allows a retry after a worker constructor failure', async () => {
@@ -82,6 +84,7 @@ describe('TTS worker initialization', () => {
   it('clears failed initialization resources', async () => {
     const pending = initTTSWorker();
     const rejected = expect(pending).rejects.toThrow('Worker initialization failed');
+    emit('WORKER_READY');
     emit('ERROR');
     await rejected;
     expect(worker.terminate).toHaveBeenCalledOnce();
@@ -93,6 +96,7 @@ describe('TTS worker initialization', () => {
   it('does not terminate a replacement worker when an older initialization fails', async () => {
     const pending = initTTSWorker();
     const rejected = expect(pending).rejects.toThrow('Worker initialization failed');
+    emit('WORKER_READY');
     const replacement = { terminate: vi.fn() };
     state.setTTSWorker(replacement);
     state.clearTTSWorkerInitPromise();
@@ -103,14 +107,39 @@ describe('TTS worker initialization', () => {
     expect(replacement.terminate).not.toHaveBeenCalled();
   });
 
+  it('waits for the response to its own initialization command', async () => {
+    let ready = false;
+    const pending = initTTSWorker().then(worker => { ready = true; return worker; });
+    emit('INIT_SUCCESS', 'early-response');
+    emit('WORKER_READY');
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    emit('INIT_SUCCESS', 'another-response');
+    await Promise.resolve();
+    expect(ready).toBe(false);
+    emit('INIT_SUCCESS');
+    await expect(pending).resolves.toBe(worker);
+  });
+
   it('rejects a pending initialization immediately on cleanup', async () => {
     const pending = initTTSWorker();
     const rejected = expect(pending).rejects.toThrow('TTS processing cancelled');
     state.cleanupTTSResources();
     expect(vi.getTimerCount()).toBe(0);
     await rejected;
+    expect(worker.terminate).toHaveBeenCalledOnce();
     expect(state.getTTSWorker()).toBe(null);
     expect(state.getTTSWorkerInitPromise()).toBe(null);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects all initializers if the acknowledged worker retires before acquisition', async () => {
+    const first = initTTSWorker();
+    const second = initTTSWorker();
+    emit('WORKER_READY');
+    emit('INIT_SUCCESS');
+    state.retireTTSWorker(worker);
+    const results = await Promise.allSettled([first, second]);
+    expect(results.every(result => result.status === 'rejected' && result.reason.message === 'TTS Worker restarted')).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

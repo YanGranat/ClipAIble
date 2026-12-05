@@ -370,94 +370,9 @@
   window.addEventListener('message', handlePostMessage);
   messageListener = handlePostMessage;
 
-  // Extract page content and metadata
-  function extractPageContent() {
-    // Get the full HTML
-    const html = document.documentElement.outerHTML;
-    
-    // Get page title - prefer clean h1 over document.title, but avoid numeric-only h1
-    let pageTitle = document.title;
-    const h1 = document.querySelector('h1');
-    if (h1) {
-      // Clean title from Wikipedia edit section spans
-      const titleMain = h1.querySelector('.mw-page-title-main');
-      if (titleMain) {
-        pageTitle = titleMain.textContent.trim();
-      } else {
-        const clone = /** @type {Element} */ (h1.cloneNode(true));
-        clone.querySelectorAll('.mw-editsection, [class*="edit-section"], [class*="editsection"]').forEach(el => el.remove());
-        const cleanTitle = clone.textContent.trim();
-        // Only use h1 if it's not just numbers (avoid counters/views on some sites)
-        if (cleanTitle && !/^\d+$/.test(cleanTitle.trim())) {
-          pageTitle = cleanTitle;
-        }
-      }
-    }
-    
-    // Get page metadata
-    const metadata = {
-      title: pageTitle,
-      url: window.location.href,
-      description: getMetaContent('description'),
-      author: getMetaContent('author'),
-      publishDate: getMetaContent('article:published_time') || 
-                   getMetaContent('datePublished') ||
-                   getMetaContent('date')
-    };
-
-    // Get all images with absolute URLs
-    const images = Array.from(document.querySelectorAll('img'))
-      .filter(img => img.src && !isTrackingPixel(img))
-      .map(img => ({
-        src: img.src,
-        alt: img.alt || '',
-        width: img.naturalWidth || img.width,
-        height: img.naturalHeight || img.height
-      }));
-
-    return {
-      html: html,
-      sourceContentType: document.contentType,
-      metadata: metadata,
-      images: images
-    };
-  }
-
-  // Get meta tag content by name or property
-  function getMetaContent(name) {
-    const meta = document.querySelector(
-      `meta[name="${name}"], meta[property="${name}"], meta[itemprop="${name}"]`
-    );
-    return meta && meta instanceof HTMLMetaElement ? meta.content : null;
-  }
-
-  // Check if image is likely a tracking pixel
-  function isTrackingPixel(img) {
-    const width = img.naturalWidth || img.width;
-    const height = img.naturalHeight || img.height;
-    
-    // Tracking pixels are usually 1x1 or very small
-    if (width <= 3 && height <= 3) return true;
-    
-    // Check for common tracking pixel patterns in src
-    const src = img.src.toLowerCase();
-    const trackingPatterns = [
-      'pixel', 'tracking', 'beacon', 'analytics',
-      'facebook.com/tr', 'doubleclick', 'googleads'
-    ];
-    
-    return trackingPatterns.some(pattern => src.includes(pattern));
-  }
-
-  // Listen for extraction requests
+  // Register and clear subtitle requests from the extension.
   runtimeMessageListener = (request, sender, sendResponse) => {
     if (!trustedRuntimeSender(sender)) return false;
-    if (request.action === 'extractContent') {
-      const content = extractPageContent();
-      sendResponse(content);
-      return true;
-    }
-    
     // Handle ping request to verify content script is loaded
     if (request.action === 'ping') {
       registerSubtitleRequest(request.subtitleRequestId);
@@ -714,13 +629,11 @@
   customEventListeners.push({ element: document, event: 'ClipAIbleSubtitleMessage', handler: handleCustomEvent, capture: false });
   
 
-  // Make function available for direct injection
-  (/** @type {Window & {__webpageToPdf_extractContent?: typeof extractPageContent}} */ (window)).__webpageToPdf_extractContent = extractPageContent;
-  
-  // Cleanup function to remove all listeners
-  function cleanupListeners() {
+  /** @param {PageTransitionEvent} event */
+  function cleanupNavigation(event) {
     try {
       for (const requestId of [...subtitleRequests.keys()]) clearSubtitleRequest(requestId);
+      if (event.persisted) return;
       // Remove window message listener
       if (messageListener) {
         window.removeEventListener('message', messageListener);
@@ -747,8 +660,6 @@
     }
   }
   
-  // Register cleanup on page unload
-  window.addEventListener('beforeunload', cleanupListeners);
-  window.addEventListener('pagehide', cleanupListeners);
+  window.addEventListener('pagehide', cleanupNavigation);
 })();
 

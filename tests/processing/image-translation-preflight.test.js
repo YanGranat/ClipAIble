@@ -4,7 +4,6 @@ import { validateAndInitializeProcessing } from '../../scripts/utils/processing/
 import { setError } from '../../scripts/state/processing.js';
 vi.mock('../../scripts/state/processing.js', async original => ({ ...await original(), setError: vi.fn(async () => {}),
   startProcessing: vi.fn(async (_start, capture) => { capture('sample-run'); return true; }), isCancelled: () => false, updateState: vi.fn() }));
-vi.mock('../../scripts/utils/storage/storage.js', async original => ({ ...await original(), removeLargeData: vi.fn(async () => {}) }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
 const base = () => ({ translateImages: true, language: 'fr', outputFormat: 'pdf', imageTranslationProvider: 'openai',
   apiKey: 'synthetic-article-key', googleApiKey: 'synthetic-google-key', processingRunId: 'sample-run' });

@@ -12,9 +12,9 @@ import {
   getDecryptedProviderApiKey,
   getVoiceFromSettings,
   getAudioSpeedFromSettings
-} from '../utils/settings-helpers.js';
+} from '../utils/storage/settings-helpers.js';
 import { CONFIG, STYLE_PRESETS } from '../utils/config.js';
-import { DEFAULT_QWEN_TTS_MODEL, resolveGoogleTtsModel, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, resolveGoogleTtsModel, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, isImageTranslationEnabled, readGeminiImageModel, readOpenRouterImageModel } from '../api/image-translation-catalog.js';
 import { requiresTextModel, supportsCustomNarration, supportsDocumentAbstract } from './export-requirements.js';
 import { AUDIO_PREPARATION_PROMPT_KEY, readPromptOverrides } from '../settings/prompt-catalog.js';
@@ -46,6 +46,12 @@ export function getQuickSaveSettingsKeys() {
   ];
 }
 
+/** @param {Record<string, unknown>} settings */
+export function readQuickSaveExtractionMode(settings) {
+  const mode = settings.extraction_mode;
+  return mode === 'selector' || mode === 'extract' ? mode : 'automatic';
+}
+
 /**
  * Prepare processing data from settings for quick save
  * @param {Record<string, any>} settings - Settings from storage
@@ -65,7 +71,7 @@ export async function prepareQuickSaveData(settings, outputFormat, tabId, html, 
   // Determine provider and model
   const { provider, model } = determineProviderAndModel(settingsObj);
   const useOcr = settings.pdf_ocr === true && detectPdfPage(url, url, sourceContentType);
-  const mode = useOcr ? 'ocr' : settings.extraction_mode || 'automatic';
+  const mode = useOcr ? 'ocr' : readQuickSaveExtractionMode(settings);
   const language = settings.pdf_language || 'auto';
   const audioProvider = String(settingsObj.audio_provider || 'openai');
   const audioPreparationPrompt = supportsCustomNarration(outputFormat, audioProvider) ? readPromptOverrides(settings).audioPreparation ?? null : null;
@@ -97,24 +103,6 @@ export async function prepareQuickSaveData(settings, outputFormat, tabId, html, 
   const openRouterSpeech = useOpenRouterSpeech ? resolveOpenRouterTtsSelection(settings.openrouter_tts_model, settings.openrouter_tts_voice) : null;
   const audioVoice = openRouterSpeech?.voice || getVoiceFromSettings(audioProvider, settingsObj);
   const audioSpeed = getAudioSpeedFromSettings(settingsObj);
-  
-  // CRITICAL: Log voice settings immediately after preparation
-  log('[ClipAIble Background] ===== SETTINGS PREPARED FOR QUICK SAVE =====', {
-    timestamp: Date.now(),
-    audio_provider: audioProvider,
-    audio_voice: audioVoice,
-    audio_voice_type: typeof audioVoice,
-    audio_voice_string: String(audioVoice || ''),
-    isNumeric: /^\d+$/.test(String(audioVoice || '')),
-    hasUnderscore: audioVoice && String(audioVoice).includes('_'),
-    hasDash: audioVoice && String(audioVoice).includes('-'),
-    isValidFormat: audioVoice && (String(audioVoice).includes('_') || String(audioVoice).includes('-')),
-    google_tts_voice: settingsObj.google_tts_voice,
-    DEFAULT_AUDIO_VOICE: CONFIG.DEFAULT_AUDIO_VOICE,
-    VOICE_STRING: `VOICE="${String(audioVoice || '')}"`,
-    source: 'prepareQuickSaveData',
-    willBePassedToStartArticleProcessing: true
-  });
   
   const stylePreset = settings.pdf_style_preset || 'dark';
   const presetColors = STYLE_PRESETS[stylePreset];
@@ -160,7 +148,7 @@ export async function prepareQuickSaveData(settings, outputFormat, tabId, html, 
     audioVoice,
     audioSpeed,
     audioFormat: CONFIG.DEFAULT_AUDIO_FORMAT,
-    elevenlabsModel: settings.elevenlabs_model || CONFIG.DEFAULT_ELEVENLABS_MODEL,
+    elevenlabsModel: settings.elevenlabs_model || DEFAULT_ELEVENLABS_TTS_MODEL,
     elevenlabsFormat: settings.elevenlabs_format || 'mp3_44100_192',
     elevenlabsStability: settings.elevenlabs_stability !== undefined ? settings.elevenlabs_stability : 0.5,
     elevenlabsSimilarity: settings.elevenlabs_similarity !== undefined ? settings.elevenlabs_similarity : 0.75,

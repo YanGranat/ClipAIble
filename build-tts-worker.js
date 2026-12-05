@@ -17,17 +17,19 @@ async function build() {
     console.log('🔨 Building TTS Worker bundle...');
     
     // Ensure dist directory exists
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.resolve(__dirname, process.argv[2] || 'dist');
+    const bundlePath = path.join(distDir, 'tts-worker-bundle.js');
     await fs.mkdir(distDir, { recursive: true });
     
     // Bundle TTS worker
     const result = await esbuild.build({
+      absWorkingDir: __dirname,
       entryPoints: ['src/tts-worker-entry.js'],
       bundle: true,
       format: 'iife', // Self-contained worker (Immediately Invoked Function Expression)
       platform: 'browser',
       target: 'es2020',
-      outfile: 'dist/tts-worker-bundle.js',
+      outfile: bundlePath,
       
       // CRITICAL: Exclude onnxruntime-web - it will be loaded via importScripts() as UMD bundle
       // This avoids blob URL issues with ES module bundles
@@ -99,7 +101,7 @@ async function build() {
     });
     
     console.log('✅ TTS Worker bundle created!', {
-      outputFile: result.outputFiles?.[0]?.path || 'dist/tts-worker-bundle.js',
+      outputFile: bundlePath,
       errors: result.errors?.length || 0,
       warnings: result.warnings?.length || 0
     });
@@ -114,7 +116,6 @@ async function build() {
     }
     
     // Check bundle size
-    const bundlePath = path.join(distDir, 'tts-worker-bundle.js');
     const stats = await fs.stat(bundlePath);
     const sizeInMB = (stats.size / 1024 / 1024).toFixed(2);
     console.log(`📊 Bundle size: ${sizeInMB} MB`);

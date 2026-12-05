@@ -7,7 +7,6 @@
  * @param {Object} deps.elements - DOM elements
  * @param {Object} deps.STORAGE_KEYS - Storage keys constants
  * @param {Function} deps.debouncedSaveSettings - Debounced save settings function
- * @param {Function} deps.deferAsyncWork - Defer async work function
  * @param {Object} [deps.settingsModule] - Settings module
  */
 export function setupFormatHandlers(deps) {
@@ -15,45 +14,13 @@ export function setupFormatHandlers(deps) {
     elements,
     STORAGE_KEYS,
     debouncedSaveSettings,
-    deferAsyncWork,
     settingsModule
   } = deps;
 
-  // Output format change handler
-  if (elements.outputFormat) {
-    elements.outputFormat.addEventListener('change', () => {
-      const value = elements.outputFormat.value;
-      debouncedSaveSettings(STORAGE_KEYS.OUTPUT_FORMAT, value, () => {
-        requestAnimationFrame(() => {
-          if (elements.mainFormatSelect) {
-            elements.mainFormatSelect.value = value;
-          }
-        });
-        if (settingsModule) {
-          deferAsyncWork(async () => {
-            await settingsModule.updateOutputFormatUI();
-          });
-        }
-      });
-    });
-  }
-  
-  // Main format select sync
-  if (elements.mainFormatSelect) {
-    elements.mainFormatSelect.addEventListener('change', () => {
-      const value = elements.mainFormatSelect.value;
-      // CRITICAL: Sync outputFormat synchronously BEFORE calling updateOutputFormatUI
-      // This ensures updateOutputFormatUI() reads the correct value
-      elements.outputFormat.value = value;
-      debouncedSaveSettings(STORAGE_KEYS.OUTPUT_FORMAT, value, () => {
-        if (settingsModule) {
-          deferAsyncWork(async () => {
-            await settingsModule.updateOutputFormatUI();
-          });
-        }
-      });
-    });
-  }
+  elements.mainFormatSelect?.addEventListener('change', () => {
+    debouncedSaveSettings(STORAGE_KEYS.OUTPUT_FORMAT, elements.mainFormatSelect.value);
+    void settingsModule?.updateOutputFormatUI();
+  });
 
   // Generate TOC checkbox
   if (elements.generateToc) {

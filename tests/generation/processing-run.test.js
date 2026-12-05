@@ -140,12 +140,29 @@ describe('document processing ownership', () => {
     expect(global.chrome.tabs.create.mock.calls[0][0].url).toContain(`job=${newKey}`);
   });
 
+  it.each([true, false])('only closes the pending print job on cancellation (still owned: %s)', async stillOwned => {
+    const pending = deferred();
+    chrome.tabs.create.mockReturnValueOnce(pending.promise);
+    const run = await beginRun('pdf');
+    const generation = generatePdf({ ...result, processingRunId: run }, getScopedUpdateState(run));
+    const outcome = expect(generation).rejects.toThrow();
+    await vi.waitFor(() => expect(chrome.tabs.create).toHaveBeenCalledOnce());
+    const ownedUrl = chrome.tabs.create.mock.calls[0][0].url;
+    chrome.tabs.get.mockResolvedValue({ id: 12, url: stillOwned ? '' : ownedUrl,
+      pendingUrl: stillOwned ? ownedUrl : 'https://example.org/article' });
+    await cancelProcessing(vi.fn());
+    pending.resolve({ id: 12 });
+    await outcome;
+    expect(removePrintJob).toHaveBeenCalledWith(new URL(ownedUrl).searchParams.get('job'));
+    expect(chrome.tabs.remove.mock.calls).toEqual(stillOwned ? [[12]] : []);
+  });
+
   it('detaches an owned PDF debugger and rejects a stale print result', async () => {
     const pending = deferred();
     global.chrome.debugger.sendCommand.mockImplementation(async (_target, method) => method === 'Page.printToPDF' ? pending.promise : { result: { value: { contentHeight: 1000, paperWidth: 8.27 } } });
     const oldRun = await beginRun('pdf');
     const complete = vi.fn(), fail = vi.fn();
-    const generation = generatePdfWithDebugger(12, 'Sample', 'multi', complete, fail, oldRun);
+    const generation = generatePdfWithDebugger(12, 'Sample', 'multi', complete, fail, oldRun, 'print-job');
     const outcome = expect(generation).rejects.toThrow();
     await vi.waitFor(() => expect(global.chrome.debugger.sendCommand).toHaveBeenCalledWith(expect.anything(), 'Page.printToPDF', expect.anything()));
     await replaceRun();
@@ -159,13 +176,13 @@ describe('document processing ownership', () => {
 
   it('does not detach another debugger when attach fails', async () => {
     global.chrome.debugger.attach.mockRejectedValueOnce(new Error('Debugger already attached'));
-    await expect(generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn())).rejects.toThrow('Debugger already attached');
+    await expect(generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn(), undefined, 'print-job')).rejects.toThrow('Debugger already attached');
     expect(global.chrome.debugger.detach).not.toHaveBeenCalled();
   });
 
   it('measures print media before printing a naturally sized single page', async () => {
     const run = await beginRun('pdf');
-    await generatePdfWithDebugger(12, 'Sample', 'single', vi.fn(), vi.fn(), run);
+    await generatePdfWithDebugger(12, 'Sample', 'single', vi.fn(), vi.fn(), run, 'print-job');
     const calls = chrome.debugger.sendCommand.mock.calls;
     const media = calls.findIndex(call => call[1] === 'Emulation.setEmulatedMedia');
     const measure = calls.findIndex(call => call[1] === 'Runtime.evaluate' && call[2].awaitPromise);
@@ -174,13 +191,15 @@ describe('document processing ownership', () => {
     expect(measure).toBeGreaterThan(media);
     expect(print).toBeGreaterThan(measure);
     expect(calls[media][2]).toEqual({ media: 'print' });
-    expect(calls[print][2]).toMatchObject({ paperWidth: 8.27, paperHeight: 1000 / 96, scale: 1 });
+    expect(calls[print][2]).toMatchObject({ paperWidth: 8.27, scale: 1 });
+    expect(calls[print][2].paperHeight * 96).toBeGreaterThan(1000);
+    expect(calls[print][2].paperHeight * 96).toBeLessThan(1020);
   });
 
   it('detaches and reports a failed print-layout measurement before downloading', async () => {
     const run = await beginRun('pdf');
     chrome.debugger.sendCommand.mockResolvedValue({ exceptionDetails: { text: 'Layout failed' } });
-    await expect(generatePdfWithDebugger(12, 'Sample', 'single', vi.fn(), vi.fn(), run)).rejects.toThrow('prepare the PDF print layout');
+    await expect(generatePdfWithDebugger(12, 'Sample', 'single', vi.fn(), vi.fn(), run, 'print-job')).rejects.toThrow('prepare the PDF print layout');
     expect(chrome.debugger.detach).toHaveBeenCalledOnce();
     expect(chrome.debugger.sendCommand.mock.calls.some(call => call[1] === 'Page.printToPDF')).toBe(false);
     expect(downloadBlob).not.toHaveBeenCalled();
@@ -194,7 +213,7 @@ describe('document processing ownership', () => {
       return { result: { value: { contentHeight: 1000 } } };
     });
     const run = await beginRun('pdf');
-    await expect(generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn(), run)).rejects.toThrow('Print failed');
+    await expect(generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn(), run, job)).rejects.toThrow('Print failed');
     expect(chrome.debugger.detach).toHaveBeenCalledOnce();
     expect(chrome.tabs.remove).toHaveBeenCalledWith(12);
   });
@@ -204,7 +223,7 @@ describe('document processing ownership', () => {
     URL.createObjectURL = undefined;
     try {
       const run = await beginRun('pdf');
-      await generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn(), run);
+      await generatePdfWithDebugger(12, 'Sample', 'multi', vi.fn(), vi.fn(), run, 'print-job');
       expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'Sample.pdf', run);
       expect(await downloadBlob.mock.calls[0][0].text()).toBe('%PDF-1.4');
     } finally { URL.createObjectURL = create; }

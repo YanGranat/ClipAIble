@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { callDeepSeekAPI } from '../../scripts/api/deepseek.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('aborts DeepSeek while waiting for response headers', async () => {

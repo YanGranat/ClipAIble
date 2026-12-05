@@ -31,15 +31,16 @@ beforeEach(() => {
   store = { ui_language: 'en', openai_api_key: 'sk-synthetic-openai-key' };
   chrome.storage.local.get.mockImplementation(async keys => Object.fromEntries(keys.map(key => [key, store[key]])));
   chrome.tabs.query = vi.fn(async () => [{ id: 7, url: 'https://example.test/article', title: 'Sample article' }]);
+  chrome.tabs.get = vi.fn(async id => ({ id, url: 'https://example.test/article', title: 'Sample article' }));
   chrome.tabs.sendMessage = vi.fn(async () => ({ success: true }));
-  chrome.scripting.executeScript.mockResolvedValue([{ result: { html: '<article>Sample article</article>', url: 'https://example.test/article' } }]);
+  chrome.scripting.executeScript.mockResolvedValue([{ result: { sourceHtmlLength: 33, sourceContentType: 'text/html', url: 'https://example.test/article' } }]);
   chrome.runtime.sendMessage.mockImplementation(async message => message.action === 'extractYouTubeSubtitlesForSummary'
     ? { result: { subtitles: [{ text: 'Sample explanation.' }] } }
     : { success: true, started: true, extracting: true, generationId: 'sample-generation' });
   const noop = vi.fn();
   deps = { elements, STORAGE_KEYS, t: async key => key, getUILanguage: async () => 'en',
     log: noop, logWarn: noop, logError: noop, showToast: vi.fn(), decryptApiKey: vi.fn(async value => value),
-    getProviderFromModel: () => 'openai', detectVideoPlatform: () => null,
+    getProviderFromModel: () => 'openai',
     markdownToHtmlFn: text => text, sanitizeMarkdownHtml: text => text, CONFIG: {} };
 });
 
@@ -81,7 +82,11 @@ for (const [name, initialize, method] of [
 ]) {
   for (const video of [false, true]) {
     it(`${name} uses its own saved key for ${video ? 'video' : 'article'} content when the draft belongs to another provider`, async () => {
-      if (video) deps.detectVideoPlatform = () => ({ platform: 'youtube' });
+      if (video) {
+        const tab = { id: 7, url: 'https://www.youtube.com/watch?v=sample-video', title: 'Sample video' };
+        chrome.tabs.query.mockResolvedValue([tab]);
+        chrome.tabs.get.mockResolvedValue(tab);
+      }
       await initialize(deps)[method]();
       const requests = chrome.runtime.sendMessage.mock.calls.map(([message]) => message).filter(message => message.data?.apiKey);
       expect(requests).toHaveLength(1);
@@ -112,7 +117,7 @@ for (const [name, initialize, method] of [
     elements.apiKey.dataset.provider = 'openai'; elements.apiKey.value = '****missing';
     await initialize(deps)[method]();
     expect(chrome.runtime.sendMessage.mock.calls.some(([message]) => message.data?.apiKey)).toBe(false);
-    expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'error', { key: 'pleaseEnterOpenAiApiKey' });
+    expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'error', { key: 'pleaseEnterOpenAiApiKey', params: {} });
   });
 }
 

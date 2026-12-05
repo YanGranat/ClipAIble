@@ -134,8 +134,8 @@ export function contentToPlainText(content) {
   return parts.filter(Boolean).join('\n\n');
 }
 
-export function splitTextIntoChunks(text, maxLength = AUDIO_CONFIG.MAX_CHUNK_SIZE) {
-  return splitNarrationText(text, maxLength).map((text, index) => ({ text, index }));
+export function splitTextIntoChunks(text, maxLength = AUDIO_CONFIG.MAX_CHUNK_SIZE, options = {}) {
+  return splitNarrationText(text, maxLength, options).map((text, index) => ({ text, index }));
 }
 
 // Language names for prompts
@@ -200,7 +200,7 @@ export async function prepareContentForAudio(content, title, apiKey, model, lang
 
   const splitProgress = Math.max(15, base);
   update('stageSplittingIntoChunks', splitProgress);
-  const chunks = splitTextIntoChunks(text, maxLength);
+  const chunks = splitTextIntoChunks(text, maxLength, { preferCompleteSentences: provider === 'supertonic' });
   log('Narration prepared', { provider, chunks: chunks.length, characters: text.length, useCustomPrompt });
   if (!useCustomPrompt) return chunks;
   for (const chunk of chunks) {

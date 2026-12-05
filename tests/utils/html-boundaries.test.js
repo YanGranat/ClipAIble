@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { sanitizeHtml, sanitizeMarkdownHtml, stripHtml, decodeHtmlEntities, htmlToMarkdown, markdownToHtml, removeHtmlAttributes, renderContentText } from '../../scripts/utils/html.js';
-import { markdownToHtml as popupMarkdown } from '../../popup/utils/format-helpers.js';
 
 const documentFor = html => new JSDOM(`<main>${html}</main>`).window.document;
 
@@ -71,8 +70,8 @@ describe('Markdown source preservation', () => {
     expect(documentFor(markdownToHtml(markdown)).querySelector('main').textContent).toBe('<script>sample</script>');
   });
 
-  it.each([markdownToHtml, popupMarkdown])('renders fences, lists and identifiers without placeholder collisions', render => {
-    const output = render('CODE_BLOCK_0\n```js\nconst my_var_name = "$& <tag>";\n```\n* First\n* Second\nmy_var_name and **bold**');
+  it('renders fences, lists and identifiers without placeholder collisions', () => {
+    const output = markdownToHtml('CODE_BLOCK_0\n```js\nconst my_var_name = "$& <tag>";\n```\n* First\n* Second\nmy_var_name and **bold**');
     const doc = documentFor(output);
     expect(doc.querySelector('pre code').textContent).toBe('const my_var_name = "$& <tag>";');
     expect(doc.querySelectorAll('li')).toHaveLength(2);

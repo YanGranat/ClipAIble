@@ -263,13 +263,13 @@ export function handleGeneratePdfDebugger(request, sender, sendResponse, stopKee
   
   log('generatePdfDebugger', { title, pageMode, tabId });
   updateState({ pdfDebuggerStarted: true }, processingRunId);
-  const processingStartTime = getProcessingState().startTime;
   
   generatePdfWithDebugger(
     tabId, title, pageMode,
-    async () => await finalizeProcessing({ processingRunId, title, url: sourceUrl || '', outputFormat: 'pdf' }, stopKeepAlive, { current: processingStartTime }),
+    async () => await finalizeProcessing({ processingRunId, title, url: sourceUrl || '', outputFormat: 'pdf' }, stopKeepAlive),
     async (errorMsg) => await setError(errorMsg, stopKeepAlive, processingRunId),
-    processingRunId
+    processingRunId,
+    state.pdfPrintJobId
   )
     .then(() => log('PDF generated and downloaded'))
     .catch(async error => {

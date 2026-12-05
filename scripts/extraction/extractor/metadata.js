@@ -298,6 +298,16 @@ function isArticleAuthorCandidate(element) {
   return true;
 }
 
+function ownsArticleByline(element, title) {
+  if (!isArticleAuthorCandidate(element)) return false;
+  const article = element.closest('article,[role~="article"]');
+  const headlineArticle = title?.closest('article,[role~="article"]');
+  if (article && headlineArticle && article !== headlineArticle) return false;
+  if (!element.closest('aside,[role~="complementary"]')) return true;
+  // An explicit author link is scoped to its nearest article, or to the page.
+  return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
+}
+
 /** Prefer an expanded name over initials only when both labels identify the same profile. */
 function readAuthorProfileName(element, baseUrl) {
   const readLabel = node => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, '').trim();
@@ -321,18 +331,46 @@ function readAuthorProfileName(element, baseUrl) {
   return label;
 }
 
+/** Confirm a responsive byline with the same visible author profile link. */
+function readResponsiveAuthorName(link) {
+  if (link.closest('[hidden],[inert],[aria-hidden="true"],template')) return '';
+  for (let node = link; node; node = node.parentElement) {
+    if (/** @type {HTMLElement} */ (node).style?.display === 'none') return '';
+  }
+  const profile = /** @type {HTMLAnchorElement} */ (link).href;
+  const name = (link.textContent || '').trim().replace(/\s+/g, ' ');
+  if (!profile || !name) return '';
+  const confirmed = Array.from(link.ownerDocument.querySelectorAll('a[href]')).some(candidate => {
+    if (candidate === link || /** @type {HTMLAnchorElement} */ (candidate).href !== profile ||
+        !isArticleAuthorCandidate(candidate)) return false;
+    const label = readArticleMetadataText(candidate).replace(/^by\s+/i, '');
+    return label === name || label.startsWith(name + ' ');
+  });
+  return confirmed ? name : '';
+}
+
+function readAuthorLabel(element, baseUrl) {
+  const label = element.tagName === 'META' ? element.getAttribute('content') || '' : readAuthorProfileName(element, baseUrl);
+  const name = label.replace(/^by\s+/i, '').trim();
+  if (name && !/^https?:/i.test(name) && name.length < 100) return name;
+  return element.tagName === 'A' ? extractAuthorFromUrl(element.getAttribute('href') || '') || '' : '';
+}
+
 /** A byline attached directly to the page headline identifies the writer. */
 function readHeadlineByline(title, baseUrl) {
   if (!isDocumentHeadline(title)) return '';
   for (let scope = title.parentElement, depth = 0; scope && depth < 4; scope = scope.parentElement, depth++) {
     if (scope.matches('body,main,article,[role~="main"],[role~="article"]')) break;
     if (scope.querySelectorAll('h1').length > 1) break;
-    const groups = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]'))
-      .filter(group => !group.contains(title) && group.querySelector('a[href]') && isArticleAuthorCandidate(group));
-    if (groups.length !== 1) continue;
-    const names = Array.from(groups[0].querySelectorAll('a[href]'))
-      .filter(link => isArticleAuthorCandidate(link) && !link.closest('time,[itemprop~="datePublished"]'))
-      .map(link => readAuthorProfileName(link, baseUrl))
+    const candidates = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]'))
+      .filter(group => !group.contains(title) && group.querySelector('a[href]'));
+    const visible = candidates.filter(isArticleAuthorCandidate);
+    const groups = visible.length ? visible : candidates;
+    const [group] = groups;
+    if (!group || !groups.every(candidate => group.contains(candidate))) continue;
+    const names = Array.from(group.querySelectorAll('a[href]'))
+      .filter(link => !link.closest('time,[itemprop~="datePublished"]'))
+      .map(link => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link))
       .filter(name => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
     if (names.length) return [...new Set(names)].join(', ');
   }
@@ -359,10 +397,9 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
     'meta[name="author"]',
     'meta[name="citation_author"]',
     'meta[property="article:author"]',
-    '[rel="author"]',
+    'a[rel~="author"]',
     '.author', '.byline', '.meta-author',
-    '[itemprop="author"]',
-    'a[rel="author"]'
+    '[itemprop~="author"]'
   ];
   
   for (const selector of authorSelectors) {
@@ -375,34 +412,16 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
           .filter(name => name && !/^https?:/i.test(name) && name.length < 100);
         if (names.length) { metadata.author = [...new Set(names)].join(', '); break; }
       }
+      if (selector === 'a[rel~="author"]') {
+        const names = elements.filter(element => ownsArticleByline(element, titleElement))
+          .map(element => readAuthorLabel(element, baseUrl)).filter(Boolean);
+        if (names.length) metadata.author = [...new Set(names)].join(', ');
+        continue;
+      }
       for (const element of elements) {
-        if (element.tagName !== 'META' && !isArticleAuthorCandidate(element)) continue;
-        let authorText = '';
-        
-        if (element.tagName === 'META') {
-          authorText = element.getAttribute('content') || '';
-        } else {
-          authorText = readAuthorProfileName(element, baseUrl);
-        }
-        
-        // Clean "By " prefix
-        authorText = authorText.replace(/^by\s+/i, '').trim();
-        
-        // Skip if looks like URL
-        if (authorText && !authorText.startsWith('http') && authorText.length < 100) {
-          metadata.author = authorText;
-          break;
-        }
-        
-        // Try to extract from href
-        if (element.tagName === 'A') {
-          const href = element.getAttribute('href') || '';
-          const extracted = extractAuthorFromUrl(href);
-          if (extracted) {
-            metadata.author = extracted;
-            break;
-          }
-        }
+        if (element.tagName !== 'META' && !ownsArticleByline(element, titleElement)) continue;
+        const author = readAuthorLabel(element, baseUrl);
+        if (author) { metadata.author = author; break; }
       }
       if (metadata.author) break;
     } catch (e) { }
@@ -413,7 +432,7 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
     for (const element of Array.from(doc.querySelectorAll('a[href*="/author/"], a[href*="/profile/"]'))) {
       try {
         if (new URL(element.getAttribute('href'), baseUrl).origin !== new URL(baseUrl).origin) continue;
-        if (!isArticleAuthorCandidate(element)) continue;
+        if (!ownsArticleByline(element, titleElement)) continue;
         const text = readAuthorProfileName(element, baseUrl);
         if (text && !text.startsWith('http') && text.length < 100) { metadata.author = text; break; }
       } catch (_) { }

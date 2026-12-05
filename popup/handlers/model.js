@@ -37,10 +37,16 @@ export function setupModelHandlers({ elements, settingsModule }) {
   const provider = () => elements.apiProviderSelect?.value;
   const backingAvailable = () => !select.disabled && select.options.length > 0 &&
     (!select.dataset.provider || select.dataset.provider === provider());
-  const currentRows = () => rows().filter(row => {
-    const option = Array.from(select.options).find(option => option.value === row.dataset.modelValue);
-    return option && !option.disabled && !option.hidden;
-  });
+  function currentRows(menuRows = rows()) {
+    const optionsById = new Map();
+    for (const option of select.options) {
+      if (!optionsById.has(option.value)) optionsById.set(option.value, option);
+    }
+    return menuRows.filter(row => {
+      const option = optionsById.get(row.dataset.modelValue);
+      return option && !option.disabled && !option.hidden;
+    });
+  }
 
   function sync() {
     if (!trigger || !popup || !grid) return;
@@ -56,18 +62,19 @@ export function setupModelHandlers({ elements, settingsModule }) {
     trigger.disabled = disabled;
     const expanded = requested && isOpen();
     trigger.setAttribute('aria-expanded', String(expanded));
+    const menuRows = rows();
+    const available = expanded ? currentRows(menuRows) : [];
     if (expanded && !isBusy()) {
-      const available = currentRows();
       if (!available.some(row => row.dataset.modelValue === activeId)) {
         activeId = available.find(row => row.dataset.modelValue === select.value)?.dataset.modelValue || available[0]?.dataset.modelValue || null;
       }
     }
-    for (const row of rows()) {
+    for (const row of menuRows) {
       const active = expanded && row.dataset.modelValue === activeId;
       row.classList.toggle('keyboard-active', active);
       row.setAttribute('aria-selected', String(expanded ? active : row.dataset.modelValue === select.value));
     }
-    const active = currentRows().find(row => row.dataset.modelValue === activeId);
+    const active = available.find(row => row.dataset.modelValue === activeId);
     if (expanded && active && document.activeElement === trigger) {
       trigger.setAttribute('aria-activedescendant', active.querySelector('.custom-model-label').id);
     } else trigger.removeAttribute('aria-activedescendant');

@@ -19,16 +19,26 @@ it('uses loaded and total bytes from the worker progress callback', async () => 
   });
   const pending = ensureVoiceDownloaded({
     voiceId, langCode: 'en', messageId: 'download-request',
-    getStoredWithWorker: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([voiceId]),
-    downloadWithWorker: download,
-    removeWithWorker: vi.fn(),
-    predictWithWorker: vi.fn(async () => new Blob(['audio'])),
-    initTTSWorker: vi.fn(),
-    state: { getTTSWorker: () => ({}), shouldUseWorker: () => true }
+    getStoredWithWorker: vi.fn(async () => []),
+    downloadWithWorker: download
   });
   await vi.runAllTimersAsync();
   await expect(pending).resolves.toBe(voiceId);
   expect(download).toHaveBeenCalledOnce();
-  const progress = log.mock.calls.filter(([message]) => message.endsWith('Download progress')).map(([, data]) => data.percent);
+  const progress = log.mock.calls.filter(([message]) => message === 'Piper voice download progress').map(([, data]) => data.percent);
   expect(progress).toEqual([25, 95, 100]);
+});
+
+it('accepts the committed download without a second probe or polling the voice store', async () => {
+  vi.useFakeTimers();
+  const voiceId = 'en_US-example-medium';
+  const getStoredWithWorker = vi.fn(async () => []);
+  const downloadWithWorker = vi.fn(async () => ({ voiceId }));
+  const predictWithWorker = vi.fn();
+  const pending = ensureVoiceDownloaded({ voiceId, getStoredWithWorker, downloadWithWorker, predictWithWorker });
+  const expectation = expect(pending).resolves.toBe(voiceId);
+  await vi.runAllTimersAsync();
+  await expectation;
+  expect(getStoredWithWorker).toHaveBeenCalledOnce();
+  expect(predictWithWorker).not.toHaveBeenCalled();
 });

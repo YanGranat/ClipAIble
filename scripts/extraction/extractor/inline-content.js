@@ -273,11 +273,18 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
       if (bold || italic) {
         const wrapper = clone.ownerDocument.createElement(bold ? 'strong' : 'em');
         wrapper.append(...el.childNodes);
-        el.replaceWith(wrapper);
         if (bold && italic) {
           const emphasis = clone.ownerDocument.createElement('em');
           emphasis.append(...wrapper.childNodes);
           wrapper.append(emphasis);
+        }
+        if (el.id) {
+          const anchor = clone.ownerDocument.createElement('span');
+          anchor.id = el.id;
+          anchor.append(wrapper);
+          el.replaceWith(anchor);
+        } else {
+          el.replaceWith(wrapper);
         }
       }
     }
@@ -312,7 +319,7 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
   // Clean empty elements
   const emptyElements = clone.querySelectorAll('span:empty, div:empty');
   for (const empty of Array.from(emptyElements)) {
-    empty.remove();
+    if (!empty.id) empty.remove();
   }
 
   return clone.textContent?.trim() || clone.querySelector('math')

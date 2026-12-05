@@ -66,7 +66,7 @@ it.each([['openai', 'openai_api_key', 'openaiImageKey']])(
     elements.apiProviderSelect.value = provider;
     elements.apiKey.dataset.provider = provider;
     elements.apiKey.value = 'sk-synthetic-revealed';
-    elements.apiKey.dataset.decrypted = elements.apiKey.value;
+    elements.apiKey.dataset.encrypted = 'ENC:original';
     elements.apiKey.type = 'text';
     elements.toggleApiKey.setAttribute('aria-pressed', 'true');
     changed({ [key]: { newValue: 'ENC:updated' } }, 'local');

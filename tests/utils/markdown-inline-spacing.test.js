@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { htmlToMarkdown } from '../../scripts/utils/html.js';
+import { htmlToMarkdown, markdownToHtml } from '../../scripts/utils/html.js';
 
 describe('rich Markdown inline whitespace', () => {
   it.each([
@@ -28,5 +28,28 @@ describe('rich Markdown inline whitespace', () => {
     expect(result).toBe('A<em>?</em>B');
     expect(result).not.toContain('onclick');
     expect(result).not.toContain('script');
+  });
+});
+
+describe('inline Markdown code', () => {
+  it.each([
+    ['&#96;name&#96;', '`` `name` ``', '`name`'],
+    ['&#96;&#96;&#96;', '```` ``` ````', '```'],
+    ['before&#96;&#96;after', '```before``after```', 'before``after'],
+    ['  preserved spaces  ', '`   preserved spaces   `', '  preserved spaces  '],
+    ['first\nsecond', '`first second`', 'first second'],
+    ['<strong>literal</strong>', '`literal`', 'literal']
+  ])('preserves code content %s', (input, output, code) => {
+    expect(htmlToMarkdown('Use <code>' + input + '</code> here.')).toBe('Use ' + output + ' here.');
+    expect(markdownToHtml('Use ' + output + ' here.')).toBe('Use <code>' + code + '</code> here.');
+  });
+
+  it('keeps neighboring code spans separate without inserting visible characters', () => {
+    expect(htmlToMarkdown('Version <span><code>major</code></span><code>minor</code> established.'))
+      .toBe('Version <code>major</code><code>minor</code> established.');
+  });
+
+  it('does not close an inline code span with part of a longer backtick run', () => {
+    expect(markdownToHtml('Use `literal `` middle` here.')).toBe('Use <code>literal `` middle</code> here.');
   });
 });

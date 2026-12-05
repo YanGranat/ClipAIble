@@ -1,3 +1,4 @@
+import { ERROR_CODES } from '../utils/error-codes.js';
 import { prunePdfData } from '../api/pdf-storage.js';
 // @ts-check
 // Processing state management for ClipAIble extension
@@ -13,27 +14,12 @@ import { getUILanguage, tSync } from '../locales.js';
 import { createNotification } from '../background/notifications.js';
 import { isPopupOpen } from '../background/popup-connection.js';
 import { removePrintJob, prunePrintJobs } from '../api/print-storage.js';
-import { closeOwnedPrintTab } from '../api/print-lifecycle.js';
+import { closeOwnedPrintTab, getPrintTabJobId } from '../api/print-lifecycle.js';
 import { prunePdfOperations } from '../api/pdf-operation-storage.js';
 import { isValidProcessingRunId } from './processing-messages.js';
 
 export { isValidProcessingRunId } from './processing-messages.js';
 
-/**
- * Standard error codes for consistent error handling
- * @readonly
- * @const {Record<string, string>}
- */
-export const ERROR_CODES = {
-  AUTH_ERROR: 'auth_error',           // 401/403 - Invalid API key
-  RATE_LIMIT: 'rate_limit',           // 429 - Too many requests
-  TIMEOUT: 'timeout',                 // Request timeout
-  NETWORK_ERROR: 'network_error',     // Network failure
-  PARSE_ERROR: 'parse_error',         // JSON parsing error
-  PROVIDER_ERROR: 'provider_error',   // Provider-specific error
-  VALIDATION_ERROR: 'validation_error', // Input validation error
-  UNKNOWN_ERROR: 'unknown_error'      // Unknown error
-};
 
 /**
  * Processing stages definition
@@ -73,6 +59,8 @@ let processingController = new AbortController();
 let inactivityTimer = null;
 let deadlineStopKeepAlive;
 let notifiedRunId;
+let checkpointProgress = 0;
+const PROGRESS_CHECKPOINT_STEP = 10;
 const obsoleteController = new AbortController();
 obsoleteController.abort(new DOMException('Processing cancelled', 'AbortError'));
 
@@ -122,13 +110,9 @@ function scheduleProcessingDeadline(runId, deadline = Date.now() + CONFIG.PROCES
     processingState = { ...processingState, isProcessing: false, error: error.message,
       errorCode: error.code, errorTranslationKey: error.translationKey, errorTranslationParams: {},
       status: 'Error', statusTranslationKey: 'statusError', statusTranslationParams: {}, inactivityDeadlineAt: null };
-    if (storageSaveTimeout) clearTimeout(storageSaveTimeout);
-    storageSaveTimeout = null;
-    pendingStorageUpdate = null;
-    void saveToStorageWithRetry({ processingState: { ...processingState, lastUpdate: Date.now() } }, 3, runId).catch(() => {});
-    void hasIndependentGeneration().then(independent => {
-      if (!independent && runId === processingRunId && !processingState.isProcessing) return deadlineStopKeepAlive?.();
-    }).catch(error => logWarn('Failed to stop expired processing', error));
+    clearPendingStorageSave();
+    void persistTerminalState(runId);
+    void stopKeepAliveAfterRun(deadlineStopKeepAlive, runId);
     clearDecryptedKeyCache();
     void notifyTerminal(error, runId);
   }, Math.max(0, deadline - Date.now()));
@@ -173,6 +157,13 @@ export function initPrintTabLifecycle(stopKeepAlive) {
     void setError({ message: tSync(translationKey, 'en'), translationKey, translationParams: {} }, stopKeepAlive, ownerRunId)
       .catch((error) => logWarn('Failed to save interrupted PDF state', error));
   });
+}
+
+/** Release the print tab after the file has downloaded, before closing the tab. */
+export function releaseCompletedPrintTab(tabId, jobId, runId) {
+  if (processingState.pdfPrintTabId === tabId && processingState.pdfPrintJobId === jobId) {
+    updateState({ pdfPrintTabId: null, pdfPrintJobId: null }, runId);
+  }
 }
 
 /** Called behind startup admission, after processing state has been restored. */
@@ -222,6 +213,22 @@ async function hasIndependentGeneration() {
     (saved.key_theses_generating && saved.key_theses_generating_start_time));
 }
 
+async function stopKeepAliveAfterRun(stopKeepAlive, runId) {
+  if (!stopKeepAlive || runId !== processingRunId) return;
+  let independent = false;
+  try {
+    independent = await hasIndependentGeneration();
+  } catch (error) {
+    logWarn('Failed to read independent generation state', error);
+  }
+  if (independent || runId !== processingRunId || getProcessingAdmissionOwner()) return;
+  try {
+    await stopKeepAlive();
+  } catch (error) {
+    logWarn('Failed to stop processing keep-alive', error);
+  }
+}
+
 // Simple lock to prevent concurrent updates (JavaScript is single-threaded, but async operations can interleave)
 let isUpdatingState = false;
 
@@ -239,9 +246,6 @@ const STORAGE_SAVE_DEBOUNCE = CONFIG.STORAGE_SAVE_DEBOUNCE; // Save to storage m
 // Less frequent storage saves reduce interference with WASM operations
 const STORAGE_SAVE_DEBOUNCE_AUDIO = CONFIG.STORAGE_SAVE_DEBOUNCE_AUDIO; // Save to storage max once per 3s for audio (very aggressive)
 
-// Track last saved state timestamp to detect stale data
-let lastSavedTimestamp = 0;
-
 // Track storage save statistics for debugging
 let storageSaveCount = 0;
 let lastStorageSaveTime = 0;
@@ -254,6 +258,9 @@ let lastStorageSaveTime = 0;
  */
 async function saveToStorageWithRetry(data, maxRetries = 3, runId = processingRunId) {
   if (data.processingState) {
+    if (runId === processingRunId && Number.isFinite(data.processingState.progress)) {
+      checkpointProgress = data.processingState.progress;
+    }
     data = { ...data, processingState: { ...data.processingState, processingRunId: runId } };
   }
   return enqueueStorageOperation(async () => {
@@ -287,24 +294,18 @@ async function saveToStorageWithRetry(data, maxRetries = 3, runId = processingRu
   });
 }
 
-// Force immediate save (bypass debounce) for critical updates
-async function forceSaveState() {
-  if (storageSaveTimeout) {
-    clearTimeout(storageSaveTimeout);
-    storageSaveTimeout = null;
-  }
-  if (pendingStorageUpdate) {
-    const pendingUpdate = pendingStorageUpdate;
-    const stateToSave = { ...pendingStorageUpdate, lastUpdate: Date.now() };
-    lastSavedTimestamp = stateToSave.lastUpdate;
-    try {
-      await saveToStorageWithRetry({
-        processingState: stateToSave
-      });
-    } catch (error) {
-      logWarn('Failed to force save processingState', error);
-    }
-    if (pendingStorageUpdate === pendingUpdate) pendingStorageUpdate = null;
+function clearPendingStorageSave() {
+  if (storageSaveTimeout !== null) clearTimeout(storageSaveTimeout);
+  storageSaveTimeout = null;
+  pendingStorageUpdate = null;
+}
+
+async function persistTerminalState(runId) {
+  try {
+    await saveToStorageWithRetry({ processingState: { ...processingState, lastUpdate: Date.now() } }, 3, runId);
+  } catch (error) {
+    logWarn('Failed to persist processing result', error);
+    await removeStoredProcessingState(runId).catch(error => logWarn('Failed to clear obsolete processing state', error));
   }
 }
 
@@ -330,7 +331,6 @@ export async function saveStateToStorageImmediate() {
     lastUpdate: Date.now() 
   };
   const pendingUpdate = pendingStorageUpdate;
-  lastSavedTimestamp = stateToSave.lastUpdate;
   
   try {
     await saveToStorageWithRetry({
@@ -344,23 +344,17 @@ export async function saveStateToStorageImmediate() {
   }
 }
 
-// Check if update is critical (must be saved immediately)
-function isCriticalUpdate(updates) {
-  // Critical updates: progress 0% (reset), 100% (completion), stage changes, errors
-  // Also save progress updates every 10% to reduce data loss on service worker restart
-  const progressThreshold = 10;
-  const hasSignificantProgress = updates.progress !== undefined && 
-    processingState.progress !== undefined &&
-    Math.abs(updates.progress - processingState.progress) >= progressThreshold;
-  
+function needsImmediateCheckpoint(previous, next) {
+  const progressChanged = next.progress !== previous.progress;
   return (
-    updates.progress === 0 ||
-    updates.progress === 100 ||
-    hasSignificantProgress ||
-    updates.stage !== undefined ||
-    updates.error !== undefined ||
-    updates.isCancelled !== undefined ||
-    updates.pdfDebuggerStarted !== undefined || updates.pdfPrintJobId !== undefined || updates.pdfPrintTabId !== undefined
+    (progressChanged && (next.progress === 0 || next.progress === 100 ||
+      next.progress - checkpointProgress >= PROGRESS_CHECKPOINT_STEP)) ||
+    next.currentStage !== previous.currentStage ||
+    next.error !== previous.error ||
+    next.isCancelled !== previous.isCancelled ||
+    next.pdfDebuggerStarted !== previous.pdfDebuggerStarted ||
+    next.pdfPrintJobId !== previous.pdfPrintJobId ||
+    next.pdfPrintTabId !== previous.pdfPrintTabId
   );
 }
 
@@ -384,22 +378,17 @@ function processUpdateQueue() {
 // Internal function to apply state update (without queue logic)
 function applyStateUpdate(updates) {
   isUpdatingState = true;
-  
+  const previous = processingState;
+
   try {
     // Handle stage updates
     if (updates.stage) {
       const stage = Object.values(PROCESSING_STAGES).find(s => s.id === updates.stage);
-      if (stage) {
-        processingState.currentStage = stage.id;
-        // Mark previous stages as completed
-        if (!processingState.completedStages.includes(stage.id)) {
-          const stageOrder = stage.order;
-          Object.values(PROCESSING_STAGES).forEach(s => {
-            if (s.order < stageOrder && !processingState.completedStages.includes(s.id)) {
-              processingState.completedStages.push(s.id);
-            }
-          });
-        }
+      if (stage && stage.id !== previous.currentStage) {
+        const completedStages = previous.completedStages.includes(stage.id) ? previous.completedStages :
+          [...new Set([...previous.completedStages, ...Object.values(PROCESSING_STAGES)
+            .filter(candidate => candidate.order < stage.order).map(candidate => candidate.id)])];
+        updates = { currentStage: stage.id, completedStages, ...updates };
       }
     }
   
@@ -426,21 +415,14 @@ function applyStateUpdate(updates) {
         // Keep current progress, but still update other fields
         updates = { ...updates };
         delete updates.progress;
-        // Update other fields but keep current progress
-        processingState = { ...processingState, ...updates };
-        
-        // Save to storage
-        saveStateToStorage(updates);
-        return;
       }
     }
   
     processingState = { ...processingState, ...updates };
     // Only log state updates when progress changes significantly (5%+) or stage changes
     const progressChanged = updates.progress !== undefined && 
-      (processingState.progress === undefined || 
-       Math.abs(updates.progress - (processingState.progress || 0)) >= 5);
-    const stageChanged = updates.stage !== undefined && updates.stage !== processingState.stage;
+      Math.abs(processingState.progress - (previous.progress || 0)) >= 5;
+    const stageChanged = processingState.currentStage !== previous.currentStage;
     if (progressChanged || stageChanged || updates.status?.includes('error') || updates.status?.includes('Error')) {
       const stageName = updates.stage ? Object.values(PROCESSING_STAGES).find(s => s.id === updates.stage)?.label : 'unknown';
       log('📊 State updated', { 
@@ -448,12 +430,12 @@ function applyStateUpdate(updates) {
         progress: updates.progress, 
         stage: stageName,
         stageId: updates.stage,
-        progressChange: progressChanged ? `${processingState.progress || 0}% → ${updates.progress}%` : 'none'
+        progressChange: progressChanged ? `${previous.progress || 0}% → ${processingState.progress}%` : 'none'
       });
     }
     
     // Save to storage
-    saveStateToStorage(updates);
+    saveStateToStorage(needsImmediateCheckpoint(previous, processingState));
   } finally {
     isUpdatingState = false;
     // Process any queued updates
@@ -462,7 +444,7 @@ function applyStateUpdate(updates) {
 }
 
 // Save state to storage with debounce (or immediately for critical updates)
-function saveStateToStorage(updates) {
+function saveStateToStorage(isCritical) {
   // Save to storage for crash recovery - NO AWAIT is intentional!
   // In-memory processingState is authoritative, storage is backup only.
   // Popup reads from memory via getProcessingState(), not from storage.
@@ -471,7 +453,6 @@ function saveStateToStorage(updates) {
     return;
   }
   
-  const isCritical = isCriticalUpdate(updates);
   const isAudioFormat = processingState.outputFormat === 'audio';
   const debounceInterval = isAudioFormat ? STORAGE_SAVE_DEBOUNCE_AUDIO : STORAGE_SAVE_DEBOUNCE;
   
@@ -490,7 +471,6 @@ function saveStateToStorage(updates) {
     
     // Save immediately
     const stateToSave = { ...pendingStorageUpdate };
-    lastSavedTimestamp = stateToSave.lastUpdate;
     storageSaveCount++;
     const timeSinceLastSave = lastStorageSaveTime > 0 ? Date.now() - lastStorageSaveTime : 0;
     lastStorageSaveTime = Date.now();
@@ -521,7 +501,6 @@ function saveStateToStorage(updates) {
   storageSaveTimeout = setTimeout(() => {
     if (pendingStorageUpdate) {
       const stateToSave = { ...pendingStorageUpdate };
-      lastSavedTimestamp = stateToSave.lastUpdate;
       storageSaveCount++;
       const timeSinceLastSave = lastStorageSaveTime > 0 ? Date.now() - lastStorageSaveTime : 0;
       lastStorageSaveTime = Date.now();
@@ -611,12 +590,8 @@ export function resetState() {
   // Clear update queue
   updateQueue = [];
   
-  // Clear pending storage save
-  if (storageSaveTimeout) {
-    clearTimeout(storageSaveTimeout);
-    storageSaveTimeout = null;
-  }
-  pendingStorageUpdate = null;
+  clearPendingStorageSave();
+  checkpointProgress = 0;
   
   processingState = {
     isProcessing: false,
@@ -664,12 +639,7 @@ export async function cancelProcessing(stopKeepAlive, expectedRunId) {
     processingRunId = cancellationId;
     startingRunId = null;
     clearStateCleanup();
-    // CRITICAL: Cancel any pending storage saves first
-    if (storageSaveTimeout) {
-      clearTimeout(storageSaveTimeout);
-      storageSaveTimeout = null;
-    }
-    pendingStorageUpdate = null;
+    clearPendingStorageSave();
     
     processingState = {
       isProcessing: false,
@@ -681,27 +651,13 @@ export async function cancelProcessing(stopKeepAlive, expectedRunId) {
       currentStage: null,
       completedStages: []
     };
-    void notifyTerminal({ translationKey: 'statusCancelled', translationParams: {} }, cancellationId);
-    clearDecryptedKeyCache();
-    
-    // CRITICAL: Check if summary generation is active before stopping keep-alive
-    // Summary generation is independent and should continue even if document/audio processing is cancelled
-    const isSummaryGenerating = await hasIndependentGeneration();
-    if (cancellationId !== processingRunId) return { success: true, cancelledRunId };
-    
-    if (stopKeepAlive && !isSummaryGenerating) {
-      await stopKeepAlive();
-    } else if (isSummaryGenerating) {
-      log('Keep-alive kept active - summary generation in progress', { timestamp: Date.now() });
-    }
-    
-    if (cancellationId !== processingRunId) return { success: true, cancelledRunId };
-    
-    // CRITICAL: Immediately clear state from storage when cancelled
-    // This prevents state from being restored on extension reload
+    // Queue removal before any housekeeping can wait, without blocking the cancellation reply.
     removeStoredProcessingState(cancellationId).catch(error => {
       logWarn('Failed to clear processingState from storage on cancel', error);
     });
+    clearDecryptedKeyCache();
+    void notifyTerminal({ translationKey: 'statusCancelled', translationParams: {} }, cancellationId);
+    void stopKeepAliveAfterRun(stopKeepAlive, cancellationId);
     return { success: true, cancelledRunId };
   }
   return { success: true };
@@ -715,44 +671,23 @@ export async function completeProcessing(stopKeepAlive, runId) {
   const ownerRunId = runId ?? processingRunId;
   if (!isCurrentProcessingRun(ownerRunId)) return;
   if (processingController.signal.aborted) return;
-  // Force save any pending state before clearing
-  await forceSaveState();
   const uiLang = await getUILanguage();
   if (!isCurrentProcessingRun(ownerRunId) || processingController.signal.aborted) return;
   clearProcessingDeadline();
-  
-  processingState.isProcessing = false;
-  processingState.inactivityDeadlineAt = null;
-  processingState.progress = 100;
-  processingState.status = tSync('statusDone', uiLang);
-  processingState.statusTranslationKey = 'statusDone';
-  processingState.statusTranslationParams = {};
-  
-  // CRITICAL: Check if summary generation is active before stopping keep-alive
-  // Summary generation is independent and should continue even if document/audio processing completes
-  const isSummaryGenerating = await hasIndependentGeneration();
-  if (!isCurrentProcessingRun(ownerRunId)) return;
-  
-  if (stopKeepAlive && !isSummaryGenerating) {
-    await stopKeepAlive();
-  } else if (isSummaryGenerating) {
-    log('Keep-alive kept active - summary generation in progress', { timestamp: Date.now() });
-  }
-  if (!isCurrentProcessingRun(ownerRunId)) return;
-  
-  // CRITICAL: Save final state to storage so popup can detect completion
-  // Don't remove immediately - let popup poll and detect completion first
-  // State will be cleared on next processing start
-  const finalState = { 
+  clearPendingStorageSave();
+  processingState = {
     ...processingState, 
-    lastUpdate: Date.now() 
+    isProcessing: false,
+    inactivityDeadlineAt: null,
+    progress: 100,
+    status: tSync('statusDone', uiLang),
+    statusTranslationKey: 'statusDone',
+    statusTranslationParams: {}
   };
-  lastSavedTimestamp = finalState.lastUpdate;
-  await saveToStorageWithRetry({
-    processingState: finalState
-  }, 3, ownerRunId);
-  
-  // Clear from storage after a delay to allow popup to detect completion
+  clearDecryptedKeyCache();
+  const checkpoint = persistTerminalState(ownerRunId);
+  void stopKeepAliveAfterRun(stopKeepAlive, ownerRunId);
+  await checkpoint;
   if (isCurrentProcessingRun(ownerRunId)) scheduleStateCleanup(5000, ownerRunId);
 }
 
@@ -764,63 +699,29 @@ export async function completeProcessing(stopKeepAlive, runId) {
 export async function setError(error, stopKeepAlive, runId) {
   const ownerRunId = runId ?? processingRunId;
   if (!isCurrentProcessingRun(ownerRunId)) return;
-  stopOwnedRequests(error instanceof Error ? error : new Error(typeof error === 'string' ? error : error.message));
-  processingState.isProcessing = false;
-  processingState.inactivityDeadlineAt = null;
-  processingState.error = typeof error === 'string' ? error : error.message || 'Unknown error';
-  processingState.errorTranslationKey = typeof error === 'object' ? error.translationKey || null : null;
-  processingState.errorTranslationParams = typeof error === 'object' ? error.translationParams || null : null;
+  const failure = typeof error === 'string' ? { message: error } : error;
+  stopOwnedRequests(error instanceof Error ? error : new Error(failure.message));
+  clearPendingStorageSave();
+  processingState = {
+    ...processingState,
+    isProcessing: false,
+    inactivityDeadlineAt: null,
+    error: failure.message || 'Unknown error',
+    errorCode: failure.code || ERROR_CODES.UNKNOWN_ERROR,
+    errorTranslationKey: failure.translationKey || null,
+    errorTranslationParams: failure.translationParams || null,
+    status: tSync('statusError', 'en'),
+    statusTranslationKey: 'statusError',
+    statusTranslationParams: {}
+  };
+  clearDecryptedKeyCache();
   void notifyTerminal(error, ownerRunId);
-  // Force save any pending state before clearing
-  await forceSaveState();
-  if (!isCurrentProcessingRun(ownerRunId)) return;
-  
-  processingState.isProcessing = false;
-  
-  // Support both string (backward compatibility) and object format
-  if (typeof error === 'string') {
-    processingState.error = error;
-    processingState.errorCode = ERROR_CODES.UNKNOWN_ERROR;
-  } else {
-    processingState.error = error.message || 'Unknown error';
-    processingState.errorCode = error.code || ERROR_CODES.UNKNOWN_ERROR;
-  }
-  processingState.errorTranslationKey = typeof error === 'object' ? error.translationKey || null : null;
-  processingState.errorTranslationParams = typeof error === 'object' ? error.translationParams || null : null;
-  
+  void stopKeepAliveAfterRun(stopKeepAlive, ownerRunId);
   const uiLang = await getUILanguage();
   if (!isCurrentProcessingRun(ownerRunId)) return;
   processingState.status = tSync('statusError', uiLang);
-  processingState.statusTranslationKey = 'statusError';
-  processingState.statusTranslationParams = {};
-  
-  // CRITICAL: Check if summary generation is active before stopping keep-alive
-  // Summary generation is independent and should continue even if document/audio processing fails
-  const isSummaryGenerating = await hasIndependentGeneration();
-  if (!isCurrentProcessingRun(ownerRunId)) return;
-  
-  if (stopKeepAlive && !isSummaryGenerating) {
-    await stopKeepAlive();
-  } else if (isSummaryGenerating) {
-    log('Keep-alive kept active - summary generation in progress', { timestamp: Date.now() });
-  }
-  if (!isCurrentProcessingRun(ownerRunId)) return;
-  
-  // CRITICAL: Save error state to storage BEFORE removing, so popup can see it
-  // Popup polls getProcessingState() which reads from memory, but also falls back to storage
-  // Save error state with a short TTL so popup can display it
-  const errorState = {
-    ...processingState,
-    lastUpdate: Date.now()
-  };
-  await saveToStorageWithRetry({ processingState: errorState }, 3, ownerRunId);
-  
-  // Wait a bit to ensure popup can read the error state
-  // Then remove after delay to allow popup to poll and see the error
+  await persistTerminalState(ownerRunId);
   if (isCurrentProcessingRun(ownerRunId)) scheduleStateCleanup(10000, ownerRunId);
-  
-  // Clear decrypted key cache for security (processing failed)
-  clearDecryptedKeyCache();
 }
 
 /**
@@ -859,7 +760,7 @@ export async function startProcessing(startKeepAlive, onStarted) {
     completedStages: []
   };
   scheduleProcessingDeadline(ownerRunId);
-  saveStateToStorage({ progress: 0 });
+  saveStateToStorage(true);
   if (onStarted) onStarted(ownerRunId);
   if (startKeepAlive) startKeepAlive();
   return true;
@@ -924,15 +825,7 @@ export function restoreStateFromStorage() {
                 ? savedState.inactivityDeadlineAt : (savedState.lastUpdate || 0) + CONFIG.PROCESSING_INACTIVITY_TIMEOUT_MS;
               if (!savedState.pdfDebuggerStarted && hasRunId && isValidProcessingRunId(savedState.pdfPrintJobId) && outputFormat === 'pdf' && Number.isInteger(savedState.pdfPrintTabId) &&
                   savedState.pdfPrintTabId >= 0 && timeSinceUpdate < CONFIG.RESET_THRESHOLD_MS && savedDeadline > Date.now()) {
-                try {
-                  const tab = await chrome.tabs.get(savedState.pdfPrintTabId);
-                  const tabUrl = new URL(tab.url || '');
-                  const printUrl = new URL(chrome.runtime.getURL('print/print.html'));
-                  resumablePdf = tabUrl.protocol === printUrl.protocol && tabUrl.host === printUrl.host &&
-                    tabUrl.pathname === printUrl.pathname && tabUrl.searchParams.get('job') === savedState.pdfPrintJobId;
-                } catch {
-                  // A closed or replaced print tab cannot continue the saved job.
-                }
+                resumablePdf = await getPrintTabJobId(savedState.pdfPrintTabId) === savedState.pdfPrintJobId;
               }
               const uiLang = await getUILanguage();
               if (restorationRunId !== processingRunId || processingState.isProcessing || startingRunId !== null) return;

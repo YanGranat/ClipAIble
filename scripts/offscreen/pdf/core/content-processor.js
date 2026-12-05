@@ -10,6 +10,7 @@ import { extractTitle as extractTitleUtil } from '../utils/title-extractor.js';
 import {
   analyzeFontSizeHierarchy,
   validateHeadingHierarchy,
+  indexOutlineLevels,
   determineHeadingLevel
 } from '../analyzers/heading-hierarchy.js';
 import { calculateAverage, countBy } from '../utils/array-helpers.js';
@@ -21,7 +22,7 @@ import { calculateAverage, countBy } from '../utils/array-helpers.js';
  * @param {{baseFontSize?: number, avgParagraphLength?: number, [key: string]: any}} metrics - PDF metrics
  * @param {{title?: string, author?: string, publishDate?: string, [key: string]: any}} metadata - PDF metadata
  * @param {string} url - PDF file URL
- * @param {{title?: string, items?: Array<any>, [key: string]: any}|null} [outline] - PDF outline (optional)
+ * @param {Array<any>|null} [outline] - PDF outline (optional)
  * @returns {Object} { title, elements }
  */
 export function processContent(elements, metrics, metadata, url, outline = null) {
@@ -70,37 +71,12 @@ export function processContent(elements, metrics, metadata, url, outline = null)
   if (headings.length > 0) {
     log(`[PDF v3] Determining heading levels - headingCount=${headings.length}, hasOutline=${!!outline}`);
     
-    // Analyze font size hierarchy
     const hierarchy = analyzeFontSizeHierarchy(headings, metrics);
-    
-    // UNIVERSAL PRINCIPLE: First determine levels based on visual hierarchy (clustering)
-    // Then refine based on relative positioning
-    // This ensures levels are determined by how headings relate to each other, not by type
-    
-    // Step 1: Determine initial levels using clustering and other methods
-    // Pass empty array initially (no previous levels to reference)
-    const initialHeadingsWithLevels = headings.map((heading, index) => {
-      const level = determineHeadingLevel(heading, hierarchy, outline, []);
-      return {
-        ...heading,
-        level,
-        // Preserve list heading markers (used only for classification, not level determination)
-        isListHeading: heading.isListHeading || false,
-        followedByList: heading.followedByList || false
-      };
-    });
-    
-    // Step 2: Refine levels based on relative positioning
-    // Now we can use previously determined levels for relative positioning
-    const headingsWithLevels = initialHeadingsWithLevels.map((heading, index) => {
-      // Use already determined levels from previous headings for relative positioning
-      const previousHeadings = initialHeadingsWithLevels.slice(0, index);
-      const level = determineHeadingLevel(heading, hierarchy, outline, previousHeadings);
-      return {
-        ...heading,
-        level
-      };
-    });
+    const outlineLevels = indexOutlineLevels(outline);
+    const headingsWithLevels = headings.map(heading => ({
+      ...heading,
+      level: determineHeadingLevel(heading, hierarchy, outlineLevels)
+    }));
     
     // Validate hierarchy (ensure H1 > H2 > H3 order)
     const validatedHeadings = validateHeadingHierarchy(headingsWithLevels);

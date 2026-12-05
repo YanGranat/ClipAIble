@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG } from '../../scripts/utils/config.js';
-import { criticalLog, log, logDebug, logError, logLargeString, logWarn, sanitizeLogData } from '../../scripts/utils/logging.js';
+import { criticalLog, log, logDebug, logError, logWarn, sanitizeLogData } from '../../scripts/utils/logging.js';
 import { logViaPort } from '../../scripts/utils/logging/logging-port.js';
 import { sanitizeErrorForLogging } from '../../scripts/utils/security.js';
 import { initLogging } from '../../scripts/background/logging.js';
@@ -10,7 +10,7 @@ const originalLogLevel = CONFIG.LOG_LEVEL;
 const diagnosticsJson = value => JSON.stringify(value, (_key, item) => item instanceof Error
   ? { ...item, name: item.name, message: item.message, stack: item.stack, cause: item.cause }
   : item);
-vi.mock('../../scripts/utils/logging/logging-port.js', () => ({ logViaPort: vi.fn(), initLogPort: vi.fn() }));
+vi.mock('../../scripts/utils/logging/logging-port.js', () => ({ logViaPort: vi.fn() }));
 beforeEach(() => {
   CONFIG.VERBOSE_LOGGING = false;
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -118,21 +118,18 @@ describe('diagnostic data privacy', () => {
     expect(exported).toContain('status=403');
   });
 
-  it('redacts verbose text before chunking and sanitizes its metadata', () => {
+  it('redacts verbose text and metadata before passing to the diagnostic transport', () => {
     CONFIG.VERBOSE_LOGGING = true;
-    CONFIG.LOG_LEVEL = 1;
+    CONFIG.LOG_LEVEL = 0;
+    vi.stubGlobal('window', {});
+    logViaPort.mockClear();
     const secret = 'sk-proj-' + 'sample-key_1234567890'.repeat(2);
-    logLargeString('Request details', 'A'.repeat(250) + secret + ' complete', {
-      chunkSize: 256,
-      meta: { apiKey: secret }
-    });
-    const visible = JSON.stringify(console.log.mock.calls);
-    expect(visible).not.toContain(secret);
-    expect(visible).not.toContain('sample-key_1234567890');
-    const chunks = console.log.mock.calls
-      .filter(args => args.length === 1 && typeof args[0] === 'string' && !args[0].startsWith('[ClipAIble]'))
-      .map(args => args[0]).join('');
-    expect(chunks).toContain(' complete');
+    criticalLog('A'.repeat(4990) + ' ' + secret + ' complete', 'Example', { apiKey: secret });
+    expect(logViaPort).toHaveBeenCalledTimes(1);
+    const [[message, , metadata]] = logViaPort.mock.calls;
+    expect(message).toContain(' complete');
+    expect(message).not.toContain('sample-key_1234567890');
+    expect(metadata.apiKey).toBe('***');
   });
 
   it('redacts direct warning, information and debug messages before console output or collection', () => {

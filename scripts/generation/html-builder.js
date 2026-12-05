@@ -63,16 +63,8 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   const titleAnchor = prepared.titleId ? ` id="${escapeAttr(prepared.titleId)}"` : '';
   content = prepared.content;
   const headings = content.filter(item => item.type === 'heading').map(item => ({ text: documentPlainText(item, sourceUrl), level: item.level || 2, id: item.id }));
-  const h2InContent = content.filter(item => item.type === 'heading' && item.level === 2);
-  log('buildHtmlForPdf', { 
-    contentItems: content.length, 
-    title, 
-    author, 
-    generateToc,
-    headingsCount: headings.length,
-    h2Count: h2InContent.length
-  });
-  
+  log('Building PDF HTML', { contentItems: content.length, generateToc, headingsCount: headings.length });
+
   // Get localization strings (cached for performance)
   const l10n = getLocalization(language);
   
@@ -82,42 +74,17 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   
   // Extract subtitle from content to place it in header (after title, before meta)
   let subtitleHtml = '';
-  let subtitleIndex = -1;
   for (let i = 0; i < content.length; i++) {
     if (content[i].type === 'subtitle') {
       const item = content[i];
       const idAttr = item.id ? ` id="${escapeAttr(item.id)}"` : '';
-      const subtitleText = typeof item.text === 'string' ? item.text : (typeof item.text === 'object' && item.text?.text ? item.text.text : String(item.text || ''));
       subtitleHtml = `<p class="standfirst"${idAttr}>${documentText(item, sourceUrl)}</p>`;
-      subtitleIndex = i;
       break;
     }
   }
   
-  // CRITICAL: Log content items before HTML generation - FULL TEXT (DEBUG only)
-  logDebug('=== BEFORE HTML GENERATION: CONTENT ITEMS (FULL) ===', {
-    totalItems: content.length,
-    title,
-    author,
-    items: content.map((item, idx) => ({
-      index: idx,
-      type: item.type,
-      level: item.level || null,
-      // FULL TEXT - NO TRUNCATION
-      textFull: item.text || item.html || item.src || item.alt || item.caption || '',
-      textLength: (item.text || item.html || item.src || item.alt || item.caption || '').length,
-      textFirstChars: (item.text || item.html || item.src || item.alt || item.caption || '').substring(0, 200),
-      textLastChars: (item.text || item.html || item.src || item.alt || item.caption || '') && (item.text || item.html || item.src || item.alt || item.caption || '').length > 200
-        ? (item.text || item.html || item.src || item.alt || item.caption || '').substring((item.text || item.html || item.src || item.alt || item.caption || '').length - 200)
-        : null,
-      hasId: !!item.id,
-      id: item.id || null
-    }))
-  });
-  
-  // Track failed items for reporting
-  const failedItems = [];
-  
+  let failedCount = 0;
+
   const contentHtml = content.map((item, index) => {
     // Skip subtitle - it will be in header
     if (item.type === 'subtitle') {
@@ -125,31 +92,6 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
     }
     
     try {
-      // CRITICAL: Ensure item.text is a string, not an object
-      // If item.text is an object, convert it to string or extract text property
-      let itemText = item.text || '';
-      
-      if (typeof itemText === 'object' && itemText !== null) {
-        // If it's an object, try to extract text property or stringify
-        if (itemText.text && typeof itemText.text === 'string') {
-          itemText = itemText.text;
-        } else if (itemText.html && typeof itemText.html === 'string') {
-          itemText = itemText.html;
-        } else {
-          // Last resort: stringify the object (for debugging)
-          logWarn(`Content item at index ${index} has object text, converting to string`, {
-            type: item.type,
-            textType: typeof itemText,
-            textKeys: Object.keys(itemText || {}),
-            textPreview: JSON.stringify(itemText).substring(0, 100)
-          });
-          itemText = JSON.stringify(itemText);
-        }
-      }
-      if (typeof itemText !== 'string') {
-        itemText = String(itemText || '');
-      }
-      
       const idAttr = item.id ? ` id="${escapeAttr(item.id)}"` : '';
       const anchorTag = item.id ? `<a name="${escapeAttr(item.id)}"></a>` : '';
       
@@ -285,71 +227,21 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
           return `</div></div>`;
         
         default:
-          logWarn(`Unknown content type at index ${index}`, { type: item.type });
+          logWarn('Unsupported PDF content type', { index });
           return '';
       }
-    } catch (itemError) {
-      // Track failed items with detailed context
-      const errorInfo = {
-        index,
-        type: item?.type || 'unknown',
-        error: itemError?.message || String(itemError),
-        errorStack: itemError?.stack,
-        itemPreview: {
-          hasText: !!item?.text,
-          textType: typeof item?.text,
-          textLength: item?.text ? String(item.text).length : 0,
-          hasHtml: !!item?.html,
-          hasSrc: !!item?.src,
-          hasItems: !!item?.items,
-          itemsCount: Array.isArray(item?.items) ? item.items.length : 0
-        }
-      };
-      
-      failedItems.push(errorInfo);
-      
-      logWarn(`Error processing item at index ${index}`, {
-        type: item?.type || 'unknown',
-        error: itemError?.message || String(itemError),
-        errorStack: itemError?.stack,
-        itemPreview: errorInfo.itemPreview
-      });
-      
+    } catch {
+      failedCount++;
+      logWarn('Failed to render PDF content item', { index });
       return '';
     }
   }).filter(html => html.trim().length > 0).join('\n');
   
-  // Report failed items if any
-  if (failedItems.length > 0) {
-    const failedCount = failedItems.length;
+  if (failedCount > 0) {
     const totalItems = content.length;
-    const failureRateNum = (failedCount / totalItems * 100);
-    const failureRate = failureRateNum.toFixed(1);
-    
-    logWarn(`Failed to process ${failedCount} out of ${totalItems} content items (${failureRate}% failure rate)`, {
-      failedCount,
-      totalItems,
-      failureRate: `${failureRate}%`,
-      failedItems: failedItems.map(f => ({
-        index: f.index,
-        type: f.type,
-        error: f.error
-      }))
-    });
-    
-    // If more than 10% of items failed, log as error (potential data corruption)
-    if (failureRateNum > 10) {
-      logError(`High failure rate in HTML generation: ${failureRate}% of items failed`, {
-        failedCount,
-        totalItems,
-        failureRate: `${failureRate}%`,
-        failedItemsSummary: failedItems.slice(0, 5).map(f => ({
-          index: f.index,
-          type: f.type,
-          error: f.error
-        }))
-      });
-    }
+    const failureRate = failedCount / totalItems * 100;
+    const report = failureRate > 10 ? logError : logWarn;
+    report('Incomplete PDF HTML', { failedCount, totalItems, failureRate });
   }
 
   // Count words in content
@@ -441,19 +333,8 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
 </body>
 </html>`;
   
-  // DETAILED LOGGING: Log final HTML before returning
-  // Using logDebug for service worker context
-  logDebug('=== FINAL HTML FOR PDF (buildHtmlForPdf) ===', {
-    title: cleanedTitle,
-    author: author,
-    sourceUrl: sourceUrl,
-    finalHtml: finalHtml, // FULL HTML - NO TRUNCATION
-    finalHtmlLength: finalHtml.length,
-    contentItemsCount: content.length,
-    contentHtmlLength: contentHtml.length,
-    timestamp: Date.now()
-  });
-  
+  logDebug('PDF HTML built', { contentItems: content.length, htmlLength: finalHtml.length });
+
   return finalHtml;
 }
 

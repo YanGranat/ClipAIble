@@ -12,7 +12,7 @@ import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, re
 import { log, logError, logWarn } from '../utils/logging.js';
 import { stripHtml, markdownToHtml, sanitizeHtml } from '../utils/html.js';
 import { imageToBase64, processImagesInBatches } from '../utils/images.js';
-import JSZip from '../../lib/jszip-wrapper.js';
+import ZipWriter from '../../lib/zip-writer.js';
 import { getDocumentLocalization, getDocumentLanguageTag, formatDateForDisplay, getLocaleFromLanguage } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { PROCESSING_STAGES, isCancelled } from '../state/processing.js';
@@ -96,7 +96,7 @@ export async function generateEpub(data, updateState) {
     });
   }
   
-  const zip = new JSZip();
+  const zip = new ZipWriter();
   
   // Generate unique identifier for the book
   const bookId = `urn:uuid:${generateUUID()}`;
@@ -179,29 +179,11 @@ export async function generateEpub(data, updateState) {
   
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingEpub', await getUILanguage()), progress: 95 });
   
-  // Generate the ZIP file as blob to avoid large base64 in memory
-  log('Generating ZIP...');
-  
-  // Calculate estimated size metrics
-  const contentSize = new TextEncoder().encode(contentXhtml).length;
-  const estimatedSize = contentSize + (imageManifest.length * 50000); // Rough estimate: content + ~50KB per image
-  const estimatedSizeMB = (estimatedSize / 1024 / 1024).toFixed(2);
-  
-  log('📊 EPUB generation metrics', {
-    contentItems: filteredContent?.length || 0,
-    images: imageManifest.length,
-    headings: headings.length,
-    estimatedSize: `${estimatedSizeMB} MB`,
-    contentSize: `${(contentSize / 1024).toFixed(1)} KB`
-  });
-  const zipBlob = await zip.generateAsync({ 
+  const epubBlob = await zip.generateAsync({
     type: 'blob',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 9 }
+    mimeType: 'application/epub+zip',
+    compression: 'DEFLATE'
   });
-  
-  // Create EPUB blob with correct MIME type
-  const epubBlob = new Blob([zipBlob], { type: 'application/epub+zip' });
   
   const sizeMB = (epubBlob.size / 1024 / 1024).toFixed(2);
   log('📊 EPUB file generated', {

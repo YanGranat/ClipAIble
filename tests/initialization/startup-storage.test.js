@@ -4,6 +4,7 @@ import { initializeDefaultSettings, migrateApiKeys, runInitialization } from '..
 const mocks = vi.hoisted(() => ({ encrypt: vi.fn() }));
 vi.mock('../../scripts/utils/encryption.js', () => ({ encryptApiKey: mocks.encrypt, withApiKeyStorageLock: async operation => operation() }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logError: vi.fn() }));
+vi.mock('../../scripts/initialization/piper-transfer-migration.js', () => ({ migratePiperTransferStorage: async () => {} }));
 let data, storage;
 beforeEach(() => {
   data = { use_selector_cache: false, enable_selector_caching: false, transcription_settings_cleaned: true };

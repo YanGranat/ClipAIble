@@ -71,8 +71,7 @@ export function detectLanguage(text) {
     maxMatches,
     minThreshold,
     matchCounts,
-    sampleLength: sample.length,
-    samplePreview: sample.substring(0, 100)
+    sampleLength: sample.length
   });
   
   return lang;

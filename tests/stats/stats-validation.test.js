@@ -3,7 +3,7 @@ import { deleteHistoryItem, getFormattedStats, loadStats, protectStoredStats, re
 import { exportSettings, importSettings } from '../../scripts/settings/import-export.js';
 import { routeMessage } from '../../scripts/message-handlers/index.js';
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/security/key-store.js', () => import('../helpers/installation-key.js'));
 let stored;
 beforeEach(() => {

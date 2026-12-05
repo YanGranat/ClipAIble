@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { validateAudioApiKeys } from '../../scripts/utils/validation/validation.js';
 import { setError } from '../../scripts/state/processing.js';
-vi.mock('../../scripts/state/processing.js', () => ({ setError: vi.fn(), ERROR_CODES: { VALIDATION_ERROR: 'validation-error' } }));
+import { ERROR_CODES } from '../../scripts/utils/error-codes.js';
+vi.mock('../../scripts/state/processing.js', () => ({ setError: vi.fn() }));
 
 it.each([
   [{}, /workspace/],
@@ -10,7 +11,7 @@ it.each([
 ])('rejects Qwen setup before article processing: %s', async (options, message) => {
   setError.mockClear(); const stop = vi.fn();
   expect(await validateAudioApiKeys({ outputFormat: 'audio', audioProvider: 'qwen', qwenApiKey: 'synthetic-key', processingRunId: 'sample-run', ...options }, stop)).toBe(false);
-  expect(setError).toHaveBeenCalledWith({ message: expect.stringMatching(message), code: 'validation-error',
+  expect(setError).toHaveBeenCalledWith({ message: expect.stringMatching(message), code: ERROR_CODES.VALIDATION_ERROR,
     translationKey: options.qwenModel ? 'errorQwenModelRetired' : options.qwenRegion ? 'errorQwenRegionUnsupported' : 'errorQwenWorkspaceRequired',
     translationParams: {} }, stop, 'sample-run');
 });
@@ -29,7 +30,7 @@ it.each(['nova', 'fable', 'onyx'])('rejects unavailable OpenAI voice %s before k
   const stop = vi.fn();
   const data = { outputFormat: 'audio', audioProvider: 'openai', audioVoice: voice, processingRunId: 'sample-run' };
   expect(await validateAudioApiKeys(data, stop)).toBe(false);
-  expect(setError).toHaveBeenCalledWith(expect.objectContaining({ code: 'validation-error',
+  expect(setError).toHaveBeenCalledWith(expect.objectContaining({ code: ERROR_CODES.VALIDATION_ERROR,
     translationKey: 'errorOpenaiVoiceUnavailable', translationParams: { voice } }), stop, 'sample-run');
   expect(chrome.storage.local.get.mock.calls.some(([keys]) => keys.includes('openai_api_key'))).toBe(false);
   expect(data.audioVoice).toBe(voice);
@@ -49,6 +50,6 @@ it.each([
   const stop = vi.fn();
   const data = { outputFormat: 'audio', audioProvider: 'google', googleTtsApiKey: 'synthetic-key', processingRunId: 'sample-run', ...options };
   expect(await validateAudioApiKeys(data, stop)).toBe(false);
-  expect(setError).toHaveBeenCalledWith(expect.objectContaining({ code: 'validation-error', translationKey, translationParams }), stop, 'sample-run');
+  expect(setError).toHaveBeenCalledWith(expect.objectContaining({ code: ERROR_CODES.VALIDATION_ERROR, translationKey, translationParams }), stop, 'sample-run');
   expect(chrome.storage.local.get.mock.calls.some(([keys]) => keys.includes('openai_api_key'))).toBe(false);
 });

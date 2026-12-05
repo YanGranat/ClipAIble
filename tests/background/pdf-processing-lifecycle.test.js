@@ -35,7 +35,7 @@ afterEach(async () => { await resetState(); });
 describe('PDF processing lifecycle', () => {
   it('keeps deferred PDF generation active until the debugger completion callback', async () => {
     const data = { processingRunId: runId, outputFormat: 'pdf', title: 'Article', url: 'https://example.com/' };
-    await handleProcessingResult(data, { content: [] }, vi.fn(), { current: Date.now() }, async () => ({ deferred: true }));
+    await handleProcessingResult(data, { content: [] }, vi.fn(), async () => ({ deferred: true }));
     expect(getProcessingState()).toMatchObject({ isProcessing: true, progress: 95 });
     expect(recordSave).not.toHaveBeenCalled();
     handleGeneratePdfDebugger({ data: { ...data, sourceUrl: data.url } }, sender, vi.fn(), vi.fn());

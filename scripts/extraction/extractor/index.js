@@ -2,9 +2,8 @@
 // Main orchestrator for automatic extraction
 // Coordinates all extraction modules and provides the main entry point
 
-import { createDebugInfo, pushDebugLog, logExtractionStart, logHtmlState } from './debug.js';
+import { createDebugInfo } from './debug.js';
 import { waitForContentLoad } from './spa.js';
-import { detectGoogleTranslateState, checkFirstParagraph } from './translate.js';
 import { extractMetadata, findArticleTitleElement } from './metadata.js';
 import { findMainContent } from './discover.js';
 import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, hasSourceReadingMedia } from './images.js';
@@ -16,7 +15,7 @@ import { resolveContentSelection, isSelectedContentExcluded, findSelectedTextEle
 import { findPublisherFormRegions, isExcluded } from './filters.js';
 import { normalizeHeadingForDedup } from './text-utils.js';
 import { findSocialReadingRoot, findFallbackReadingRoots } from './fallbacks.js';
-import { findPublisherAccessoryRegions, findRecommendationRegions, isEditorialOwner, isSemanticReadingScope } from './reading-context.js';
+import { findPublisherAccessoryRegions, findRecommendationRegions, findSourceContents, isEditorialOwner, isSemanticReadingScope } from './reading-context.js';
 import { CONSTANTS } from './constants.js';
 import { CONFIG } from '../../utils/config.js';
 
@@ -39,37 +38,24 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
   const win = window;
   const doc = document;
   const requestedUrl = new URL(baseUrl || win.location.href);
-  const currentUrl = new URL(win.location.href);
-  requestedUrl.hash = currentUrl.hash = '';
-  if (requestedUrl.href !== currentUrl.href) throw new Error('The page changed before extraction started.');
+  requestedUrl.hash = '';
+  const requireRequestedPage = (message = 'The page changed during extraction.') => {
+    const currentUrl = new URL(win.location.href);
+    currentUrl.hash = '';
+    if (currentUrl.href !== requestedUrl.href) throw new Error(message);
+  };
+  requireRequestedPage('The page changed before extraction started.');
   
-  // Initialize debug info
-  const debugInfo = enableDebugInfo ? createDebugInfo(win, doc, baseUrl) : null;
-  
-  // Log extraction start
-  if (enableDebugInfo) {
-    logExtractionStart(baseUrl, enableDebugInfo);
-    logHtmlState(doc);
-  }
+  const debugInfo = enableDebugInfo ? createDebugInfo() : null;
   
   try {
     // Wait for SPA content to load
     try {
       if (!selectors) await waitForContentLoad(doc);
-    } catch (e) {
-      // Continue even if waiting fails
-      pushDebugLog(debugInfo, 'WAIT_FOR_CONTENT_SKIPPED', { error: String(e) });
+    } catch {
+      if (debugInfo) debugInfo.waitForContentFailed = true;
     }
-    
-    // Detect Google Translate state
-    const googleTranslateState = detectGoogleTranslateState(doc);
-    const firstParagraphCheck = checkFirstParagraph(doc);
-    
-    if (debugInfo) {
-      debugInfo.googleTranslateState = googleTranslateState;
-      debugInfo.firstParagraphCheck = firstParagraphCheck;
-      pushDebugLog(debugInfo, 'GOOGLE_TRANSLATE_STATE', googleTranslateState);
-    }
+    requireRequestedPage();
     
     // Build constants object for modules
     const constants = {
@@ -109,8 +95,6 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
     const detectedLanguage = /^[a-z]{2,3}$/.test(language) ? (language === 'ua' ? 'uk' : language) : undefined;
     const mainTitleText = normalizeHeadingForDedup(metadata.title);
     
-    pushDebugLog(debugInfo, 'METADATA_EXTRACTED', metadata);
-    
     const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
     const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) =>
       isExcluded(win, el, constants, isSemanticReadingScope(el) ? [el] : []));
@@ -131,9 +115,10 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         : extractStandfirst(mainContent, titleElement);
       const readingRoots = [...new Set([...bodyRoots, ...media.roots, ...(standfirst.element ? [standfirst.element] : [])])];
       const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
+      const sourceContents = bodyRoots.flatMap(findSourceContents);
       const publisherIgnores = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('.instapaper_body .instapaper_ignore')));
       const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions)
-        .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, publisherIgnores);
+        .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, sourceContents, publisherIgnores);
       const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : undefined;
       /** @type {ExtractionState} */
       const state = {
@@ -148,7 +133,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         selectionExclusions: [...(selection?.exclusions || []), ...interfaceRegions],
         explicitFlowRoots,
         referenceRoots: readingRoots,
-        tocRoots: selection?.tocRoots,
+        tocRoots: [...(selection?.tocRoots || []), ...sourceContents],
         featuredMediaRoots: media.featuredRoots,
         selectedIllustrations: media.selectedIllustrations,
         extractionDeadline,
@@ -164,11 +149,10 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         debugInfo.foundElements = allElements.length;
         debugInfo.filteredElements = filteredElements.length;
       }
-      pushDebugLog(debugInfo, 'READING_ROOTS_FOUND', {
-        bodyRoots: bodyRoots.length, mediaRoots: media.roots.length, candidates: sortedElements.length
-      });
       state.readingGraphics = await captureReadingGraphics(win, sortedElements, state, constants);
+      requireRequestedPage();
       for (const [figure, image] of await recoverDeferredFigureImages(sortedElements)) state.readingGraphics.set(figure, image);
+      requireRequestedPage();
       const content = parseElements(win, sortedElements, state, constants, baseUrl);
       const hasReadingContent = content.some(item => !['heading', 'separator'].includes(item.type));
       if (hasReadingContent && !selection && !content.some(item => item.type === 'image') && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
@@ -192,12 +176,12 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
     }
     if (!selection && !attempt?.hasReadingContent && !isEditorialOwner(primaryRoot)) {
       for (const root of findFallbackReadingRoots(win, doc, constants, primaryRoot ? [primaryRoot] : [])) {
-        pushDebugLog(debugInfo, 'FALLBACK_READING_ROOT', { tagName: root.tagName, className: root.className });
         const alternative = await extractReadingRoots([root]);
         if (alternative.hasReadingContent) { attempt = alternative; break; }
         if (!attempt?.content.length) attempt = alternative;
       }
     }
+    requireRequestedPage();
     const content = attempt?.hasReadingContent ? attempt.content : [];
     const titleFragmentIds = content.length && metadata.title ? [...new Set(
       [titleElement, attempt?.bodyTitle].flatMap(element => readTitleFragmentIds(element, mainTitleText, selection?.exclusions))
@@ -212,8 +196,6 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       }
       debugInfo.contentTypes = contentTypes;
     }
-    
-    pushDebugLog(debugInfo, 'EXTRACTION_COMPLETE', { itemCount: content.length });
     
     return {
       title: metadata.title,
@@ -230,11 +212,6 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
   } catch (error) {
     // Return error result
     const err = error instanceof Error ? error : new Error(String(error));
-    
-    pushDebugLog(debugInfo, 'EXTRACTION_ERROR', { 
-      message: err.message, 
-      stack: err.stack 
-    });
     
     return {
       title: doc.title || '',

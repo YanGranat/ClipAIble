@@ -7,7 +7,8 @@ import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash } from 'node:crypto';
-import JSZip from './lib/jszip-wrapper.js';
+import { build } from 'esbuild';
+import ZipWriter from './lib/zip-writer.js';
 import { OCR_RUNTIME_ASSETS } from './build-offscreen.js';
 import { PDF_OCR_LANGUAGE_LABELS } from './scripts/offscreen/pdf/ocr-languages.js';
 
@@ -68,10 +69,10 @@ async function copyDirectory(source, destination, relativePath, include = isRunt
   }
 }
 
-async function buildBundles() {
-  for (const script of ['build-extraction.js', 'scripts/apply-extraction-build.js', 'build-offscreen.js', 'build-tts-worker.js']) {
+async function buildBundles(directory) {
+  for (const script of ['build-extraction.js', 'build-offscreen.js', 'build-tts-worker.js']) {
     console.log('Building ' + script);
-    const { stdout, stderr } = await execFileAsync(process.execPath, [path.join(root, script)], {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [path.join(root, script), directory], {
       cwd: root, maxBuffer: 10 * 1024 * 1024
     });
     if (stdout.trim()) console.log(stdout.trim());
@@ -94,7 +95,7 @@ async function copyRuntimeLibraries(destination) {
 }
 
 export async function createZip(sourceDirectory, outputPath) {
-  const zip = new JSZip();
+  const zip = new ZipWriter();
   async function addFiles(directory, prefix = '') {
     const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const entry of entries) {
@@ -120,16 +121,77 @@ export async function createZip(sourceDirectory, outputPath) {
   }
 }
 
+async function existingOutput(filename) {
+  try {
+    const output = await fs.lstat(filename);
+    if (!output.isFile()) throw new Error('Archive destination is not a regular file: ' + filename);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function createArchivePair(runtimeDirectory, sourceDirectory, outputPath) {
+  const sourceOutputPath = outputPath.replace(/\.zip$/i, '-sources.zip');
+  if (sourceOutputPath === outputPath) throw new Error('Output must be a ZIP file');
+  const parent = path.dirname(outputPath);
+  await fs.mkdir(parent, { recursive: true });
+  const temporary = await fs.mkdtemp(path.join(parent, '.clipaible-archives-'));
+  const candidate = path.join(temporary, 'runtime.zip');
+  const candidateSource = path.join(temporary, 'sources.zip');
+  const previousSource = path.join(temporary, 'previous-sources.zip');
+  const locks = [];
+  let keepRecoveryFiles = false;
+  try {
+    for (const filename of [outputPath, sourceOutputPath].sort()) {
+      const lockPath = filename + '.lock.tmp';
+      locks.push({ path: lockPath, handle: await fs.open(lockPath, 'wx') });
+    }
+    await existingOutput(outputPath);
+    const sourceExists = await existingOutput(sourceOutputPath);
+    await createZip(runtimeDirectory, candidate);
+    await createZip(sourceDirectory, candidateSource);
+    if (sourceExists) await fs.copyFile(sourceOutputPath, previousSource);
+    await fs.rename(candidateSource, sourceOutputPath);
+    try {
+      await fs.rename(candidate, outputPath);
+    } catch (error) {
+      try {
+        if (sourceExists) await fs.rename(previousSource, sourceOutputPath);
+        else await fs.unlink(sourceOutputPath);
+      } catch (rollbackError) {
+        keepRecoveryFiles = true;
+        throw new AggregateError([error, rollbackError], 'Failed to publish the archive and restore its matching source. Recovery files: ' + temporary);
+      }
+      throw error;
+    }
+    return sourceOutputPath;
+  } finally {
+    try {
+      await Promise.all(locks.map(async lock => {
+        await lock.handle.close();
+        await fs.unlink(lock.path);
+      }));
+    } finally {
+      if (!keepRecoveryFiles) await fs.rm(temporary, { recursive: true });
+    }
+  }
+}
+
 async function createArchive() {
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
   const outputPath = path.resolve(root, process.argv[2] || 'workspace/releases/clipaible-' + manifest.version + '-production.zip');
   if (path.extname(outputPath).toLowerCase() !== '.zip') throw new Error('Output must be a ZIP file');
-  await buildBundles();
   const temporaryRoot = path.join(root, 'temporary_files');
   await fs.mkdir(temporaryRoot, { recursive: true });
-  const stagingDirectory = await fs.mkdtemp(path.join(temporaryRoot, 'package-'));
-  let sourceStagingDirectory;
+  const temporary = await fs.mkdtemp(path.join(temporaryRoot, 'package-'));
+  const stagingDirectory = path.join(temporary, 'runtime');
+  const sourceStagingDirectory = path.join(temporary, 'sources');
+  const bundles = path.join(temporary, 'bundles');
+  const extractor = path.join(bundles, 'extraction-automatic-generated.js');
   try {
+    await buildBundles(bundles);
     for (const filename of runtimeFiles) {
       await fs.mkdir(path.dirname(path.join(stagingDirectory, filename)), { recursive: true });
       await fs.copyFile(path.join(root, filename), path.join(stagingDirectory, filename));
@@ -137,6 +199,15 @@ async function createArchive() {
     for (const directory of runtimeDirectories) {
       await copyDirectory(path.join(root, directory), path.join(stagingDirectory, directory), directory);
     }
+    await build({
+      entryPoints: [path.join(root, 'popup', 'popup.js')],
+      outfile: path.join(stagingDirectory, 'popup', 'popup.js'),
+      bundle: true,
+      minify: true,
+      format: 'esm',
+      target: 'chrome' + manifest.minimum_chrome_version,
+      legalComments: 'eof'
+    });
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
       if (entry.isFile() && /(?:^|[-_.])(?:licenses?|notices?)(?:[-_.]|$)/i.test(entry.name) &&
           isRuntimeFile(entry.name) && !runtimeFiles.includes(entry.name)) {
@@ -145,13 +216,10 @@ async function createArchive() {
     }
     await fs.mkdir(path.join(stagingDirectory, 'dist'), { recursive: true });
     for (const filename of ['offscreen-bundle.js', 'tts-worker-bundle.js']) {
-      await fs.copyFile(path.join(root, 'dist', filename), path.join(stagingDirectory, 'dist', filename));
+      await fs.copyFile(path.join(bundles, filename), path.join(stagingDirectory, 'dist', filename));
     }
-    await copyDirectory(path.join(root, 'dist/ocr'), path.join(stagingDirectory, 'dist/ocr'), 'dist/ocr');
-    await fs.copyFile(
-      path.join(root, 'dist', 'extraction-automatic-generated.js'),
-      path.join(stagingDirectory, 'scripts', 'extraction', 'automatic.js')
-    );
+    await copyDirectory(path.join(bundles, 'ocr'), path.join(stagingDirectory, 'dist/ocr'), 'dist/ocr');
+    await fs.copyFile(extractor, path.join(stagingDirectory, 'scripts', 'extraction', 'automatic.js'));
     await copyRuntimeLibraries(stagingDirectory);
     for (const filename of [
       'manifest.json', '_locales/' + manifest.default_locale + '/messages.json', 'scripts/background.js', 'popup/popup.html', 'print/print.html',
@@ -160,8 +228,6 @@ async function createArchive() {
       ...Object.keys(PDF_OCR_LANGUAGE_LABELS).map(language => 'lib/ocr/' + language + '.traineddata.gz'),
       'lib/piper-wasm/piper_phonemize.data', 'lib/piper-wasm/piper_phonemize.wasm'
     ]) await fs.access(path.join(stagingDirectory, filename));
-    await createZip(stagingDirectory, outputPath);
-    sourceStagingDirectory = await fs.mkdtemp(path.join(temporaryRoot, 'sources-'));
     for (const filename of sourceFiles) {
       await fs.mkdir(path.dirname(path.join(sourceStagingDirectory, filename)), { recursive: true });
       await fs.copyFile(path.join(root, filename), path.join(sourceStagingDirectory, filename));
@@ -169,18 +235,14 @@ async function createArchive() {
     for (const directory of sourceDirectories) {
       await copyDirectory(path.join(root, directory), path.join(sourceStagingDirectory, directory), directory, isSourceFile);
     }
-    const sourceOutputPath = outputPath.replace(/\.zip$/i, '-sources.zip');
-    await createZip(sourceStagingDirectory, sourceOutputPath);
+    await fs.copyFile(extractor, path.join(sourceStagingDirectory, 'scripts', 'extraction', 'automatic.js'));
+    const sourceOutputPath = await createArchivePair(stagingDirectory, sourceStagingDirectory, outputPath);
     console.log('Archive: ' + outputPath);
     console.log('Sources: ' + sourceOutputPath);
     console.log('Size: ' + (await fs.stat(outputPath)).size + ' bytes');
   } finally {
-    if (!stagingDirectory.startsWith(temporaryRoot + path.sep)) throw new Error('Invalid staging directory');
-    await fs.rm(stagingDirectory, { recursive: true });
-    if (sourceStagingDirectory) {
-      if (!sourceStagingDirectory.startsWith(temporaryRoot + path.sep)) throw new Error('Invalid source staging directory');
-      await fs.rm(sourceStagingDirectory, { recursive: true });
-    }
+    if (path.dirname(temporary) !== temporaryRoot) throw new Error('Invalid staging directory');
+    await fs.rm(temporary, { recursive: true });
   }
 }
 

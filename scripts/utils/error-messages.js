@@ -1,177 +1,109 @@
 // @ts-check
-// User-friendly error message generator with actionable advice
-// Provides localized, helpful error messages instead of technical ones
 
 import { getUILanguage, tSync } from '../locales.js';
+import { getErrorHttpStatus, isNetworkFailure } from '../api/http-errors.js';
 
-const ERROR_KEYS = {
-    'selectorAnalysisFailed': 'errorSelectorAnalysisFailed',
-    'contentExtractionFailed': 'errorContentExtractionFailed',
-    'noContentExtracted': 'errorNoContentExtracted',
-    'scriptExecutionFailed': 'errorScriptExecutionFailed',
-    'emptySelectors': 'errorEmptySelectors',
-    'extractModeNoContent': 'errorExtractModeNoContent',
-    'videoProcessingFailed': 'errorVideoProcessingFailed',
-    'subtitleProcessingFailed': 'errorSubtitleProcessingFailed',
-    'imageTranslationFailed': 'errorImageTranslationFailed',
-    'abstractGenerationFailed': 'errorAbstractGenerationFailed',
-    'keyThesesGenerationFailed': 'keyThesesGenerationFailed',
-    'pdfGenerationFailed': 'errorPdfGenerationFailed',
-    'epubGenerationFailed': 'errorEpubGenerationFailed',
-    'fb2GenerationFailed': 'errorFb2GenerationFailed',
-    'markdownGenerationFailed': 'errorMarkdownGenerationFailed',
-    'audioGenerationFailed': 'errorAudioGenerationFailed',
-    'tabNotFound': 'errorTabNotFound',
-    'noApiKey': 'errorNoApiKey',
-    'invalidFormat': 'errorInvalidFormat',
-    'pageNotReady': 'errorPageNotReady',
-    // Generation errors
-    'noContentError': 'errorPdfNoContent', // Used for PDF generation
-    'noContentToGenerateEpub': 'errorNoContentToGenerateEpub',
-    'noContentToGenerateMarkdown': 'errorNoContentToGenerateMarkdown',
-    'noContentToGenerateFb2': 'errorNoContentToGenerateFb2',
-    'preparationError': 'errorFailedToPrepareContent',
-    'emptyResultError': 'errorAudioEmptyResult',
-    'noTextError': 'errorNoContentToConvert',
-    'splitError': 'errorFailedToPrepareContent',
-    'stylesLoadError': 'errorPdfGenerationFailed', // Fallback for PDF styles
-    'storageError': 'errorPdfGenerationFailed', // Fallback for PDF storage
-    'tabCreationError': 'errorTabNotFound', // Fallback for PDF tab creation
-    // Translation errors
-    'translateTextFailed': 'errorContentExtractionFailed', // Fallback
-    'translateBatchFailed': 'errorContentExtractionFailed', // Fallback
-    'translateChunkFailed': 'errorContentExtractionFailed', // Fallback
-    'detectImageTextFailed': 'errorImageTranslationFailed',
-    'processImageFailed': 'errorImageTranslationFailed',
-    'detectContentLanguageFailed': 'errorContentExtractionFailed', // Fallback
-    // Summary/Generation errors
-    'noContentForSummary': 'errorNoContentForSummary',
-    'noApiKeyForSummary': 'errorApiKeyRequiredForSummary',
-    'noTextExtractedForSummary': 'errorNoTextExtractedForSummary',
-    // API errors (generic)
-    'httpError': 'errorApiError', // Generic HTTP error, will be replaced with specific message based on status
-    'networkError': 'errorNetwork',
-    'timeoutError': 'errorTimeout',
-    'parseError': 'errorFailedToParseResponse',
-    'invalidJsonError': 'errorInvalidJsonResponse',
-    'apiNoContentError': 'errorNoContentReceived' // API returned no content
+/** @type {Record<string, [translationKey: string, defaultCode: string]>} */
+const ERRORS = {
+  selectorAnalysisFailed: ['errorSelectorAnalysisFailed', 'provider_error'],
+  contentExtractionFailed: ['errorContentExtractionFailed', 'provider_error'],
+  noContentExtracted: ['errorNoContentExtracted', 'validation_error'],
+  scriptExecutionFailed: ['errorScriptExecutionFailed', 'network_error'],
+  emptySelectors: ['errorEmptySelectors', 'provider_error'],
+  extractModeNoContent: ['errorExtractModeNoContent', 'validation_error'],
+  videoProcessingFailed: ['errorVideoProcessingFailed', 'provider_error'],
+  subtitleProcessingFailed: ['errorSubtitleProcessingFailed', 'provider_error'],
+  imageTranslationFailed: ['errorImageTranslationFailed', 'provider_error'],
+  abstractGenerationFailed: ['errorAbstractGenerationFailed', 'provider_error'],
+  keyThesesGenerationFailed: ['keyThesesGenerationFailed', 'provider_error'],
+  pdfGenerationFailed: ['errorPdfGenerationFailed', 'provider_error'],
+  epubGenerationFailed: ['errorEpubGenerationFailed', 'provider_error'],
+  fb2GenerationFailed: ['errorFb2GenerationFailed', 'provider_error'],
+  markdownGenerationFailed: ['errorMarkdownGenerationFailed', 'provider_error'],
+  audioGenerationFailed: ['errorAudioGenerationFailed', 'provider_error'],
+  tabNotFound: ['errorTabNotFound', 'validation_error'],
+  noApiKey: ['errorNoApiKey', 'auth_error'],
+  invalidFormat: ['errorInvalidFormat', 'validation_error'],
+  pageNotReady: ['errorPageNotReady', 'validation_error'],
+  noContentError: ['errorPdfNoContent', 'validation_error'],
+  noContentToGenerateEpub: ['errorNoContentToGenerateEpub', 'validation_error'],
+  noContentToGenerateMarkdown: ['errorNoContentToGenerateMarkdown', 'validation_error'],
+  noContentToGenerateFb2: ['errorNoContentToGenerateFb2', 'validation_error'],
+  preparationError: ['errorFailedToPrepareContent', 'provider_error'],
+  emptyResultError: ['errorAudioEmptyResult', 'provider_error'],
+  noTextError: ['errorNoContentToConvert', 'validation_error'],
+  splitError: ['errorFailedToPrepareContent', 'provider_error'],
+  stylesLoadError: ['errorPdfGenerationFailed', 'network_error'],
+  storageError: ['errorPdfGenerationFailed', 'provider_error'],
+  tabCreationError: ['errorTabNotFound', 'validation_error'],
+  translateTextFailed: ['errorContentExtractionFailed', 'provider_error'],
+  translateBatchFailed: ['errorContentExtractionFailed', 'provider_error'],
+  translateChunkFailed: ['errorContentExtractionFailed', 'provider_error'],
+  detectImageTextFailed: ['errorImageTranslationFailed', 'provider_error'],
+  processImageFailed: ['errorImageTranslationFailed', 'provider_error'],
+  detectContentLanguageFailed: ['errorContentExtractionFailed', 'provider_error'],
+  noContentForSummary: ['errorNoContentForSummary', 'validation_error'],
+  noApiKeyForSummary: ['errorApiKeyRequiredForSummary', 'auth_error'],
+  noTextExtractedForSummary: ['errorNoTextExtractedForSummary', 'validation_error'],
+  httpError: ['errorApiError', 'provider_error'],
+  networkError: ['errorNetwork', 'network_error'],
+  timeoutError: ['errorTimeout', 'timeout'],
+  parseError: ['errorFailedToParseResponse', 'parse_error'],
+  invalidJsonError: ['errorInvalidJsonResponse', 'parse_error'],
+  apiNoContentError: ['errorNoContentReceived', 'validation_error'],
 };
-  
 
-/** Return a message identity without fixing it to the current UI language. */
+/** @param {number | null} status */
+export function getHttpErrorCode(status) {
+  if (status === 401 || status === 403) return 'auth_error';
+  if (status === 429) return 'rate_limit';
+  if (status >= 500) return 'provider_error';
+  return null;
+}
+
+/** Return a message identity independent of the active UI language.
+ * @param {string} errorType
+ * @param {Record<string, any>} context
+ */
 export function getUserFriendlyErrorDescriptor(errorType, context = {}) {
-  const error = context.error;
+  const { error } = context;
   if (typeof error?.translationKey === 'string' && error.translationKey) {
     return { key: error.translationKey, params: error.translationParams || {} };
   }
-  const status = Number(error?.status || error?.statusCode || error?.response?.status);
+  const status = getErrorHttpStatus(error, context.statusCode);
   if (status === 401) return { key: 'errorApiKeyInvalid', params: {} };
   if (status === 403) return { key: 'errorApiAccessForbidden', params: {} };
-  if (error?.code === 'auth_error') return { key: 'errorApiKeyInvalid', params: {} };
   if (status === 429 || error?.code === 'rate_limit') return { key: 'errorRateLimit', params: {} };
+  if (error?.code === 'auth_error') return { key: 'errorApiKeyInvalid', params: {} };
   if (error?.name === 'TimeoutError' || error?.code === 'timeout') return { key: 'errorTimeout', params: {} };
-  if (error?.code === 'network_error' || error instanceof TypeError) return { key: 'errorNetwork', params: {} };
+  if (isNetworkFailure(error)) return { key: 'errorNetwork', params: {} };
   if (errorType === 'pageNotReady' && context.blockedPage) return { key: 'pageNotAccessible', params: {} };
-  if (errorType === 'httpError' && context.statusCode) {
-    const status = Number(context.statusCode);
-    if (status === 401) return { key: 'errorApiKeyInvalid', params: {} };
-    if (status === 403) return { key: 'errorApiAccessForbidden', params: {} };
-    if (status === 429) return { key: 'errorRateLimit', params: {} };
-    if (status === 404 && context.model) return { key: 'errorModelNotFound', params: { model: context.model } };
-    return { key: 'errorApiError', params: { status } };
-  }
-  const key = Object.hasOwn(ERROR_KEYS, errorType) ? ERROR_KEYS[errorType] : null;
+  if (status === 404 && context.model) return { key: 'errorModelNotFound', params: { model: context.model } };
+  if (errorType === 'httpError' && status) return { key: 'errorApiError', params: { status } };
+
+  const key = Object.hasOwn(ERRORS, errorType) ? ERRORS[errorType][0] : null;
   if (!key) return error?.message ? null : { key: 'errorUnknown', params: {} };
   return { key, params: tSync(key, 'en').includes('{error}') ? { error: error?.message || '' } : {} };
 }
 
-/** Generate a message in the current UI language, retaining upstream diagnostics when unmapped. */
+/** @param {string} errorType @param {Record<string, any>} context */
 export async function getUserFriendlyError(errorType, context = {}) {
   const descriptor = getUserFriendlyErrorDescriptor(errorType, context);
-  if (!descriptor) return context.error.message;
-  return tSync(descriptor.key, await getUILanguage(), descriptor.params);
+  return descriptor ? tSync(descriptor.key, await getUILanguage(), descriptor.params) : context.error.message;
 }
 
-/**
- * Create error object with user-friendly message and error code
- * @param {string} errorType - Type of error
- * @param {Record<string, any>} [context={}] - Additional context
- * @param {string} [errorCode] - Error code (from ERROR_CODES)
- * @returns {Promise<{message: string, code: string, translationKey?: string, translationParams?: Record<string, unknown>}>} Error object with a localized descriptor
- * @see {@link getUserFriendlyError} For generating error messages only
- * @see {@link handleError} For complete error handling that uses this function
- */
+/** @param {string} errorType @param {Record<string, any>} context @param {string | null} errorCode */
 export async function createUserFriendlyError(errorType, context = {}, errorCode = null) {
-  const message = await getUserFriendlyError(errorType, context);
   const descriptor = getUserFriendlyErrorDescriptor(errorType, context);
-  
-  // Map error types to error codes if not provided
-  if (!errorCode) {
-    const codeMap = {
-      'selectorAnalysisFailed': 'provider_error',
-      'contentExtractionFailed': 'provider_error',
-      'noContentExtracted': 'validation_error',
-      'scriptExecutionFailed': 'network_error',
-      'emptySelectors': 'provider_error',
-      'extractModeNoContent': 'validation_error',
-      'videoProcessingFailed': 'provider_error',
-      'subtitleProcessingFailed': 'provider_error',
-      'imageTranslationFailed': 'auth_error',
-      'abstractGenerationFailed': 'provider_error',
-      'keyThesesGenerationFailed': 'provider_error',
-      'pdfGenerationFailed': 'provider_error',
-      'epubGenerationFailed': 'provider_error',
-      'fb2GenerationFailed': 'provider_error',
-      'markdownGenerationFailed': 'provider_error',
-      'audioGenerationFailed': 'auth_error',
-      'tabNotFound': 'validation_error',
-      'noApiKey': 'auth_error',
-      'invalidFormat': 'validation_error',
-      'pageNotReady': 'validation_error',
-      // Generation errors
-      'noContentError': 'validation_error',
-      'noContentToGenerateEpub': 'validation_error',
-      'noContentToGenerateMarkdown': 'validation_error',
-      'noContentToGenerateFb2': 'validation_error',
-      'preparationError': 'provider_error',
-      'emptyResultError': 'provider_error',
-      'noTextError': 'validation_error',
-      'splitError': 'provider_error',
-      'stylesLoadError': 'network_error',
-      'storageError': 'provider_error',
-      'tabCreationError': 'validation_error',
-      // Translation errors
-      'translateTextFailed': 'provider_error',
-      'translateBatchFailed': 'provider_error',
-      'translateChunkFailed': 'provider_error',
-      'detectImageTextFailed': 'provider_error',
-      'processImageFailed': 'provider_error',
-      'detectContentLanguageFailed': 'provider_error',
-      // Summary/Generation errors
-      'noContentForSummary': 'validation_error',
-      'noApiKeyForSummary': 'auth_error',
-      'noTextExtractedForSummary': 'validation_error',
-      // API errors (generic)
-      'httpError': 'provider_error', // Will be overridden by status code
-      'networkError': 'network_error',
-      'timeoutError': 'timeout',
-      'parseError': 'parse_error',
-      'invalidJsonError': 'parse_error',
-      'apiNoContentError': 'validation_error' // API returned no content
-    };
-    
-    errorCode = codeMap[errorType] || 'unknown_error';
-  }
-  
+  const { error } = context;
+  const statusCode = getHttpErrorCode(getErrorHttpStatus(error, context.statusCode));
+  const defaultCode = Object.hasOwn(ERRORS, errorType) ? ERRORS[errorType][1] : 'unknown_error';
+  const explicitCode = errorCode !== 'unknown_error' ? errorCode : null;
+  const reportedCode = typeof error?.code === 'string' && Object.values(ERRORS).some(([, code]) => code === error.code) ? error.code : null;
+  const failureCode = isNetworkFailure(error) ? 'network_error' : error?.name === 'TimeoutError' ? 'timeout' : reportedCode;
   return {
-    message,
-    code: errorCode,
+    message: descriptor ? tSync(descriptor.key, await getUILanguage(), descriptor.params) : error.message,
+    code: explicitCode || statusCode || failureCode || defaultCode,
     ...(descriptor ? { translationKey: descriptor.key, translationParams: descriptor.params } : {})
   };
 }
-
-
-
-
-
-

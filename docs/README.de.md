@@ -8,10 +8,9 @@ Webartikel als PDF, EPUB, FB2, Markdown oder Audio speichern.
 
 1. Einen Artikel, ein unterstütztes Video oder eine PDF-Datei öffnen.
 2. In der Chrome-Symbolleiste auf ClipAIble klicken.
+   Lesen Sie beim ersten Öffnen den Hinweis zur Datenverarbeitung und wählen Sie **Zustimmen und fortfahren**.
 3. Ausgabeformat und Extraktionsmodus auswählen.
 4. Auf **Speichern** klicken.
-
-Lesen Sie beim ersten Öffnen den Hinweis zur Datenverarbeitung und wählen Sie **Zustimmen und fortfahren**.
 
 Auch das Kontextmenü der Seite bietet Speicheraktionen. Für lokale PDFs den Dateizugriff in den Chrome-Erweiterungseinstellungen erlauben oder bei Aufforderung die passende Datei auswählen. Das Popup geöffnet lassen, wenn eine Dateiauswahl erforderlich ist.
 

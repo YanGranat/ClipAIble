@@ -91,6 +91,26 @@ describe('translation model request compatibility', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('/gemini-4-hydrogen:generateContent');
   });
 
+  it.each([
+    ['grok', 'grok-4.7', 'api.x.ai'],
+    ['deepseek', 'deepseek-flash-no-thinking', 'api.deepseek.com'],
+    ['openrouter', 'openai/gpt-6.1-sol-high', 'openrouter.ai']
+  ])('routes language detection through the selected %s model', async (provider, model, host) => {
+    const fetchMock = vi.fn(async () => {
+      if (provider !== 'deepseek') return response(provider, 'fr');
+      return new Response('data: {"choices":[{"delta":{"content":"fr"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' }
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const options = { provider, promptOverrides: { detectLanguage: 'Return the language code for the supplied text.' } };
+    await expect(detectContentLanguage([{ text: 'A measured observation appears in this article.' }], key, model, options)).resolves.toBe('fr');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(new URL(fetchMock.mock.calls[0][0]).hostname).toBe(host);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.messages[0].content).toBe(options.promptOverrides.detectLanguage);
+  });
+
   it('uses the short Claude image classifier without upfront thinking', async () => {
     const fetchMock = vi.fn(async () => response('claude', 'yes'));
     vi.stubGlobal('fetch', fetchMock);

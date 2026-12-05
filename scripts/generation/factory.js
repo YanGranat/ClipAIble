@@ -14,7 +14,7 @@ import { log, logError, logDebug } from '../utils/logging.js';
 import { TTSApiKeyManager } from '../utils/api-key-manager.js';
 import { VoiceValidator } from '../utils/voice-validator.js';
 import { CONFIG } from '../utils/config.js';
-import { DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_OPENAI_TTS_VOICE, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
 
 /**
  * @typedef {import('../types.js').GenerationData} GenerationData
@@ -229,7 +229,7 @@ export class DocumentGeneratorFactory {
       hasDash: data.audioVoice && String(data.audioVoice).includes('-'),
       isValidFormat: data.audioVoice && (String(data.audioVoice).includes('_') || String(data.audioVoice).includes('-')),
       googleTtsVoice: data.googleTtsVoice,
-      defaultVoice: CONFIG.DEFAULT_AUDIO_VOICE,
+      defaultVoice: DEFAULT_OPENAI_TTS_VOICE,
       VOICE_STRING: `VOICE="${String(data.audioVoice || '')}"`,
       source: 'factory',
       willBePassedToGenerateAudio: true
@@ -259,7 +259,7 @@ export class DocumentGeneratorFactory {
       format: data.audioFormat || CONFIG.DEFAULT_AUDIO_FORMAT,
       language: data.effectiveLanguage || 'auto',
       tabId: data.tabId || null, // For offline TTS
-      elevenlabsModel: data.elevenlabsModel || CONFIG.DEFAULT_ELEVENLABS_MODEL,
+      elevenlabsModel: data.elevenlabsModel || DEFAULT_ELEVENLABS_TTS_MODEL,
       elevenlabsFormat: data.elevenlabsFormat || 'mp3_44100_192',
       elevenlabsStability: data.elevenlabsStability !== undefined ? data.elevenlabsStability : 0.5,
       elevenlabsSimilarity: data.elevenlabsSimilarity !== undefined ? data.elevenlabsSimilarity : 0.75,

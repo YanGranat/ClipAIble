@@ -3,19 +3,18 @@ import { handleQuickSave } from '../../scripts/background/quicksave.js';
 import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 const mocks = vi.hoisted(() => ({
   state: { isProcessing: false, error: null }, error: vi.fn(), notice: vi.fn(),
-  extract: vi.fn(), prepare: vi.fn()
+  prepare: vi.fn()
 }));
 vi.mock('../../scripts/state/processing.js', () => ({ getProcessingState: () => mocks.state }));
-vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn() }));
+vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn() }));
 vi.mock('../../scripts/background/notifications.js', () => ({ createNotification: vi.fn() }));
 vi.mock('../../scripts/utils/processing-helpers.js', () => ({ showQuickSaveNotification: mocks.notice,
-  extractPageContent: mocks.extract, prepareQuickSaveProcessingData: mocks.prepare, handleQuickSaveError: mocks.error }));
+  prepareQuickSaveProcessingData: mocks.prepare, handleQuickSaveError: mocks.error }));
 beforeEach(async () => {
   mocks.state = { isProcessing: false, error: null };
   vi.clearAllMocks();
   mocks.notice.mockResolvedValue(undefined);
   mocks.error.mockResolvedValue(undefined);
-  mocks.extract.mockResolvedValue({ url: 'https://example.org/article', tabId: 8 });
   mocks.prepare.mockResolvedValue({ url: 'https://example.org/article', outputFormat: 'markdown' });
   await acceptPrivacyDisclosure();
 });
@@ -27,7 +26,7 @@ describe('Quick Save admission', () => {
     const start = vi.fn();
     await handleQuickSave('markdown', start, 8);
     expect(mocks.notice).not.toHaveBeenCalled();
-    expect(mocks.extract).not.toHaveBeenCalled();
+    expect(mocks.prepare).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledWith(
       expect.objectContaining({ translationKey: 'privacyConsentRequired' }), expect.any(Function)
@@ -45,17 +44,26 @@ describe('Quick Save admission', () => {
     expect(mocks.error).toHaveBeenCalledWith(failure, expect.any(Function));
     expect(finished).toBe(true);
   });
-  it('handles failure to show the starting notification', async () => {
-    const failure = new Error('Notification unavailable'), start = vi.fn();
+  it('shows the starting notice only after admission and tolerates a notification failure', async () => {
+    const failure = new Error('Notification unavailable');
+    const start = vi.fn(async () => {
+      expect(mocks.notice).not.toHaveBeenCalled();
+      mocks.state.isProcessing = true;
+      return true;
+    });
     mocks.notice.mockRejectedValueOnce(failure);
-    await handleQuickSave('markdown', start, 8);
-    expect(mocks.error).toHaveBeenCalledWith(failure, expect.any(Function));
-    expect(start).not.toHaveBeenCalled();
+    const clickedUrl = 'https://example.org/article';
+    await handleQuickSave('markdown', start, 8, clickedUrl);
+    expect(mocks.prepare).toHaveBeenCalledWith('markdown', 8, clickedUrl);
+    expect(start).toHaveBeenCalledOnce();
+    expect(mocks.notice).toHaveBeenCalledOnce();
+    expect(mocks.error).not.toHaveBeenCalled();
   });
   it('reports a rejected start without repeating an existing failed-run notification', async () => {
     const start = vi.fn(async () => { mocks.state.error = 'Failure already recorded'; return false; });
     await handleQuickSave('markdown', start, 8);
     expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.notice).not.toHaveBeenCalled();
   });
   it('reports an admission that lost to another task', async () => {
     await handleQuickSave('markdown', vi.fn(async () => false), 8);

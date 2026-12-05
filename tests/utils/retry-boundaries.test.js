@@ -135,3 +135,14 @@ describe('bounded transport retries', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it('does not retry request-side programming exceptions', async () => {
+  vi.useFakeTimers();
+  const error = new TypeError('Cannot read properties of undefined');
+  const request = vi.fn(async () => { throw error; });
+  const result = callWithRetry(request, { delays: [1] }).catch(failure => failure);
+  await vi.runAllTimersAsync();
+  expect(await result).toBe(error);
+  expect(request).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});

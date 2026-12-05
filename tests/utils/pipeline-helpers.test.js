@@ -159,37 +159,51 @@ describe('utils/pipeline-helpers', () => {
       const { recordSave } = await import('../../scripts/stats/index.js');
       
       const stopKeepAlive = vi.fn();
-      const processingStartTimeRef = { current: Date.now() - 1000 };
+      mocks.mockGetProcessingState.mockReturnValueOnce({ startTime: Date.now() - 1000 });
       
       await finalizeProcessing(
         { title: 'Test', url: 'https://example.com', outputFormat: 'pdf' },
-        stopKeepAlive,
-        processingStartTimeRef
+        stopKeepAlive
       );
       
       expect(recordSave).toHaveBeenCalled();
       expect(mocks.mockCompleteProcessing).toHaveBeenCalledWith(stopKeepAlive, undefined);
-      expect(processingStartTimeRef.current).toBeNull();
+      expect(recordSave).toHaveBeenCalledWith(expect.objectContaining({ processingTime: expect.any(Number) }));
+      expect(recordSave.mock.calls[0][0].processingTime).toBeGreaterThanOrEqual(1000);
     });
 
     it('should handle missing processingStartTime', async () => {
       const { recordSave } = await import('../../scripts/stats/index.js');
       
       const stopKeepAlive = vi.fn();
-      const processingStartTimeRef = { current: null };
+      mocks.mockGetProcessingState.mockReturnValueOnce({ startTime: null });
       
       await finalizeProcessing(
         { title: 'Test', url: 'https://example.com', outputFormat: 'pdf' },
-        stopKeepAlive,
-        processingStartTimeRef
+        stopKeepAlive
       );
       
       expect(recordSave).toHaveBeenCalled();
     });
 
+    it('marks the download complete while statistics storage is pending', async () => {
+      const { recordSave } = await import('../../scripts/stats/index.js');
+      let releaseStatistics;
+      recordSave.mockImplementationOnce(() => new Promise(resolve => { releaseStatistics = resolve; }));
+      const stopKeepAlive = vi.fn();
+      const completion = finalizeProcessing({ title: 'Test', url: 'https://example.test', outputFormat: 'pdf' }, stopKeepAlive);
+      try {
+        await vi.waitFor(() => expect(recordSave).toHaveBeenCalledOnce());
+        expect(mocks.mockCompleteProcessing).toHaveBeenCalledWith(stopKeepAlive, undefined);
+      } finally {
+        releaseStatistics?.();
+        await completion;
+      }
+    });
+
     it('preserves an absent title for localization by the history view', async () => {
       const { recordSave } = await import('../../scripts/stats/index.js');
-      await finalizeProcessing({ title: '', url: 'https://example.test', outputFormat: 'pdf' }, vi.fn(), null);
+      await finalizeProcessing({ title: '', url: 'https://example.test', outputFormat: 'pdf' }, vi.fn());
       expect(recordSave).toHaveBeenCalledWith(expect.objectContaining({ title: '' }));
     });
 
@@ -206,7 +220,7 @@ describe('utils/pipeline-helpers', () => {
       if (!popupOpen) isPopupOpen.mockReturnValueOnce(false);
       mocks.mockGetProcessingState.mockReturnValueOnce({ outputFormat: 'pdf', imageTranslationFailureCount, documentAbstractFailed });
 
-      await finalizeProcessing({ title: 'Article', url: 'https://example.test', outputFormat: 'pdf' }, vi.fn(), null);
+      await finalizeProcessing({ title: 'Article', url: 'https://example.test', outputFormat: 'pdf' }, vi.fn());
 
       if (message) expect(createNotification).toHaveBeenCalledExactlyOnceWith(message);
       else expect(createNotification).not.toHaveBeenCalled();
@@ -217,13 +231,11 @@ describe('utils/pipeline-helpers', () => {
     it('should call continuePipeline and finalize', async () => {
       const continuePipeline = vi.fn().mockResolvedValue(undefined);
       const stopKeepAlive = vi.fn();
-      const processingStartTimeRef = { processingStartTime: Date.now() };
       
       await handleProcessingResult(
         { outputFormat: 'pdf', url: 'https://example.com' },
         { title: 'Test', content: [] },
         stopKeepAlive,
-        processingStartTimeRef,
         continuePipeline
       );
       

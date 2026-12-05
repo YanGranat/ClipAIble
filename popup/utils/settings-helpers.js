@@ -11,6 +11,29 @@ import { STORAGE_KEYS } from '../constants.js';
 
 const callbackTimers = new Map();
 const revisions = new Map();
+const providerKeyFields = {
+  openai: STORAGE_KEYS.API_KEY,
+  claude: STORAGE_KEYS.CLAUDE_API_KEY,
+  gemini: STORAGE_KEYS.GEMINI_API_KEY,
+  grok: STORAGE_KEYS.GROK_API_KEY,
+  openrouter: STORAGE_KEYS.OPENROUTER_API_KEY,
+  deepseek: STORAGE_KEYS.DEEPSEEK_API_KEY
+};
+
+export function getProviderKeyStorageKey(provider) {
+  return Object.hasOwn(providerKeyFields, provider) ? providerKeyFields[provider] : null;
+}
+
+/** Mask a saved key without exposing plaintext after decoding. */
+export async function readSavedKeyMask(ciphertext, decrypt, mask, onError) {
+  if (typeof ciphertext !== 'string' || !ciphertext) return { value: '', ciphertext: null };
+  try {
+    return { value: mask(await decrypt(ciphertext)), ciphertext };
+  } catch (error) {
+    onError(error);
+    return { value: mask(ciphertext), ciphertext };
+  }
+}
 
 /** A provider switch can leave the previous provider's model rendered until storage is read. */
 export function isProviderModelReady(select, provider) {
@@ -33,7 +56,8 @@ export async function resolveProviderApiKey(input, provider, decryptApiKey, tran
   if (ownsInput && !encrypted) return draft.startsWith('****') ? '' : draft;
   if (!ownsInput) {
     try {
-      const storageKey = `${provider}_api_key`;
+      const storageKey = getProviderKeyStorageKey(provider);
+      if (!storageKey) return '';
       const stored = await chrome.storage.local.get([storageKey]);
       encrypted = typeof stored[storageKey] === 'string' ? stored[storageKey] : '';
     } catch (error) {
@@ -62,12 +86,6 @@ export function debouncedSaveSettings(key, value, callback = null) {
   const revision = (revisions.get(key) || 0) + 1;
   revisions.set(key, revision);
   const write = chrome.storage.local.set({ [key]: value }).then(() => {
-    try {
-      chrome.runtime.sendMessage({
-        action: 'logSetting',
-        data: { key, value, valueType: typeof value, timestamp: Date.now() }
-      }).catch(() => {});
-    } catch (_) {}
     return true;
   }).catch(error => {
     logError('Failed to save settings', error);
@@ -90,21 +108,5 @@ export function debouncedSaveSettings(key, value, callback = null) {
     callbackTimers.set(key, timer);
   }
   return write;
-}
-
-/**
- * Save audio voice per provider with backward-compatible flat key
- * @param {string} provider - Audio provider
- * @param {string} voice - Voice ID
- * @param {Object} audioVoiceMap - Audio voice map object (will be modified)
- */
-export function saveAudioVoice(provider, voice, audioVoiceMap) {
-  if (!provider) return;
-  if (!audioVoiceMap || typeof audioVoiceMap !== 'object' || Array.isArray(audioVoiceMap)) {
-    audioVoiceMap = {};
-  }
-  audioVoiceMap[provider] = voice;
-  debouncedSaveSettings(STORAGE_KEYS.AUDIO_VOICE, voice);
-  debouncedSaveSettings(STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP, audioVoiceMap);
 }
 

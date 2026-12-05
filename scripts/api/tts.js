@@ -13,7 +13,8 @@ import { SUPERTONIC_MAX_INPUT } from './supertonic-config.js';
 import { synthesizeSupertonic } from './supertonic-model.js';
 import { PROCESSING_STAGES, getProcessingSignal, getScopedUpdateState, markProcessingRequestStarted } from '../state/processing.js';
 import { getUILanguage, tSync } from '../locales.js';
-import { getUILanguageCached, checkCancellation } from '../utils/pipeline-helpers.js';
+import { checkCancellation } from '../utils/pipeline-helpers.js';
+import { getUILanguageCached } from '../utils/ui-language.js';
 
 logDebug('[ClipAIble TTS] Loading TTS provider modules...', {
   timestamp: Date.now()
@@ -415,7 +416,8 @@ async function textToSpeechOffline(text, apiKey, options = {}) {
   // No need for tabId or window context
   const callStart = Date.now();
   try {
-    const result = await offlineTTS(text, { voice, speed, language, processingRunId: options.processingRunId, piperProgress: options.piperProgress });
+    const result = await offlineTTS(text, { voice, speed, language, processingRunId: options.processingRunId,
+      signal: options.signal, piperProgress: options.piperProgress });
     const callDuration = Date.now() - callStart;
     
     log('[ClipAIble TTS] === offlineTTS call SUCCESS ===', {
@@ -524,7 +526,7 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
   const expandedChunks = [];
   for (const chunk of chunks) {
     const text = routerSelection ? normalizeOpenRouterSpeechInput(chunk.text, routerSelection.model, routerSelection.voice) : chunk.text;
-    const parts = splitNarrationText(text, maxInput);
+    const parts = splitNarrationText(text, maxInput, { preferCompleteSentences: provider === 'supertonic' });
     for (let i = 0; i < parts.length; i++) {
       expandedChunks.push({
         text: parts[i],

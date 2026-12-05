@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { buildHtmlForPdf, applyCustomStyles } from '../../scripts/generation/html-builder.js';
+import { log, logDebug, logError, logWarn } from '../../scripts/utils/logging.js';
 
 // Mock dependencies
 vi.mock('../../scripts/utils/logging.js', () => ({
@@ -80,6 +81,19 @@ describe('generation/html-builder', () => {
       expect(html).toContain('Test Author');
       expect(html).toContain('First paragraph');
       expect(html).toContain('Second paragraph');
+    });
+
+    it('renders the document without including its contents in diagnostics', () => {
+      const title = 'Field notebook title';
+      const author = 'Sample report author';
+      const source = 'https://example.test/field-report?view=sample';
+      const text = 'const observed = 42;';
+      const html = buildHtmlForPdf([{ type: 'code', text }], title, author, '', source);
+
+      expect(html).toContain(text);
+      expect(html).toContain(title);
+      const diagnostics = JSON.stringify([log, logDebug, logError, logWarn].flatMap(logger => logger.mock.calls));
+      for (const value of [title, author, source, text]) expect(diagnostics).not.toContain(value);
     });
 
     it('should include title in header', () => {

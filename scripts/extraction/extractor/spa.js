@@ -2,6 +2,26 @@
 // SPA content loading helpers
 // Waits for dynamically loaded content in Single Page Applications
 
+const ARTICLE_OWNER = 'article, [role="article"]';
+const BUSY_REGION = '[aria-busy="true"]';
+const STATIC_DATA_SCRIPT_TYPES = new Set(['application/json', 'application/ld+json']);
+const ANCILLARY_CONTENT = 'nav, aside, header, footer, form, dialog, [role="navigation"], [hidden], [inert]';
+
+/** A fully loaded static article with prose can legitimately be shorter than the loading heuristic. */
+function hasCompleteStaticArticle(doc, article) {
+  if (!article || doc.readyState !== 'complete' || isSpaPage(doc)) return false;
+  if (doc.querySelector('iframe, frame, object, embed')) return false;
+  if (Array.from(doc.scripts).some(script => !STATIC_DATA_SCRIPT_TYPES.has(script.type.trim().toLowerCase()))) return false;
+  if (!Array.from(article.querySelectorAll('p')).some(paragraph => paragraph.textContent?.trim() && !paragraph.closest(ANCILLARY_CONTENT))) return false;
+
+  // Inline event handlers can replace the body even without a script element.
+  const elements = doc.getElementsByTagName('*');
+  for (const element of elements) {
+    if (element.getAttributeNames().some(name => name.toLowerCase().startsWith('on'))) return false;
+  }
+  return true;
+}
+
 /**
  * Wait for content to load on SPA/dynamic pages
  * Polls for substantial content before proceeding with extraction
@@ -76,8 +96,15 @@ export async function waitForContentLoad(doc) {
     return false;
   }
   
-  // Content already loaded - no waiting needed
-  if (hasContent()) {
+  function readyToRead() {
+    const main = doc.querySelector('main, [role="main"]');
+    const articles = (main || doc).querySelectorAll(ARTICLE_OWNER);
+    const article = articles.length === 1 ? articles[0] : null;
+    if ([doc.body, main, article].some(owner => owner?.closest(BUSY_REGION))) return false;
+    return hasContent() || hasCompleteStaticArticle(doc, article);
+  }
+
+  if (readyToRead()) {
     return;
   }
   
@@ -87,10 +114,10 @@ export async function waitForContentLoad(doc) {
   while (Date.now() - startTime < MAX_WAIT_TIME) {
     await new Promise(resolve => setTimeout(resolve, CHECK_INTERVAL));
     
-    if (hasContent()) {
+    if (readyToRead()) {
       // Additional short wait to ensure content is fully rendered
       await new Promise(resolve => setTimeout(resolve, SETTLE_DELAY));
-      return;
+      if (readyToRead()) return;
     }
   }
   

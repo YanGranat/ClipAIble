@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractFontNameMapping } from '../../scripts/offscreen/pdf/utils/font-name-extractor.js';
 import { processPageItemsToLines } from '../../scripts/offscreen/pdf/utils/item-transformer.js';
 
-vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), criticalLog: vi.fn(), logToServiceWorker: vi.fn() }));
+vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), criticalLog: vi.fn() }));
 
 const textContent = {
   styles: { g_d0_f1: { fontFamily: 'sans-serif' }, g_d0_f2: { fontFamily: 'sans-serif' } },

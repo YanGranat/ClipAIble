@@ -9,7 +9,6 @@ Use --output-dir lib/piper-wasm to replace the packaged runtime files.
 
 from pathlib import Path
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -24,9 +23,9 @@ import zipfile
 KIT = Path(__file__).resolve().parent
 PROJECT = KIT.parents[2]
 
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(KIT.parent))
+from install_artifacts import digest, install_verified_artifacts, verify_artifacts
 
 
 def checked_file(path, expected):
@@ -207,10 +206,8 @@ def main():
          "-DSONIC_SOURCE=" + (work / "src/sonic").as_posix(),
          "-DESPEAK_DATA=" + data.as_posix()], work, env, "wasm-configure")
     run([cmake, "--build", wasm, "--target", "piper_phonemize", "--parallel", "2"], work, env, "wasm-build")
-    output.mkdir(parents=True, exist_ok=True)
-    for item in json.loads((KIT / "artifacts.json").read_text(encoding="utf-8")):
-        built = checked_file(wasm / item["file"], item["sha256"])
-        shutil.copyfile(built, output / item["file"])
+    manifest = json.loads((KIT / "artifacts.json").read_text(encoding="utf-8"))
+    install_verified_artifacts(verify_artifacts(wasm, manifest), output)
     print(f"Phonemizer built: {output}")
 
 

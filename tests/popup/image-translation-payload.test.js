@@ -17,7 +17,7 @@ beforeEach(() => {
   elements.modelSelect.replaceChildren(new Option('Example model', 'example-model'));
   chrome.storage.local.get.mockResolvedValue({ ui_language: 'en', openai_api_key: 'synthetic-saved-openai-key' });
   chrome.tabs.query = vi.fn(async () => [{ id: 1, url: 'https://example.test/article', title: 'Sample article' }]);
-  chrome.tabs.sendMessage = vi.fn(async () => ({ html: '<article>Sample article</article>', url: 'https://example.test/article', title: 'Sample article' }));
+  chrome.scripting.executeScript.mockResolvedValue([{ result: { sourceHtmlLength: 33, html: '<article>Sample article</article>', url: 'https://example.test/article', title: 'Sample article' } }]);
   chrome.runtime.sendMessage.mockResolvedValue({ started: true });
   decrypt = vi.fn(async value => value);
   toast = vi.fn();
@@ -214,8 +214,8 @@ it('captures the selected Google editor before loading the active page', async (
   elements.imageTranslationProvider.value = 'gemini';
   elements.geminiImageModel.value = 'gemini-3.1-flash-lite-image';
   elements.googleApiKey.value = 'synthetic-google-key';
-  const readPage = chrome.tabs.sendMessage.getMockImplementation();
-  chrome.tabs.sendMessage.mockImplementation(async (...args) => {
+  const readPage = chrome.scripting.executeScript.getMockImplementation();
+  chrome.scripting.executeScript.mockImplementation(async (...args) => {
     elements.geminiImageModel.value = 'gemini-nano-banana-2.1';
     return readPage(...args);
   });

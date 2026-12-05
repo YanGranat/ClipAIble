@@ -10,7 +10,7 @@ import { initSummary } from './core/summary.js';
 import { initKeyTheses } from './core/key-theses.js';
 import { initProcessing } from './core/processing.js';
 import { initState } from './core/state.js';
-import { getExportPageIssue, inspectExportRequirements, readExportOptions } from './core/export-readiness.js';
+import { getActiveExportTab, getExportPageIssue, inspectExportRequirements, readExportCredentials, readExportOptions } from './core/export-readiness.js';
 import { AUDIO_PREPARATION_PROMPT_KEY } from '../scripts/settings/prompt-catalog.js';
 import { OPENROUTER_KEY_SLOTS } from '../scripts/utils/storage/openrouter-key-slots.js';
 import { SUPERTONIC_MODEL_STATUS_KEY } from '../scripts/api/supertonic-config.js';
@@ -32,12 +32,9 @@ import { SUPERTONIC_MODEL_STATUS_KEY } from '../scripts/api/supertonic-config.js
  * @param {function(): void} deps.startTimerDisplay - Start timer display function
  * @param {function(string, string): Promise<string>} deps.decryptApiKey - Decrypt API key function
  * @param {function(string): import('../scripts/types.js').AIProvider} deps.getProviderFromModel - Get provider from model function
- * @param {function(): any} deps.detectVideoPlatform - Detect video platform function
  * @param {function(string): string} deps.markdownToHtml - Markdown to HTML converter
  * @param {function(string): string} deps.sanitizeMarkdownHtml - Sanitize markdown HTML function
- * @param {Object} deps.CONFIG - Configuration object
  * @param {Object} deps.stateRefs - State references object (for statePollingTimeout, timerInterval, currentStartTime)
- * @param {Object} [deps.settingsModule] - Settings module (optional, for getVoiceIdByIndex)
  * @returns {Object} Core functions
  */
 export function initCore(deps) {
@@ -56,59 +53,19 @@ export function initCore(deps) {
     startTimerDisplay,
     decryptApiKey,
     getProviderFromModel,
-    detectVideoPlatform,
     markdownToHtml,
     sanitizeMarkdownHtml,
-    CONFIG,
-    stateRefs,
-    settingsModule
+    stateRefs
   } = deps;
-
-  // Format seconds to MM:SS
-  function formatTime(seconds) {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  }
 
   const markdownToHtmlFn = markdownToHtml || renderMarkdown;
 
-  // Initialize submodules in correct order (respecting dependencies)
-  
-  // Step 1: Initialize summary module (needs markdownToHtmlFn)
-  const summaryModule = initSummary({
-    elements,
-    STORAGE_KEYS,
-    t,
-    getUILanguage,
-    logError,
-    log,
-    logWarn,
-    showToast,
-    decryptApiKey,
-    getProviderFromModel,
-    detectVideoPlatform,
-    markdownToHtmlFn,
-    sanitizeMarkdownHtml,
-    CONFIG
-  });
-
-  const keyThesesModule = initKeyTheses({
-    elements,
-    STORAGE_KEYS,
-    t,
-    getUILanguage,
-    logError,
-    log,
-    logWarn,
-    showToast,
-    decryptApiKey,
-    getProviderFromModel,
-    detectVideoPlatform,
-    markdownToHtmlFn,
-    sanitizeMarkdownHtml,
-    CONFIG
-  });
+  const generationDependencies = {
+    elements, STORAGE_KEYS, t, getUILanguage, logError, log, logWarn, showToast, decryptApiKey,
+    getProviderFromModel, markdownToHtmlFn, sanitizeMarkdownHtml
+  };
+  const summaryModule = initSummary(generationDependencies);
+  const keyThesesModule = initKeyTheses(generationDependencies);
 
   // Step 2: Initialize state module (needs checkSummaryStatus and checkKeyThesesStatus)
   const stateModule = initState({
@@ -124,12 +81,9 @@ export function initCore(deps) {
     checkSummaryStatus: summaryModule.checkSummaryStatus,
     checkKeyThesesStatus: keyThesesModule.checkKeyThesesStatus,
     async getExportReadiness() {
-      const options = readExportOptions(elements, getProviderFromModel, settingsModule?.getVoiceIdByIndex);
-      const inputs = Object.fromEntries(['apiKey', 'googleApiKey', 'openaiImageKey', 'openrouterImageKey', 'openrouterTtsKey'].map(name => {
-        const input = elements[name];
-        return [name, input && { value: input.value, dataset: { ...input.dataset } }];
-      }));
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const options = readExportOptions(elements, getProviderFromModel);
+      const inputs = readExportCredentials(elements);
+      const tab = await getActiveExportTab();
       const pageIssue = getExportPageIssue(tab);
       if (pageIssue) return pageIssue;
       return (await inspectExportRequirements(options, inputs, decryptApiKey, t, tab.url)).issue;
@@ -137,7 +91,7 @@ export function initCore(deps) {
     stateRefs
   });
 
-  const exportInputs = new Set(['modeSelect', 'mainFormatSelect', 'outputFormat', 'apiProviderSelect', 'modelSelect',
+  const exportInputs = new Set(['modeSelect', 'mainFormatSelect', 'apiProviderSelect', 'modelSelect',
     'languageSelect', 'audioProvider', 'audioVoice', 'translateImages', 'imageTranslationProvider', 'geminiImageModel',
     'apiKey', 'googleApiKey', 'openaiImageKey', 'elevenlabsApiKey', 'googleTtsApiKey', 'qwenApiKey', 'respeecherApiKey',
     'openrouterImageModel', 'openrouterImageKey', 'openrouterTtsKey', 'openrouterTtsModel', 'openrouterTtsVoice',
@@ -159,7 +113,7 @@ export function initCore(deps) {
     }
   });
 
-  // Step 3: Initialize processing module (needs state functions and settingsModule for getVoiceIdByIndex)
+  // Initialize processing after the popup state owner.
   const processingModule = initProcessing({
     elements,
     t,
@@ -178,8 +132,7 @@ export function initCore(deps) {
     noteProcessingAdmission: stateModule.noteProcessingAdmission,
     notePreparation: stateModule.notePreparation,
     finishPreparation: stateModule.finishPreparation,
-    stateRefs,
-    settingsModule
+    stateRefs
   });
 
   // Return all core functions from all modules

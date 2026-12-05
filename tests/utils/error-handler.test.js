@@ -6,7 +6,8 @@ import {
   detectErrorCode,
   ERROR_PATTERNS
 } from '../../scripts/utils/error-handler.js';
-import { ERROR_CODES } from '../../scripts/state/processing.js';
+import { createUserFriendlyError } from '../../scripts/utils/error-messages.js';
+import { ERROR_CODES } from '../../scripts/utils/error-codes.js';
 
 describe('detectErrorCode', () => {
   it('should detect AUTH errors', () => {
@@ -164,3 +165,31 @@ describe('ERROR_PATTERNS', () => {
   });
 });
 
+
+describe('user-facing error identity', () => {
+  it('does not ask the user to fix their network after an internal TypeError', async () => {
+    const error = new TypeError('Cannot read properties of undefined');
+    expect(normalizeError(error).code).toBe(ERROR_CODES.UNKNOWN_ERROR);
+    await expect(createUserFriendlyError('audioGenerationFailed', { error })).resolves.toMatchObject({
+      translationKey: 'errorAudioGenerationFailed', code: ERROR_CODES.PROVIDER_ERROR
+    });
+  });
+
+  it('keeps real failures from the browser fetch boundary actionable', async () => {
+    const error = new TypeError('Failed to fetch');
+    expect(normalizeError(error).code).toBe(ERROR_CODES.NETWORK_ERROR);
+    await expect(createUserFriendlyError('audioGenerationFailed', { error })).resolves.toMatchObject({
+      translationKey: 'errorNetwork', code: ERROR_CODES.NETWORK_ERROR
+    });
+  });
+
+  it('classifies the supplied HTTP status and message consistently', async () => {
+    const error = { response: { status: 429 } };
+    await expect(createUserFriendlyError('httpError', { statusCode: '429' })).resolves.toMatchObject({
+      translationKey: 'errorRateLimit', code: ERROR_CODES.RATE_LIMIT
+    });
+    await expect(createUserFriendlyError('httpError', { error })).resolves.toMatchObject({
+      translationKey: 'errorRateLimit', code: ERROR_CODES.RATE_LIMIT
+    });
+  });
+});

@@ -9,8 +9,10 @@ vi.mock('../../scripts/api/pdf-offscreen.js', () => ({ getPdfMetadata: vi.fn() }
 vi.mock('../../scripts/state/processing.js', async load => ({ ...(await load()), isCancelled: vi.fn() }));
 
 const runId = 'test-run';
+const printJobId = 'print-job';
 const pdfBytes = '%PDF-1.7\n%%EOF\n';
-const printUrl = chrome.runtime.getURL('print/print.html') + '?job=print-job';
+const printUrl = chrome.runtime.getURL('print/print.html') + '?job=' + printJobId;
+const nextPrintUrl = chrome.runtime.getURL('print/print.html') + '?job=next-job';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -25,20 +27,82 @@ beforeEach(() => {
   });
 });
 
-it('skips ordinary tabs before attaching a debugger', async () => {
-  chrome.tabs.get.mockResolvedValueOnce({ id: 1, url: 'https://example.org/article' });
-  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId))
+it.each(['https://example.org/article', nextPrintUrl])('skips an unrelated tab before attaching a debugger (%s)', async url => {
+  chrome.tabs.get.mockResolvedValue({ id: 1, url });
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId, printJobId))
     .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
   expect(chrome.debugger.attach).not.toHaveBeenCalled();
+  expect(chrome.tabs.remove).not.toHaveBeenCalled();
+});
+
+it('finds the print document in the extension contexts when tabs.get hides its URL', async () => {
+  const getContexts = vi.fn(async () => [{ documentUrl: printUrl }]);
+  vi.stubGlobal('chrome', { ...chrome, runtime: { ...chrome.runtime, getContexts } });
+  try {
+    chrome.tabs.get.mockResolvedValue({ id: 1 });
+    downloadBlob.mockResolvedValueOnce(12);
+    await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId, printJobId))
+      .resolves.toMatchObject({ success: true });
+    expect(getContexts).toHaveBeenCalledWith({ contextTypes: ['TAB'], tabIds: [1], frameIds: [0] });
+    expect(downloadBlob).toHaveBeenCalledOnce();
+    expect(chrome.tabs.remove).toHaveBeenCalledExactlyOnceWith(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('detaches before printing when the print tab no longer belongs to the job', async () => {
   chrome.tabs.get.mockResolvedValueOnce({ id: 1, url: printUrl });
   chrome.tabs.get.mockResolvedValue({ id: 1, url: 'https://example.org/article' });
-  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId))
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', vi.fn(), vi.fn(), runId, printJobId))
     .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
   expect(chrome.debugger.detach).toHaveBeenCalledOnce();
   expect(chrome.debugger.sendCommand).not.toHaveBeenCalled();
+  expect(chrome.tabs.remove).not.toHaveBeenCalled();
+});
+
+it('does not change the new document layout if the tab changes while switching to print media', async () => {
+  chrome.debugger.sendCommand.mockImplementationOnce(async () => {
+    chrome.tabs.get.mockResolvedValue({ id: 1, url: nextPrintUrl });
+    return {};
+  });
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', vi.fn(), vi.fn(), runId, printJobId))
+    .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+  expect(chrome.debugger.sendCommand.mock.calls.map(([, method]) => method)).toEqual(['Emulation.setEmulatedMedia']);
+  expect(downloadBlob).not.toHaveBeenCalled();
+  expect(chrome.tabs.remove).not.toHaveBeenCalled();
+});
+
+it('stops a print when the tab changes while the layout is being measured', async () => {
+  chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
+    if (method === 'Runtime.evaluate') {
+      chrome.tabs.get.mockResolvedValue({ id: 1, url: nextPrintUrl });
+      return { result: { value: { contentHeight: 1200, paperWidth: 8.27 } } };
+    }
+    if (method === 'Page.printToPDF') return { data: btoa(pdfBytes) };
+    return {};
+  });
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', vi.fn(), vi.fn(), runId, printJobId))
+    .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+  expect(chrome.debugger.sendCommand.mock.calls.map(([, method]) => method)).not.toContain('Page.printToPDF');
+  expect(downloadBlob).not.toHaveBeenCalled();
+  expect(chrome.tabs.remove).not.toHaveBeenCalled();
+});
+
+it('discards a PDF if the tab changes while Chromium is printing', async () => {
+  chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 1200 } } };
+    if (method === 'Page.printToPDF') {
+      chrome.tabs.get.mockResolvedValue({ id: 1, url: nextPrintUrl });
+      return { data: btoa(pdfBytes) };
+    }
+    return {};
+  });
+  const complete = vi.fn();
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', complete, vi.fn(), runId, printJobId))
+    .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+  expect(downloadBlob).not.toHaveBeenCalled();
+  expect(complete).not.toHaveBeenCalled();
   expect(chrome.tabs.remove).not.toHaveBeenCalled();
 });
 
@@ -47,7 +111,7 @@ it('prints the measured DOM and reports completion only after the shared downloa
   downloadBlob.mockImplementationOnce(() => new Promise(resolve => { finishDownload = resolve; }));
   const complete = vi.fn();
   const setError = vi.fn();
-  const job = generatePdfWithDebugger(1, 'Research notes', 'single', complete, setError, runId);
+  const job = generatePdfWithDebugger(1, 'Research notes', 'single', complete, setError, runId, printJobId);
   await vi.waitFor(() => expect(downloadBlob).toHaveBeenCalledOnce());
   expect(complete).not.toHaveBeenCalled();
   const [[blob, name, owner]] = downloadBlob.mock.calls;
@@ -65,7 +129,7 @@ it('reports an interrupted save as an error instead of completing the run', asyn
   const failed = Object.assign(new Error('Download interrupted'), { code: 'DOWNLOAD_INTERRUPTED' });
   downloadBlob.mockRejectedValueOnce(failed);
   const complete = vi.fn(), setError = vi.fn();
-  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId)).rejects.toBe(failed);
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId, printJobId)).rejects.toBe(failed);
   expect(complete).not.toHaveBeenCalled();
   expect(setError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Download interrupted' }));
 });
@@ -78,16 +142,16 @@ it('prints a tall single page with the proportional dimensions prepared in the p
   });
   downloadBlob.mockResolvedValueOnce(12);
   const complete = vi.fn();
-  await generatePdfWithDebugger(1, 'Research notes', 'single', complete, vi.fn(), runId);
+  await generatePdfWithDebugger(1, 'Research notes', 'single', complete, vi.fn(), runId, printJobId);
   expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'Page.printToPDF',
-    expect.objectContaining({ paperWidth: 5.5, paperHeight: 19150 / 96, scale: 5.5 / 8.27 }));
+    expect.objectContaining({ paperWidth: 5.5, paperHeight: (19150 + 16) / 96, scale: 5.5 / 8.27 }));
   expect(complete).toHaveBeenCalledOnce();
 });
 
 it('does not offer a multipage file when a single page was requested', async () => {
   getPdfMetadata.mockResolvedValueOnce({ numPages: 2 });
   const complete = vi.fn(), setError = vi.fn();
-  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', complete, setError, runId))
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'single', complete, setError, runId, printJobId))
     .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
   expect(getPdfMetadata).toHaveBeenCalledWith('generated.pdf', expect.any(ArrayBuffer), { processingRunId: runId });
   expect(downloadBlob).not.toHaveBeenCalled();
@@ -98,7 +162,7 @@ it('does not download or complete a run after Chromium returns no PDF payload', 
   chrome.debugger.sendCommand.mockImplementation(async (_, method) =>
     method === 'Runtime.evaluate' ? { result: { value: { contentHeight: 1200 } } } : {});
   const complete = vi.fn(), setError = vi.fn();
-  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId))
+  await expect(generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId, printJobId))
     .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
   expect(downloadBlob).not.toHaveBeenCalled();
   expect(complete).not.toHaveBeenCalled();
@@ -109,7 +173,7 @@ it('does not change a newer run when the owned PDF download is cancelled', async
   let cancelDownload;
   downloadBlob.mockImplementationOnce(() => new Promise((_, reject) => { cancelDownload = reject; }));
   const complete = vi.fn(), setError = vi.fn();
-  const job = generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId);
+  const job = generatePdfWithDebugger(1, 'Research notes', 'multi', complete, setError, runId, printJobId);
   await vi.waitFor(() => expect(downloadBlob).toHaveBeenCalledOnce());
   const cancellation = new DOMException('Cancelled', 'AbortError');
   isCancelled.mockReturnValue(true);
@@ -117,4 +181,40 @@ it('does not change a newer run when the owned PDF download is cancelled', async
   await expect(job).rejects.toBe(cancellation);
   expect(complete).not.toHaveBeenCalled();
   expect(setError).not.toHaveBeenCalled();
+});
+
+it('reads Chromium PDF streams in order and closes its tab before follow-up work', async () => {
+  const parts = ['%PDF', '-1.7\n%%EOF\n'];
+  chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 1200 } } };
+    if (method === 'Page.printToPDF') return { data: '', stream: 'owned-stream' };
+    if (method === 'IO.read') return { data: btoa(parts.shift()), base64Encoded: true, eof: parts.length === 0 };
+    return {};
+  });
+  const finish = vi.fn(async () => {
+    expect(chrome.tabs.remove).toHaveBeenCalledExactlyOnceWith(1);
+  });
+  await generatePdfWithDebugger(1, 'Research notes', 'multi', finish, vi.fn(), runId, printJobId);
+  expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'Page.printToPDF', expect.objectContaining({ transferMode: 'ReturnAsStream' }));
+  expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'IO.close', { handle: 'owned-stream' });
+  expect(await downloadBlob.mock.calls[0][0].text()).toBe(pdfBytes);
+  expect(chrome.tabs.remove).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it('discards a cancelled print stream and still releases the debugger', async () => {
+  let releaseRead;
+  chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 1200 } } };
+    if (method === 'Page.printToPDF') return { data: '', stream: 'owned-stream' };
+    if (method === 'IO.read') return new Promise(resolve => { releaseRead = resolve; });
+    return {};
+  });
+  const job = generatePdfWithDebugger(1, 'Research notes', 'multi', vi.fn(), vi.fn(), runId, printJobId).catch(error => error);
+  await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+  isCancelled.mockReturnValue(true);
+  releaseRead({ data: btoa(pdfBytes), base64Encoded: true, eof: true });
+  await expect(job).resolves.toMatchObject({ message: expect.stringContaining('cancelled') });
+  expect(downloadBlob).not.toHaveBeenCalled();
+  expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'IO.close', { handle: 'owned-stream' });
+  expect(chrome.debugger.detach).toHaveBeenCalledOnce();
 });

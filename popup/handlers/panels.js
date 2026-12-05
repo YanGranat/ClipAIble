@@ -101,7 +101,7 @@ function reviewSettingsTransfer(mode, origin, language, onAbort, available = { s
  * @param {Function} deps.t - Translation function
  * @param {Function} deps.getUILanguage - Get UI language function
  * @param {Object} deps.UI_LOCALES - UI locales object
- * @param {Function} deps.loadAndDisplayStats - Load and display stats function
+ * @param {() => Promise<void>} deps.loadAndDisplayStats - Load and display stats function
  * @param {Function} deps.deferAsyncWork - Defer async work function
  * @param {Object} [deps.settingsModule] - Settings module
  */
@@ -120,7 +120,6 @@ export function setupPanelHandlers(deps) {
     settingsModule
   } = deps;
 
-  const scheduler = typeof self !== 'undefined' && 'scheduler' in self ? self.scheduler : undefined;
   let transferOwner = null;
   function releaseTransfer(owner, fileInput) {
     if (transferOwner !== owner) return;
@@ -128,7 +127,11 @@ export function setupPanelHandlers(deps) {
     transferOwner = null;
   }
 
-  for (const [button, panel] of [[elements.toggleSettings, elements.settingsPanel], [elements.toggleStats, elements.statsPanel]]) {
+  const panels = [
+    { button: elements.toggleSettings, panel: elements.settingsPanel, other: elements.statsPanel },
+    { button: elements.toggleStats, panel: elements.statsPanel, other: elements.settingsPanel, onOpen: loadAndDisplayStats }
+  ];
+  for (const { button, panel, other, onOpen } of panels) {
     if (!button || !panel) continue;
     button.setAttribute('aria-controls', panel.id);
     const sync = () => {
@@ -140,77 +143,14 @@ export function setupPanelHandlers(deps) {
     };
     new MutationObserver(sync).observe(panel, { attributes: true, attributeFilter: ['class'] });
     sync();
-  }
 
-  // Settings panel toggle
-  if (elements.toggleSettings) {
-    elements.toggleSettings.addEventListener('click', (e) => {
-      e.stopPropagation();
-      
-      const isOpen = elements.settingsPanel.classList.contains('open');
-      
-      const scheduleUpdate = (fn) => {
-        if (scheduler && typeof scheduler === 'object' && 'postTask' in scheduler && typeof scheduler.postTask === 'function') {
-          scheduler.postTask(fn, { priority: 'user-blocking' });
-        } else {
-          setTimeout(fn, 0);
-        }
-      };
-      
-      scheduleUpdate(() => {
-        requestAnimationFrame(() => {
-          if (isOpen) {
-            requestAnimationFrame(() => {
-              elements.settingsPanel.classList.remove('open');
-            });
-          } else {
-            requestAnimationFrame(() => {
-              if (elements.statsPanel && elements.statsPanel.classList.contains('open')) {
-                elements.statsPanel.classList.remove('open');
-              }
-              if (elements.settingsPanel) {
-                elements.settingsPanel.classList.add('open');
-              }
-            });
-          }
-        });
-      });
-    }, { passive: true });
-  }
-
-  // Stats panel toggle
-  if (elements.toggleStats) {
-    elements.toggleStats.addEventListener('click', (e) => {
-      e.stopPropagation();
-      
-      requestAnimationFrame(() => {
-        deferAsyncWork(() => {
-          const isOpen = elements.statsPanel.classList.contains('open');
-          
-          if (isOpen) {
-            requestAnimationFrame(() => {
-              elements.statsPanel.classList.remove('open');
-            });
-          } else {
-            requestAnimationFrame(() => {
-              if (elements.settingsPanel.classList.contains('open')) {
-                elements.settingsPanel.classList.remove('open');
-              }
-            });
-            
-            requestAnimationFrame(() => {
-              if (elements.statsPanel) {
-                elements.statsPanel.classList.add('open');
-              }
-            });
-            
-            loadAndDisplayStats().catch((error) => {
-              logError('Failed to load stats', error);
-            });
-          }
-        }, 0);
-      });
-    }, { passive: true });
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      const open = !panel.classList.contains('open');
+      if (open) other?.classList.remove('open');
+      panel.classList.toggle('open', open);
+      if (open && onOpen) Promise.resolve().then(onOpen).catch(error => logError('Failed to load statistics', error));
+    });
   }
 
   // Clear stats button

@@ -1,21 +1,14 @@
 import { renderPrompt } from '../settings/prompt-catalog.js';
-import { assertCompleteAIResponse } from '../api/response-validation.js';
 // Language detection module for ClipAIble extension
 // Handles detection of source language from content
 
 // @ts-check
 
-import { fetchBufferedResponse } from '../api/fetch-buffered-response.js';
-import { createApiError } from '../api/http-errors.js';
 import { log, logWarn } from '../utils/logging.js';
-import { resolveAIProvider } from '../api/index.js';
-import { getModelMetadata } from '../utils/model-catalog.js';
-import { getDecryptedKeyCached } from '../utils/encryption.js';
+import { callAI } from '../api/index.js';
+import { getDocumentLanguageTag } from '../utils/config.js';
 import { stripHtml } from '../utils/html.js';
 import { handleError } from '../utils/error-handler.js';
-import { getClaudeRequestConfig, getClaudeResponseText } from '../api/claude.js';
-import { getGeminiModelName, getGeminiGenerationConfig, getGeminiResponseText } from '../api/gemini.js';
-import { getOpenAIRequestConfig } from '../api/openai.js';
 
 /**
  * Detect source language from content
@@ -271,346 +264,71 @@ export function detectLanguageByCharacters(text) {
   return detectedLang;
 }
 
+async function checkDetectionOwner(options) {
+  options.signal?.throwIfAborted();
+  await options.checkCancelled?.();
+  options.signal?.throwIfAborted();
+}
+
+function normalizeDetectedLanguage(value) {
+  const code = getDocumentLanguageTag(value).split('-')[0];
+  if (!/^[a-z]{2}$/.test(code)) return null;
+  return code === 'uk' ? 'ua' : code;
+}
+
+/** Prefer Chrome's local classifier when it yields a reliable language. */
+export async function detectLocalLanguage(text, options = {}) {
+  await checkDetectionOwner(options);
+  let browserResult;
+  try {
+    browserResult = await globalThis.chrome?.i18n?.detectLanguage?.(text);
+  } catch {
+    // Fall back when the browser classifier is unavailable.
+  }
+  await checkDetectionOwner(options);
+  const browserLanguage = browserResult?.isReliable && normalizeDetectedLanguage(browserResult.languages[0]?.language);
+  return browserLanguage || detectLanguageByCharacters(text);
+}
+
 /**
- * Detect content language using AI (primary), character analysis (fallback for offline)
- * Supports: en, ru, ua, de, fr, es, it, pt, zh, ja, ko, ar
- * @param {Array} content - Content array
- * @param {string} apiKey - API key
- * @param {string} model - Model name
- * @returns {Promise<string>} Detected language code (e.g., 'ru', 'en', 'ua', 'de', 'fr', 'es', 'it', 'pt', 'zh', 'ja', 'ko', 'ar')
+ * Detect the source language with the chosen text model when configured.
+ * @param {Array<import('../types.js').ContentItem>} content
+ * @param {string} apiKey
+ * @param {string} model
+ * @param {import('../types.js').AIRequestOptions} [options]
  */
 export async function detectContentLanguage(content, apiKey, model, options = {}) {
-  options.checkCancelled?.();
-  log('🔍 LANGUAGE DETECTION: Starting AI-based content language detection', {
-    contentItemsCount: content?.length || 0,
-    hasApiKey: !!apiKey,
-    model: model,
-    method: 'detectContentLanguage (AI)',
-    timestamp: Date.now()
-  });
-  
-  if (!content || content.length === 0) {
-    log('⚠️ LANGUAGE DETECTION: No content for AI detection, using default', { 
-      detectedLanguage: 'en', 
-      reason: 'no content' 
-    });
-    return 'en';
+  await checkDetectionOwner(options);
+  const sampleLimit = 30000;
+  let sample = '';
+  for (const item of content || []) {
+    if (typeof item?.text !== 'string' || !item.text) continue;
+    sample += stripHtml(item.text).slice(0, sampleLimit - sample.length) + ' ';
+    if (sample.length >= sampleLimit) break;
   }
-  
-  // Extract sample text (up to 30k chars for accurate AI detection)
-  let sampleText = '';
-  for (const item of content) {
-    if (item.text) {
-      sampleText += stripHtml(item.text) + ' ';
-      if (sampleText.length > 30000) break;
-    }
-  }
-  
-  sampleText = sampleText.trim();
-  
-  log('🔍 LANGUAGE DETECTION: Sample text extracted for AI detection', {
-    sampleTextLength: sampleText.length,
-    sampleTextFull: sampleText, // FULL TEXT - NO TRUNCATION
-    timestamp: Date.now()
-  });
-  
-  if (!sampleText) {
-    log('⚠️ LANGUAGE DETECTION: No text in content for AI detection, using default', { 
-      detectedLanguage: 'en', 
-      reason: 'no text in content' 
-    });
-    return 'en';
-  }
-  
-  // If no API key, use offline character-based detection
-  if (!apiKey) {
-    log('⚠️ LANGUAGE DETECTION: No API key - falling back to character-based detection', {
-      reason: 'No API key provided',
-      method: 'character analysis (offline)',
-      accuracy: 'Lower - may be less accurate than AI detection'
-    });
-    log('🔍 LANGUAGE DETECTION: Calling character-based detection (fallback)', {
-      textLength: sampleText.length
-    });
-    const lang = detectLanguageByCharacters(sampleText);
-    log('🌍 LANGUAGE DETECTION: Character-based detection result (fallback)', { 
-      detectedLanguage: lang, 
-      method: 'offline character analysis' 
-    });
-    return lang;
-  }
-  
-  // Get provider from model for automatic encryption
-  const provider = resolveAIProvider(model, options.provider);
-  
-  // Decrypt API key if needed (with automatic encryption for unencrypted keys)
-  const decryptedApiKey = await getDecryptedKeyCached(apiKey, provider);
-  
-  const systemPrompt = renderPrompt('detectLanguage', options);
-  
-  // Use more text for AI analysis (30k chars for accurate detection)
-  const textForAI = sampleText.substring(0, 30000);
-  
+  sample = sample.slice(0, sampleLimit).trim();
+  if (!sample) return 'en';
+  if (!apiKey) return detectLocalLanguage(sample, options);
+
   try {
-    const provider = resolveAIProvider(model, options.provider);
-    const modelName = getModelMetadata(provider, model, { strict: true })?.apiModel || model;
-    let langCode = null;
-    let rawResponse = null;
-    let parsedResult = null;
-    
-    log('Starting AI language detection', { 
-      provider, 
-      model: modelName, 
-      textLength: textForAI.length,
-      textFull: textForAI, // FULL TEXT - NO TRUNCATION (for logging, AI gets first 30k)
-      sampleTextFull: sampleText // FULL SAMPLE TEXT - NO TRUNCATION
+    const systemPrompt = renderPrompt('detectLanguage', options);
+    const answer = await callAI(systemPrompt, 'Detect the language of this text:\n\n' + sample, apiKey, model, false, {
+      ...options, modelRequest: { maxTokens: 10, temperature: 0, shortResponse: true }
     });
-    
-    if (provider === 'openai') {
-      const requestBody = {
-        ...getOpenAIRequestConfig(model, { maxTokens: 10, temperature: 0, shortResponse: true }),
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Detect the language of this text:\n\n${textForAI}` }
-        ]
-      };
-      
-      log('Sending request to OpenAI', { 
-        model: modelName, 
-        maxTokens: requestBody.max_completion_tokens ?? requestBody.max_tokens
-      });
-      
-      const response = await fetchBufferedResponse('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${decryptedApiKey}`
-        },
-        body: JSON.stringify(requestBody)
-      }, undefined, options);
-      
-      log('OpenAI response received', { 
-        status: response.status, 
-        ok: response.ok,
-        statusText: response.statusText 
-      });
-      
-      if (response.ok) {
-        parsedResult = await response.json();
-        assertCompleteAIResponse(parsedResult, provider);
-        rawResponse = JSON.stringify(parsedResult);
-        
-        log('OpenAI response parsed', {
-          hasChoices: !!parsedResult.choices,
-          choicesLength: parsedResult.choices?.length || 0,
-          firstChoice: parsedResult.choices?.[0] || null,
-          fullResponseFull: rawResponse // FULL RESPONSE - NO TRUNCATION
-        });
-        
-        const rawContent = parsedResult.choices?.[0]?.message?.content;
-        log('Extracting langCode from OpenAI response', {
-          rawContent: rawContent,
-          rawContentType: typeof rawContent,
-          rawContentLength: rawContent?.length
-        });
-        
-        if (rawContent) {
-          langCode = rawContent.trim().toLowerCase();
-          log('langCode after trim/toLowerCase', {
-            langCode: langCode,
-            langCodeLength: langCode?.length,
-            isValidFormat: /^[a-z]{2}$/.test(langCode)
-          });
-        } else {
-          log('No content in OpenAI response', {
-            message: parsedResult.choices?.[0]?.message,
-            fullChoice: parsedResult.choices?.[0]
-          });
-        }
-      } else {
-        throw await createApiError(response, provider);
-      }
-    } else if (provider === 'claude') {
-      const requestBody = {
-        ...getClaudeRequestConfig(model, { maxTokens: 10, shortResponse: true }),
-        system: systemPrompt,
-        messages: [{ role: 'user', content: `Detect the language of this text:\n\n${textForAI}` }]
-      };
-      
-      log('Sending request to Claude', { model: requestBody.model, maxTokens: requestBody.max_tokens });
-      
-      const response = await fetchBufferedResponse('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': decryptedApiKey,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        body: JSON.stringify(requestBody)
-      }, undefined, options);
-      
-      log('Claude response received', { 
-        status: response.status, 
-        ok: response.ok,
-        statusText: response.statusText 
-      });
-      
-      if (response.ok) {
-        parsedResult = await response.json();
-        assertCompleteAIResponse(parsedResult, provider);
-        rawResponse = JSON.stringify(parsedResult);
-        
-        log('Claude response parsed', {
-          hasContent: !!parsedResult.content,
-          contentLength: parsedResult.content?.length || 0,
-          firstContent: parsedResult.content?.[0] || null,
-          fullResponseFull: rawResponse // FULL RESPONSE - NO TRUNCATION
-        });
-        
-        const rawText = getClaudeResponseText(parsedResult);
-        log('Extracting langCode from Claude response', {
-          rawText: rawText,
-          rawTextType: typeof rawText,
-          rawTextLength: rawText?.length
-        });
-        
-        if (rawText) {
-          langCode = rawText.trim().toLowerCase();
-          log('langCode after trim/toLowerCase', {
-            langCode: langCode,
-            langCodeLength: langCode?.length,
-            isValidFormat: /^[a-z]{2}$/.test(langCode)
-          });
-        } else {
-          log('No text in Claude response', {
-            content: parsedResult.content?.[0],
-            fullContent: parsedResult.content
-          });
-        }
-      } else {
-        throw await createApiError(response, provider);
-      }
-    } else if (provider === 'gemini') {
-      const requestBody = {
-        generationConfig: getGeminiGenerationConfig(model),
-        contents: [{ parts: [{ text: `${systemPrompt}\n\nDetect the language of this text:\n\n${textForAI}` }] }]
-      };
-      
-      log('Sending request to Gemini', { model: modelName });
-      
-      const response = await fetchBufferedResponse(`https://generativelanguage.googleapis.com/v1beta/models/${getGeminiModelName(model)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': decryptedApiKey },
-        body: JSON.stringify(requestBody)
-      }, undefined, options);
-      
-      log('Gemini response received', { 
-        status: response.status, 
-        ok: response.ok,
-        statusText: response.statusText 
-      });
-      
-      if (response.ok) {
-        parsedResult = await response.json();
-        assertCompleteAIResponse(parsedResult, provider);
-        rawResponse = JSON.stringify(parsedResult);
-        
-        log('Gemini response parsed', {
-          hasCandidates: !!parsedResult.candidates,
-          candidatesLength: parsedResult.candidates?.length || 0,
-          firstCandidate: parsedResult.candidates?.[0] || null,
-          fullResponseFull: rawResponse // FULL RESPONSE - NO TRUNCATION
-        });
-        
-        const rawText = getGeminiResponseText(parsedResult);
-        log('Extracting langCode from Gemini response', {
-          rawText: rawText,
-          rawTextType: typeof rawText,
-          rawTextLength: rawText?.length
-        });
-        
-        if (rawText) {
-          langCode = rawText.trim().toLowerCase();
-          log('langCode after trim/toLowerCase', {
-            langCode: langCode,
-            langCodeLength: langCode?.length,
-            isValidFormat: /^[a-z]{2}$/.test(langCode)
-          });
-        } else {
-          log('No text in Gemini response', {
-            candidate: parsedResult.candidates?.[0],
-            fullCandidates: parsedResult.candidates
-          });
-        }
-      } else {
-        throw await createApiError(response, provider);
-      }
-    }
-    
-    // Validate language code (should be exactly 2 lowercase letters)
-    log('=== detectContentLanguage: VALIDATING AI RESPONSE ===', {
-      langCode: langCode,
-      langCodeType: typeof langCode,
-      isNull: langCode === null,
-      isUndefined: langCode === undefined,
-      isEmpty: langCode === '',
-      isValidFormat: langCode ? /^[a-z]{2}$/.test(langCode) : false,
-      validationRegex: '/^[a-z]{2}$/'
-    });
-    
-    if (langCode && /^[a-z]{2}$/.test(langCode)) {
-      log('=== detectContentLanguage: RESULT ===', { detectedLanguage: langCode, method: 'AI detection', provider });
-      return langCode;
-    }
-    
-    // AI returned invalid format, fallback to character analysis
-    log('=== detectContentLanguage: AI RETURNED INVALID FORMAT, USING FALLBACK ===', { 
-      aiResponse: langCode,
-      aiResponseType: typeof langCode
-    });
-    log('🔍 LANGUAGE DETECTION: AI returned invalid format, falling back to character-based detection', {
-      textLength: sampleText.length
-    });
-    const fallbackLang = detectLanguageByCharacters(sampleText);
-    log('🌍 LANGUAGE DETECTION: Character-based detection result (AI fallback)', { 
-      detectedLanguage: fallbackLang, 
-      method: 'character analysis (AI fallback)' 
-    });
-    return fallbackLang;
+    await checkDetectionOwner(options);
+    const code = typeof answer === 'string' ? answer.trim() : '';
+    const language = /^[a-z]{2}$/i.test(code) ? normalizeDetectedLanguage(code) : null;
+    if (language) return language;
   } catch (error) {
-    await options.checkCancelled?.();
-    if (options.signal?.aborted || ['AbortError', 'TimeoutError'].includes(error.name)) throw error;
-    // Normalize error with context for better logging and error tracking
+    await checkDetectionOwner(options);
+    if (['AbortError', 'TimeoutError'].includes(error.name) || error.translationKey === 'errorApiKeyRead') throw error;
     await handleError(error, {
       source: 'languageDetection',
       errorType: 'detectContentLanguageFailed',
       logError: true,
-      createUserMessage: false, // Keep existing behavior - fallback to character-based detection
-      context: {
-        operation: 'detectContentLanguage',
-        provider,
-        sampleTextLength: sampleText?.length || 0
-      }
+      createUserMessage: false,
+      context: { operation: 'detectContentLanguage', provider: options.provider, sampleTextLength: sample.length }
     });
-    // API error - fallback to character-based detection
-    logWarn('⚠️ FALLBACK: AI language detection failed - using offline character-based detection', { 
-      error: error.message,
-      reason: 'AI detection API call failed',
-      method: 'character analysis (offline fallback)',
-      accuracy: 'Lower - may be less accurate than AI detection',
-      originalError: error.message
-    });
-    log('🔍 LANGUAGE DETECTION: AI detection failed, falling back to character-based detection', {
-      textLength: sampleText.length,
-      error: error.message
-    });
-    const fallbackLang = detectLanguageByCharacters(sampleText);
-    log('🌍 LANGUAGE DETECTION: Character-based detection result (error fallback)', { 
-      detectedLanguage: fallbackLang, 
-      method: 'character analysis (offline fallback)' 
-    });
-    return fallbackLang;
   }
+  return detectLocalLanguage(sample, options);
 }
-

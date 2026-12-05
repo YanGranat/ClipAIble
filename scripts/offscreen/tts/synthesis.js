@@ -2,7 +2,7 @@
 // TTS synthesis for Piper TTS
 
 import { log, logError, logWarn } from '../../utils/logging.js';
-import { concatenateWavBuffers } from '../audio/wav-utils.js';
+import { concatenateWav } from '../../utils/wav.js';
 import { splitIntoSentences, checkMemory } from './text-processing.js';
 import { DEFAULT_VOICES, FALLBACK_VOICES } from './voice-selection.js';
 
@@ -25,11 +25,11 @@ function reportProgress(processingRunId, sentenceIndex, totalSentences, piperPro
  * @param {string} params.messageId - Message ID
  * @param {string} [params.processingRunId] - Processing run owner
  * @param {import('../../types.js').PiperProgress} [params.piperProgress] - Overall synthesis position
+ * @param {() => void} [params.assertCurrent] - Throws when the captured speech operation has ended
  * @param {typeof import('../worker/api.js').predictWithWorker} params.predictWithWorker - Predict function
  * @param {function(): Promise<string[]>} params.getStoredWithWorker - Get stored function
  * @param {typeof import('../worker/api.js').downloadWithWorker} params.downloadWithWorker - Download function
  * @param {function(string): Promise<void>} params.removeWithWorker - Remove function
- * @param {typeof import('../worker/init.js').initTTSWorker} params.initTTSWorker - Init worker function
  * @param {Object} params.state - State object
  * @returns {Promise<Blob>} Audio blob
  */
@@ -38,6 +38,7 @@ export async function synthesizeText({
   speed = 1,
   processingRunId,
   piperProgress,
+  assertCurrent = () => {},
   voiceId,
   langCode,
   messageId,
@@ -45,7 +46,6 @@ export async function synthesizeText({
   getStoredWithWorker,
   downloadWithWorker,
   removeWithWorker,
-  initTTSWorker,
   state
 }) {
   const sentences = splitIntoSentences(text);
@@ -61,14 +61,14 @@ export async function synthesizeText({
   
   const synthesisStart = Date.now();
   let wavBlob;
-  let retryCount = 0;
-  const maxRetries = 2;
+  let repairedCache = false;
   let currentVoiceId = voiceId;
   let isFallbackVoice = false;
 
   if (piperProgress) reportProgress(processingRunId, 0, 1, piperProgress);
   
-  while (retryCount <= maxRetries) {
+  while (true) {
+    assertCurrent();
     try {
       // Check memory
       if (!checkMemory()) {
@@ -80,51 +80,39 @@ export async function synthesizeText({
           sentences,
           processingRunId,
           piperProgress,
+          assertCurrent,
           voiceId: currentVoiceId,
           speed,
           messageId,
           predictWithWorker,
-          getStoredWithWorker,
-          initTTSWorker,
           state
         });
       } else {
-        wavBlob = await synthesizeSinglePass({
-          text,
-          voiceId: currentVoiceId,
-          speed,
-          processingRunId,
-          messageId,
-          predictWithWorker,
-          getStoredWithWorker,
-          initTTSWorker,
-          state
-        });
+        wavBlob = await predictWithWorker(text, currentVoiceId, speed);
         if (piperProgress) reportProgress(processingRunId, 1, 1, piperProgress);
       }
       
       break; // Success
     } catch (error) {
+      assertCurrent();
       logError(`[ClipAIble TTS] Synthesis error`, {
         messageId,
         voiceId: currentVoiceId,
-        error: error.message,
-        retryCount
+        errorName: error?.name,
+        errorCode: error?.code,
+        repairedCache
       });
       
       // Handle model corruption
-      if (isModelCorruptionError(error) && retryCount < maxRetries) {
-        currentVoiceId = await handleModelCorruption({
+      if (!repairedCache && error?.code === 'PIPER_MODEL_CACHE_INVALID') {
+        repairedCache = true;
+        await handleModelCorruption({
           voiceId: currentVoiceId,
-          langCode,
           messageId,
           removeWithWorker,
           downloadWithWorker,
-          getStoredWithWorker,
-          initTTSWorker,
-          state
+          assertCurrent
         });
-        retryCount++;
         continue;
       }
       
@@ -135,15 +123,12 @@ export async function synthesizeText({
           langCode,
           messageId,
           getStoredWithWorker,
-          downloadWithWorker,
-          initTTSWorker,
-          state
+          downloadWithWorker
         });
         
         if (fallbackVoiceId) {
           currentVoiceId = fallbackVoiceId;
           isFallbackVoice = true;
-          retryCount = 0;
           continue;
         }
       }
@@ -153,6 +138,7 @@ export async function synthesizeText({
   }
   
   const duration = Date.now() - synthesisStart;
+  assertCurrent();
   if (processingRunId && state.getProcessingRunId() !== processingRunId) throw new Error('TTS processing cancelled');
   state.setLastUsedVoiceId?.(currentVoiceId);
   log(`[ClipAIble TTS] Synthesis complete`, {
@@ -174,12 +160,11 @@ async function synthesizeStreaming({
   sentences,
   processingRunId,
   piperProgress,
+  assertCurrent,
   voiceId,
   speed,
   messageId,
   predictWithWorker,
-  getStoredWithWorker,
-  initTTSWorker,
   state
 }) {
   log(`[ClipAIble TTS] Streaming synthesis`, { messageId, sentencesCount: sentences.length });
@@ -187,6 +172,7 @@ async function synthesizeStreaming({
   const audioChunks = [];
   
   for (let i = 0; i < sentences.length; i++) {
+    assertCurrent();
     if (processingRunId && state.getProcessingRunId() !== processingRunId) {
       throw new Error('TTS processing cancelled');
     }
@@ -197,15 +183,6 @@ async function synthesizeStreaming({
       throw new Error('Insufficient memory to finish audio synthesis');
     }
     
-    // Validate voice before predict - use ensureTTSWorker to handle recreation after timeout
-    if (!state.getTTSWorker()) {
-      // Reset useWorker flag if it was set to false due to inactivity timeout
-      if (!state.shouldUseWorker()) {
-        state.setUseWorker(true);
-      }
-      await initTTSWorker();
-    }
-    
     log(`[ClipAIble TTS] Processing sentence ${i + 1}/${sentences.length}`, {
       messageId,
       voiceId,
@@ -213,6 +190,7 @@ async function synthesizeStreaming({
     });
     
     const blob = await predictWithWorker(sentence, voiceId, speed);
+    assertCurrent();
     if (processingRunId && state.getProcessingRunId() !== processingRunId) {
       throw new Error('TTS processing cancelled');
     }
@@ -228,95 +206,31 @@ async function synthesizeStreaming({
   const audioBuffers = await Promise.all(
     audioChunks.map(blob => blob.arrayBuffer())
   );
-  
-  const combinedBuffer = concatenateWavBuffers(audioBuffers);
-  
-  return new Blob([combinedBuffer], { type: 'audio/wav' });
-}
-
-/**
- * Synthesize in single pass
- * @param {Object} params - Parameters
- * @returns {Promise<Blob>} Audio blob
- */
-async function synthesizeSinglePass({
-  text,
-  voiceId,
-  speed,
-  processingRunId,
-  messageId,
-  predictWithWorker,
-  getStoredWithWorker,
-  initTTSWorker,
-  state
-}) {
-  log(`[ClipAIble TTS] Single-pass synthesis`, { messageId, voiceId, textLength: text.length });
-  
-  if (!state.getTTSWorker()) {
-    // Reset useWorker flag if it was set to false due to inactivity timeout
-    if (!state.shouldUseWorker()) {
-      state.setUseWorker(true);
-    }
-    await initTTSWorker();
-  }
-  if (!state.getTTSWorker()) {
-    throw new Error('TTS Worker not available');
-  }
-  
-  if (processingRunId && state.getProcessingRunId() !== processingRunId) throw new Error('TTS processing cancelled');
-  return await predictWithWorker(text, voiceId, speed);
+  assertCurrent();
+  return /** @type {Blob} */ (concatenateWav(audioBuffers, true));
 }
 
 /**
  * Handle model corruption - remove and re-download
  * @param {Object} params - Parameters
- * @returns {Promise<string>} Recovered voice identity
+ * @returns {Promise<void>}
  */
 async function handleModelCorruption({
   voiceId,
-  langCode,
   messageId,
   removeWithWorker,
   downloadWithWorker,
-  getStoredWithWorker,
-  initTTSWorker,
-  state
+  assertCurrent
 }) {
   log(`[ClipAIble TTS] Handling model corruption`, { messageId, voiceId });
   
-  // Remove corrupted model
-  if (state.shouldUseWorker() && state.getTTSWorker()) {
-    try {
-      await removeWithWorker(voiceId);
-    } catch (e) {}
-  }
-  
-  await new Promise(resolve => setTimeout(resolve, 500));
-  
-  // Re-download
-  try {
-    await downloadWithWorker(voiceId);
-    
-    // Verify
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const stored = await getStoredWithWorker();
-    
-    if (!stored.includes(voiceId)) {
-      throw new Error(`Model ${voiceId} not found after re-download`);
-    }
-    
-    log(`[ClipAIble TTS] Model re-downloaded`, { messageId, voiceId });
-    return voiceId;
-  } catch (error) {
-    // Try fallback if re-download fails
-    const fallback = DEFAULT_VOICES[langCode] || DEFAULT_VOICES['en'];
-    if (fallback !== voiceId) {
-      await downloadWithWorker(fallback);
-      return fallback;
-    } else {
-      throw error;
-    }
-  }
+  try { await removeWithWorker(voiceId); }
+  catch { assertCurrent(); }
+
+  assertCurrent();
+
+  await downloadWithWorker(voiceId);
+  log(`[ClipAIble TTS] Model re-downloaded`, { messageId, voiceId });
 }
 
 /**
@@ -329,9 +243,7 @@ async function tryFallbackVoice({
   langCode,
   messageId,
   getStoredWithWorker,
-  downloadWithWorker,
-  initTTSWorker,
-  state
+  downloadWithWorker
 }) {
   let fallbackVoiceId = FALLBACK_VOICES[langCode];
   
@@ -346,15 +258,6 @@ async function tryFallbackVoice({
   }
   
   log(`[ClipAIble TTS] Trying fallback voice`, { messageId, fallbackVoiceId });
-  
-  // Ensure fallback is downloaded
-  if (!state.getTTSWorker()) {
-    // Reset useWorker flag if it was set to false due to inactivity timeout
-    if (!state.shouldUseWorker()) {
-      state.setUseWorker(true);
-    }
-    await initTTSWorker();
-  }
   
   const stored = await getStoredWithWorker();
   if (!stored.includes(fallbackVoiceId)) {
@@ -372,21 +275,6 @@ async function tryFallbackVoice({
   }
   
   return fallbackVoiceId;
-}
-
-/**
- * Check if error is model corruption
- * @param {Error} error - Error to check
- * @returns {boolean}
- */
-function isModelCorruptionError(error) {
-  const msg = error.message || '';
-  return msg.includes('No graph was found in the protobuf') ||
-         msg.includes("Can't create a session") ||
-         msg.includes('protobuf') ||
-         msg.includes('ERROR_CODE: 2') ||
-         msg.includes('Aborted()') ||
-         msg.includes('ASSERTIONS');
 }
 
 /**

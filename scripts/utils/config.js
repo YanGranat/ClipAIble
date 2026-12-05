@@ -1,12 +1,6 @@
 // @ts-check
 // Configuration constants for ClipAIble extension
 
-import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_OPENAI_TTS_VOICE } from '../api/tts-catalog.js';
-
-/**
- * @readonly
- * @const {import('../types.js').Config}
- */
 export const CONFIG = {
   // Content processing
   CHUNK_SIZE: 50000,              // Characters per chunk for AI extraction
@@ -20,52 +14,33 @@ export const CONFIG = {
   TRANSLATION_API_TIMEOUT_MS: 10 * 60 * 1000,
   PROCESSING_INACTIVITY_TIMEOUT_MS: 10 * 60 * 1000,
   STATE_EXPIRY_MS: 7 * 24 * 60 * 60 * 1000, // 7 days - stale state threshold (increased for very long operations like 1000-page PDFs)
-  // NOTE: STATE_SAVE_INTERVAL removed - keep-alive now uses only alarms (every 1 minute)
-  // Alarms can wake up terminated service workers, intervals cannot
-  // This reduces storage load by 90% while maintaining reliability
   
   // Long-running operations timeouts (for very large articles/audio files and large PDFs up to 1000 pages)
-  MAX_OPERATION_TIMEOUT_MS: 7 * 24 * 60 * 60 * 1000, // 7 days (168 hours) - initial maximum timeout estimate (supports PDFs up to 1000 pages)
   ABSOLUTE_MAX_OPERATION_TIMEOUT_MS: 10 * 24 * 60 * 60 * 1000, // 10 days (240 hours) - absolute maximum (safety limit for stuck operations, supports even larger PDFs)
   OFFScreen_TTS_TIMEOUT_BASE: 60 * 1000, // 60 seconds base timeout
   OFFScreen_TTS_TIMEOUT_PER_CHAR: 100, // 100ms per character
   OFFScreen_TTS_TIMEOUT_MAX: 7 * 24 * 60 * 60 * 1000, // 7 days (168 hours) - initial estimate maximum (supports very long audio generation)
-  OFFScreen_TTS_HEARTBEAT_INTERVAL: 30 * 1000, // 30 seconds - heartbeat interval for timeout extension
-  OFFScreen_TTS_HEARTBEAT_EXTENSION: 30 * 60 * 1000, // 30 minutes - how much to extend timeout on each heartbeat
   
   // PDF processing timeouts (for very large PDFs up to 1000 pages)
-  PDF_TAB_LOAD_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for tab load (increased from 30 seconds for very large PDFs)
-  PDF_PAGE_LOAD_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for page load (increased from 5 seconds for very large PDFs)
-  PDF_PAGE_LOAD_FALLBACK_TIMEOUT_MS: 2 * 60 * 1000, // 2 minutes - fallback timeout for page load (increased from 2 seconds for very large PDFs)
   PDF_FIRST_PAGE_RENDER_TIMEOUT_MS: 10 * 60 * 1000, // 10 minutes - timeout for first page render (longer for initialization)
   PDF_RENDER_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for PDF page rendering (increased from 60 seconds for 1000-page PDFs)
   PDF_PARSE_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for PDF parsing (increased from 30 seconds for 1000-page PDFs)
   
   // Audio cleanup
-  AUDIO_CLEANUP_THRESHOLD_MS: 5 * 60 * 1000, // 5 minutes - threshold for stale audio cleanup
   
   // Worker inactivity timeout
   WORKER_INACTIVITY_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for worker inactivity
   
   // Offscreen TTS cleanup timeout
-  OFFScreen_TTS_CLEANUP_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes - timeout for offscreen TTS cleanup (enough time for audio to be used)
   
   // Keep-alive
   KEEP_ALIVE_INTERVAL: 1,         // Minutes (>=1 min per MV3 requirement)
-  // OPTIMIZED: Removed intervals - alarms alone are sufficient and can wake terminated service workers
-  // This reduces storage operations by 90% (from 30+ per minute to 1 per minute)
   
   // State thresholds
   RESET_THRESHOLD_MS: 60 * 1000,        // 1 minute - threshold for resetting state on extension reload
-  SUMMARY_STALE_THRESHOLD_MS: 15 * 60 * 1000, // 15 minutes - threshold for stale summary generation flag
   SUMMARY_TIMEOUT_MS: 10 * 60 * 1000,   // 10 minutes - timeout for summary generation (will abort and show error)
-  KEY_THESES_STALE_THRESHOLD_MS: 15 * 60 * 1000,
   KEY_THESES_TIMEOUT_MS: 10 * 60 * 1000,
   MAX_UPDATE_QUEUE_SIZE: 100,           // Maximum number of queued state updates (prevents memory leaks)
-  
-  // Polling
-  POLL_INTERVAL_IDLE: 1000,       // ms - polling interval when idle
-  POLL_INTERVAL_PROCESSING: 300,  // ms - polling interval when processing
   
   // Retry configuration
   RETRY_MAX_ATTEMPTS: 2,
@@ -78,19 +53,13 @@ export const CONFIG = {
   // UI and Event Handling
   UI_DEBOUNCE_DELAY: 500,         // ms - debounce delay for UI settings saves (popup)
   UI_ASYNC_DEFER_DELAY: 0,        // ms - delay for deferring async work (0 = next tick)
-  UI_RETRY_DELAY: 100,            // ms - retry delay for failed saves
-  UI_CONTEXT_MENU_DELAY: 50,      // ms - delay for context menu operations
   
   // Storage
   STORAGE_SAVE_DEBOUNCE: 5000,    // ms - debounce for storage saves (background) - OPTIMIZED: increased from 500ms to 5s to reduce load
   STORAGE_SAVE_DEBOUNCE_AUDIO: 3000, // ms - debounce for audio storage saves (longer to avoid blocking WASM operations)
   
   // TTS and Audio
-  TTS_DELAY: 200,                 // ms - delay for TTS operations
-  TTS_VOICES_LOAD_DELAY: 1000,   // ms - delay for loading TTS voices
-  OFFLINE_TTS_SETUP_DELAY: 300,   // ms - delay for offline TTS setup
-  OFFLINE_TTS_RETRY_DELAY: 100,   // ms - retry delay for offline TTS verification
-  OFFLINE_TTS_NEXT_TICK_DELAY: 0, // ms - delay for next tick operations
+  OFFLINE_TTS_RETRY_DELAY: 300,  // ms - retry delay after native message delivery fails
   
   // Video Processing
   VIDEO_SUBTITLES_CHECK_INTERVAL: 200,  // ms - interval for checking subtitle storage
@@ -102,14 +71,9 @@ export const CONFIG = {
   // Extraction
   EXTRACTION_AUTOMATIC_TIMEOUT: 30000,  // ms - timeout for automatic extraction (30 seconds)
   
-  // Translation
-  TRANSLATION_RETRY_DELAYS: [2000, 5000, 10000, 20000, 30000], // ms - retry delays for translation
-  
   // Default values
-  DEFAULT_AUDIO_VOICE: DEFAULT_OPENAI_TTS_VOICE,
   DEFAULT_AUDIO_SPEED: 1.0,       // Default audio playback speed
   DEFAULT_AUDIO_FORMAT: 'mp3',    // Default audio format
-  DEFAULT_ELEVENLABS_MODEL: DEFAULT_ELEVENLABS_TTS_MODEL,
   DEFAULT_RESPEECHER_VOICE: 'samantha',  // Default Respeecher English voice
   
   // Logging
@@ -371,7 +335,8 @@ export const STYLE_PRESETS = {
 
 /** Resolve metadata labels without accepting inherited object properties as locales. */
 export function getDocumentLocalization(language) {
-  const code = language === 'uk' ? 'ua' : language;
+  const base = getDocumentLanguageTag(language).split('-')[0];
+  const code = base === 'uk' ? 'ua' : base;
   return Object.hasOwn(PDF_LOCALIZATION, code) ? PDF_LOCALIZATION[code] : PDF_LOCALIZATION.en;
 }
 
@@ -390,9 +355,11 @@ export function getDocumentLanguageTag(language) {
  * @returns {string} Locale string (e.g., 'ru-RU', 'en-US')
  */
 export function getLocaleFromLanguage(langCode) {
+  const tag = getDocumentLanguageTag(langCode);
+  if (tag.includes('-') && Intl.DateTimeFormat.supportedLocalesOf(tag).length) return tag;
   const localeMap = {
     'ru': 'ru-RU',
-    'ua': 'uk-UA',
+    'uk': 'uk-UA',
     'en': 'en-US',
     'de': 'de-DE',
     'fr': 'fr-FR',
@@ -406,10 +373,9 @@ export function getLocaleFromLanguage(langCode) {
     'hi': 'hi-IN',
     'pl': 'pl-PL',
     'nl': 'nl-NL',
-    'tr': 'tr-TR',
-    'auto': 'en-US'
+    'tr': 'tr-TR'
   };
-  return Object.hasOwn(localeMap, langCode) ? localeMap[langCode] : 'en-US';
+  return Object.hasOwn(localeMap, tag) ? localeMap[tag] : 'en-US';
 }
 
 const ENGLISH_MONTHS = {
@@ -427,7 +393,7 @@ export function formatDateForDisplay(dateStr, localeOrLang = 'en-US') {
   if (typeof dateStr !== 'string' || !dateStr) return '';
   
   // Convert language code to locale if needed
-  const locale = localeOrLang.includes('-') ? localeOrLang : getLocaleFromLanguage(localeOrLang);
+  const locale = getLocaleFromLanguage(localeOrLang);
   const formatCalendarDate = (year, month, day = 1, includeDay = true) => {
     const date = new Date(0);
     date.setUTCFullYear(year, month, day);

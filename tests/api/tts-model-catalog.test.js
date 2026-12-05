@@ -4,13 +4,14 @@ import { textToSpeech as elevenlabs } from '../../scripts/api/elevenlabs.js';
 import { textToSpeech as qwen } from '../../scripts/api/qwen.js';
 import { buildTTSOptions } from '../../scripts/generation/audio-helpers.js';
 import { normalizePiperVoiceId } from '../../scripts/api/piper-voices-mapping.js';
-import { getVoiceFromSettings } from '../../scripts/utils/storage/settings-helpers.js';
+import { getAudioSpeedFromSettings, getVoiceFromSettings } from '../../scripts/utils/storage/settings-helpers.js';
 import { textToSpeech, chunksToSpeech } from '../../scripts/api/tts.js';
 import { prepareQuickSaveData } from '../../scripts/processing/quicksave.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(), logError: vi.fn() }));
 vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: (operation, options) => operation({ signal: options?.signal ?? new AbortController().signal, deadline: Date.now() + 600000 }) }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ checkCancellation: async () => {}, getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ checkCancellation: async () => {} }));
 afterEach(() => vi.unstubAllGlobals());
 
 function wav() {
@@ -249,4 +250,15 @@ it('resolves provider defaults and the French Piper alias without replacing save
   expect(getVoiceFromSettings('qwen', { audio_provider: 'openai', audio_voice: 'nova' })).toBe('longanhuan_v3.1');
   expect(normalizePiperVoiceId('fr_FR-mls_fr-medium')).toBe('fr_FR-mls-medium');
   expect(normalizePiperVoiceId('en_US-lessac-medium')).toBe('en_US-lessac-medium');
+});
+
+it('recovers old malformed voice storage without stopping document export', () => {
+  expect(getVoiceFromSettings('qwen', { audio_voice_map: { current: null } })).toBe('longanhuan_v3.1');
+  expect(getVoiceFromSettings('qwen', { audio_voice_map: { current: {}, qwen: 'Elias' } })).toBe('longanhuan_v3.1');
+});
+
+it('reads both historical numeric speed and valid stored slider text', () => {
+  expect(getAudioSpeedFromSettings({ audio_speed: 1.5 })).toBe(1.5);
+  expect(getAudioSpeedFromSettings({ audio_speed: '1.5' })).toBe(1.5);
+  expect(getAudioSpeedFromSettings({ audio_speed: '1.5invalid' })).toBe(1);
 });

@@ -7,6 +7,7 @@ import { log, logError } from '../utils/logging.js';
 import { encryptApiKey, isMaskedKey, withApiKeyStorageLock } from '../utils/encryption.js';
 import { OPENROUTER_KEY_SLOTS, OPENROUTER_KEY_STORAGE_FIELDS, planOpenRouterKeySeparation } from '../utils/storage/openrouter-key-slots.js';
 import { protectStoredStats } from '../stats/index.js';
+import { migratePiperTransferStorage } from './piper-transfer-migration.js';
 
 /**
  * Migrate existing plain text API keys to encrypted format
@@ -152,7 +153,8 @@ export async function runInitialization() {
   const phases = await Promise.allSettled([
     migrateApiKeys(),
     initializeDefaultSettings(),
-    protectStoredStats().catch(error => logError('Could not protect existing statistics', error))
+    protectStoredStats().catch(error => logError('Could not protect existing statistics', error)),
+    migratePiperTransferStorage().catch(error => logError('Could not clean up the retired audio transport', error))
   ]);
   const failure = phases.find(phase => phase.status === 'rejected');
   if (failure) throw failure.reason;

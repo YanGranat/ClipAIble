@@ -3,8 +3,7 @@ import { processPdfDocument } from '../../scripts/processing/pdf.js';
 import { extractPdfContent } from '../../scripts/extraction/pdf.js';
 import { callAIWithImageAndHistory } from '../../scripts/api/index.js';
 import { getPdfMetadata, renderAllPdfPages, readRenderedPdfPage } from '../../scripts/api/pdf-offscreen.js';
-import { getPdfData } from '../../scripts/api/pdf-storage.js';
-import { extractPdfDataFromTab } from '../../scripts/api/pdf-data-extractor.js';
+import { requestPdfFileSelectionViaMessage } from '../../scripts/api/pdf-selection.js';
 import { LIMITS } from '../../scripts/offscreen/pdf/constants.js';
 import { tSync } from '../../scripts/locales.js';
 import { removePdfOperation } from '../../scripts/api/pdf-operation-storage.js';
@@ -13,8 +12,9 @@ const progressState = vi.hoisted(() => ({ update: vi.fn() }));
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn() }));
 vi.mock('../../scripts/locales.js', async importOriginal => ({ ...(await importOriginal()), getUILanguage: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
-  checkCancellation: vi.fn(), updateProgress: vi.fn(), getUILanguageCached: async () => 'en',
+  checkCancellation: vi.fn(), updateProgress: vi.fn(),
   getAIRequestOptions: data => ({ provider: data.provider, checkCancelled: data.checkCancelled }),
   getProcessingCallbacks: data => ({ updateState: progressState.update, updateProgress: vi.fn(async () => {}), checkCancellation: async () => { await data.checkCancelled?.(); } })
 }));
@@ -24,7 +24,7 @@ vi.mock('../../scripts/api/index.js', () => ({ callAIWithImageAndHistory: vi.fn(
 vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: operation => operation() }));
 vi.mock('../../scripts/api/pdf-offscreen.js', () => ({ extractPdfViaOffscreen: vi.fn(), getPdfMetadata: vi.fn(), renderAllPdfPages: vi.fn(), readRenderedPdfPage: vi.fn() }));
 vi.mock('../../scripts/api/pdf-operation-storage.js', () => ({ removePdfOperation: vi.fn(async () => {}) }));
-vi.mock('../../scripts/api/pdf-data-extractor.js', () => ({ extractPdfDataFromTab: vi.fn() }));
+vi.mock('../../scripts/api/pdf-selection.js', () => ({ requestPdfFileSelectionViaMessage: vi.fn() }));
 vi.mock('../../scripts/api/pdf-storage.js', () => ({ getPdfData: vi.fn(), savePdfData: vi.fn(async () => {}), removePdfData: vi.fn(), validatePdfData: vi.fn() }));
 vi.mock('../../scripts/offscreen/pdf/constants.js', async importOriginal => {
   const actual = await importOriginal();
@@ -37,8 +37,7 @@ const input = { tabId: 1, mode: 'selector', apiKey: 'sample-key', model: 'sample
 const response = text => ({ result: { text, mergeWithPrevious: 'paragraph', metadata: {} }, assistantMessage: text, userMessage: { role: 'user', content: [{ type: 'text', text: 'Sample page' }] } });
 beforeEach(() => {
   vi.clearAllMocks();
-  getPdfData.mockResolvedValue(pdfBytes);
-  extractPdfDataFromTab.mockResolvedValue(pdfBytes);
+  requestPdfFileSelectionViaMessage.mockResolvedValue(pdfBytes);
   vi.stubGlobal('fetch', vi.fn(async () => new Response(pdfBytes)));
   getPdfMetadata.mockResolvedValue({ numPages: 2, metadata: { title: 'Moon Landing' } });
   renderAllPdfPages.mockResolvedValue({ operationId: 'sample-operation', pages: [{ pageNum: 1, ref: 'sample-operation:1', ...image }, { pageNum: 2, ref: 'sample-operation:2', ...image }] });
@@ -92,22 +91,42 @@ describe('PDF pipeline integrity', () => {
     await processPdfDocument(input, 'file:///sample.pdf');
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0][0]).toBe('file:///sample.pdf');
-    expect(extractPdfDataFromTab).not.toHaveBeenCalled();
+    expect(requestPdfFileSelectionViaMessage).not.toHaveBeenCalled();
     expect(getPdfMetadata.mock.calls[0][1]).toEqual(pdfBytes);
   });
 
-  it('retains the local viewer path when file access is denied', async () => {
+  it('asks for the exact PDF in the file picker when file access is denied', async () => {
     vi.stubGlobal('chrome', { ...chrome, extension: { ...chrome.extension, isAllowedFileSchemeAccess: async () => false } });
     await processPdfDocument(input, 'file:///sample.pdf');
     expect(fetch).not.toHaveBeenCalled();
-    expect(extractPdfDataFromTab).toHaveBeenCalledExactlyOnceWith('file:///sample.pdf', input.tabId);
+    expect(requestPdfFileSelectionViaMessage).toHaveBeenCalledExactlyOnceWith('file:///sample.pdf', expect.objectContaining({ processingRunId: input.processingRunId }));
+  });
+
+  it('rejects a picker result when the original tab switched to another local PDF during selection', async () => {
+    const url = 'file:///sample.pdf';
+    vi.stubGlobal('chrome', { ...chrome, extension: { isAllowedFileSchemeAccess: async () => false } });
+    chrome.tabs.get.mockResolvedValueOnce({ id: input.tabId, url }).mockResolvedValueOnce({ id: input.tabId, url: 'file:///other.pdf' });
+    await expect(processPdfDocument({ ...input, url }, url)).rejects.toMatchObject({ translationKey: 'errorSourcePageChanged' });
+    expect(requestPdfFileSelectionViaMessage).toHaveBeenCalledOnce();
+    expect(renderAllPdfPages).not.toHaveBeenCalled();
+  });
+
+  it('discards direct bytes when the file access grant changes during the read', async () => {
+    const fileAccess = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    vi.stubGlobal('chrome', { ...chrome, extension: { isAllowedFileSchemeAccess: fileAccess } });
+    const selected = new TextEncoder().encode('%PDF-1.4\nSelected file.').buffer;
+    requestPdfFileSelectionViaMessage.mockResolvedValueOnce(selected);
+    await processPdfDocument(input, 'file:///sample.pdf');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(requestPdfFileSelectionViaMessage).toHaveBeenCalledOnce();
+    expect(getPdfMetadata.mock.calls[0][1]).toEqual(selected);
   });
 
   it('does not turn an oversized allowed local PDF into a picker request', async () => {
     vi.stubGlobal('chrome', { ...chrome, extension: { ...chrome.extension, isAllowedFileSchemeAccess: async () => true } });
     fetch.mockResolvedValue(new Response(pdfBytes, { headers: { 'Content-Length': '65' } }));
     await expect(processPdfDocument(input, 'file:///sample.pdf')).rejects.toMatchObject({ translationKey: 'errorPdfTooLarge' });
-    expect(extractPdfDataFromTab).not.toHaveBeenCalled();
+    expect(requestPdfFileSelectionViaMessage).not.toHaveBeenCalled();
     expect(callAIWithImageAndHistory).not.toHaveBeenCalled();
   });
 
@@ -380,18 +399,10 @@ describe('PDF pipeline integrity', () => {
   });
 
   it('rejects an oversized web PDF before reading its body', async () => {
-    getPdfData.mockResolvedValue(null);
     vi.stubGlobal('fetch', vi.fn(async () => new Response('%PDF-1.4\nsample', { headers: { 'Content-Length': String(LIMITS.MAX_FILE_SIZE + 1) } })));
     await expect(processPdfDocument(input, 'https://example.org/article.pdf')).rejects.toThrow(/too large/i);
   });
 
-  it('applies the same size limit to bytes extracted from a local PDF tab', async () => {
-    extractPdfDataFromTab.mockResolvedValue(new TextEncoder().encode('%PDF' + 'x'.repeat(61)).buffer);
-    await expect(processPdfDocument(input, 'file:///sample.pdf')).rejects.toThrow(/too large/i);
-    expect(renderAllPdfPages).not.toHaveBeenCalled();
-    expect(readRenderedPdfPage).not.toHaveBeenCalled();
-    expect(callAIWithImageAndHistory).not.toHaveBeenCalled();
-  });
 
   it('preserves valid page content when optional metadata fields have invalid types', async () => {
     callAIWithImageAndHistory.mockResolvedValue({ ...response('Sample paragraph.'), result: { text: 'Sample paragraph.', metadata: { title: 7, author: {}, date: null } } });

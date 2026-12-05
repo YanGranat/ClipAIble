@@ -8,10 +8,9 @@ Salve artigos da web em PDF, EPUB, FB2, Markdown ou áudio.
 
 1. Abra um artigo, um vídeo compatível ou um PDF.
 2. Clique em ClipAIble na barra de ferramentas do Chrome.
+   Ao abrir o ClipAIble pela primeira vez, leia o aviso sobre o tratamento de dados e selecione **Aceitar e continuar**.
 3. Selecione o formato de saída e o modo de extração.
 4. Clique em **Salvar**.
-
-Ao abrir o ClipAIble pela primeira vez, leia o aviso sobre o tratamento de dados e selecione **Aceitar e continuar**.
 
 O menu de contexto da página também oferece ações para salvar. Para PDFs locais, permita o acesso a arquivos nas configurações da extensão no Chrome ou selecione o arquivo correspondente quando solicitado. Mantenha o painel da extensão aberto se for necessário selecionar um arquivo.
 

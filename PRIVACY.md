@@ -24,7 +24,7 @@ API keys, usage statistics, and saved-item history are stored using AES-256-GCM 
 
 Custom AI prompts are sent to the provider when the corresponding feature runs.
 
-AI extraction, translation, summaries, and key claims send the required page content and metadata to the selected AI service. Depending on the extraction mode, this can include page HTML, extracted text, or rendered PDF pages. For YouTube exports, the selected AI service can receive the title and description to help select a subtitle track. For YouTube and Vimeo, it receives the subtitles to structure an article.
+AI extraction, translation, summaries, and key claims send the required page content and metadata to the selected AI service. Depending on the extraction mode, this can include page HTML, extracted text, or rendered PDF pages. For YouTube exports, the selected AI service can receive the title and description to help select a subtitle track. For YouTube and Vimeo, it receives the subtitles to structure an article. When OpenRouter is selected for article AI, it routes requests to a provider for the selected model.
 
 The OCR extraction mode recognizes PDF text on your device. If you also select cloud translation or narration, the recognized text is sent to the selected service for that step.
 
@@ -40,7 +40,7 @@ The external services used by these features include OpenAI, Google, Anthropic, 
 
 Settings, summaries, key claims, processing state, statistics, selector cache, and voice models can remain locally until replaced, cleared, or removed with the extension's stored data. Temporary document-preparation records are used during processing and cleaned up by the owning workflow or startup recovery.
 
-ClipAIble keeps up to 50 recent history entries. In **Statistics**, you can delete individual history entries without resetting totals, clear statistics and history, or clear the selector cache. Turning off statistics collection does not delete prior entries. Closing a summary or key-claims panel clears its saved text.
+ClipAIble keeps up to 50 recent history entries and shows the newest ten in **Statistics**. In that panel, you can delete displayed entries individually without resetting totals, clear statistics and history, or clear the selector cache. Turning off statistics collection does not delete prior entries. Closing a summary or key-claims panel clears its saved text.
 
 Settings exports exclude API keys and include saved custom AI prompts. If you include statistics or selector cache, the exported file contains that data, including saved-item history where present.
 

@@ -25,6 +25,88 @@ async function extract(body, selectors = {}, prepare = () => {}) {
   return { ...result, plain: node.textContent.replace(/\s+/g, ' ').trim() };
 }
 describe('Reading ownership', () => {
+  it.each([null, {}])('keeps authored side material while dropping independently linked article previews (%j)', async selectors => {
+    const opening = 'The station recorded the temperature every hour and verified the sensors. '.repeat(5).trim();
+    const result = await extract('<article><div class="kicker"><a rel="tag" href="/topics/outdoors">Site topic navigation</a></div>' +
+      '<h1>Field report</h1><p>' + opening + '</p>' +
+      '<aside><div><a href="/preview"><img src="/card.jpg" alt="Preview" width="640" height="480"></a></div>' +
+      '<a href="/preview"><h3>Story preview</h3></a><button type="button">Save for later</button></aside>' +
+      '<aside><h3><a href="/analysis">Authored analysis</a></h3><a href="/analysis"><img src="/authored.jpg" width="640" height="480"></a>' +
+      '<p>The measurements were compared against the calibrated reference observations.</p></aside>' +
+      '<p>Read the <a href="/original-study">original study</a> for the entire procedure. The final readings were consistent.</p>' +
+      '<section><img src="/next.jpg" width="640" height="480"><div><h2>Next article</h2><div>Next story preview</div></div>' +
+      '<a href="/next" aria-label="Read next story"></a></section></article>', selectors);
+    expect(result.plain).toContain('calibrated reference observations');
+    expect(result.plain).toContain('original study');
+    expect(result.plain).not.toMatch(/Site topic navigation|Story preview|Next article|Next story preview/);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/authored.jpg']);
+  });
+
+  it('keeps a chapter sequence and a linked headline note as reading content', async () => {
+    const result = await extract('<article><div class="kicker"><a href="/chapters/start">Earlier chapters</a></div><h1>Field report</h1>' +
+      '<p>The report continues the account of experiments begun in the earlier chapters.</p>' +
+      '<p><a href="/topics/recording">The field recording topic</a> is important to the methods.</p>' +
+      '<section><img src="/chapter.jpg" width="640" height="480"><h2>Next article</h2>' +
+      '<a href="/chapters/next" rel="next">The next chapter of the serialized report</a></section></article>', null);
+    expect(result.plain).toContain('The field recording topic');
+    expect(result.plain).toContain('The next chapter of the serialized report');
+  });
+
+  it.each([null, {}])('drops research-site controls while keeping scholarly references and acknowledgments (%j)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The field team measured quarter-hour changes repeatedly over the complete observation window.</p>' +
+      '<p>For instructions on writing a citation, read <a href="/citation-format">the documentation for researchers</a>.</p>' +
+      '<section role="doc-bibliography"><h2>Bibliography</h2><p>Wren, A. The independent survey.</p></section>' +
+      '<section><h2>Academic Tools</h2><blockquote><table><tr><td><img src="/tool.png"></td>' +
+      '<td><a href="/citation">How to cite this entry</a>.</td></tr><tr><td><img src="/tool.png"></td>' +
+      '<td><a href="/reading-copy">Preview the PDF version of this entry</a>.</td></tr></table></blockquote></section>' +
+      '<section><h2>Acknowledgments</h2><p>The field work received funding from the Observatory. See its ' +
+      '<a href="/donations/">fundraising history</a> for context.</p></section>' +
+      '<div><a href="/donations/">This research library needs your support.<br>Please help keep it free.</a></div></article>', selectors);
+    expect(result.plain).toContain('the documentation for researchers');
+    expect(result.plain).toContain('Wren, A. The independent survey.');
+    expect(result.plain).toContain('fundraising history');
+    expect(result.plain).not.toMatch(/Academic Tools|Preview the PDF version|library needs your support/);
+  });
+
+  it('drops a standalone legacy application panel and keeps the linked funding example in the article', async () => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<table border="0"><tr><td bgcolor="#ffcc80">Work on a field project? Get funded by ' +
+      '<a href="https://grants.example.test/apply.html">the external fund</a>.</td></tr></table>' +
+      '<p>The field team measured quarter-hour changes repeatedly and compared them against an independent sample.</p>' +
+      '<p>The authors give an example of how to <a href="https://grants.example.test/apply.html">apply for funding</a> in the body.</p>' +
+      '<table><thead><tr><th>Grant</th><th>Amount</th></tr></thead><tbody><tr><td>Field support</td><td>20</td></tr></tbody></table></article>', null);
+    expect(result.plain).toContain('apply for funding');
+    expect(result.plain).not.toContain('Get funded by');
+    expect(result.content.filter(item => item.type === 'table')).toHaveLength(1);
+  });
+
+  it.each([null, {}])('keeps related references listed in the document contents through a nested heading anchor (%j)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1><div id="toc"><ul>' +
+      '<li><a href="#protocol">Protocol</a></li><li><a href="#connections">Related Entries</a></li></ul></div>' +
+      '<h2 id="protocol">Protocol</h2><p>The team measured each observation and kept detailed records explaining the method.</p>' +
+      '<div id="related-entries"><h2><a id="connections">Related Entries</a></h2>' +
+      '<p><a href="/field-technique">Field technique</a> | <a href="/sampling">Reference sampling</a></p></div></article>', selectors);
+    expect(result.content.find(item => item.type === 'heading' && item.text === 'Related Entries')).toMatchObject({ id: 'connections' });
+    expect(result.plain).toContain('Field technique');
+    expect(result.plain).toContain('Reference sampling');
+  });
+
+  it.each([null, {}])('omits a declared navigation-only contents block while keeping its sections and prose annotations (%j)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<div class="contents"><h2>Contents</h2><h3>Reference sections</h3><ul>' +
+      '<li><a href="#protocol">Protocol</a></li><li><a href="#result">Result</a></li></ul></div>' +
+      '<section class="contents"><h2>Independent references</h2><ul><li><a href="#protocol">Protocol</a> includes the full setup.</li>' +
+      '<li><a href="#result">Result</a></li></ul></section>' +
+      '<h2><a id="protocol">Protocol</a></h2><p>The team measured observations at predefined intervals.</p>' +
+      '<h2 id="result">Result</h2><p>The result was consistent with the separate test.</p></article>', selectors);
+    expect(result.plain).not.toMatch(/Contents|Reference sections/);
+    expect(result.plain).toContain('includes the full setup');
+    expect(result.content.find(item => item.type === 'heading' && item.text === 'Protocol')).toMatchObject({ id:'protocol' });
+    expect(result.content.find(item => item.type === 'heading' && item.text === 'Result')).toMatchObject({ id:'result' });
+  });
+
+
   it.each([null, {}])('removes single linked suggestions while retaining authored links and referenced notes (%j)', async selectors => {
     const opening = 'The station recorded the temperature every hour and verified the sensors. '.repeat(5).trim();
     const result = await extract('<article><h1>Field report</h1><p>' + opening + '</p>' +
@@ -334,8 +416,19 @@ describe('Reading ownership', () => {
     expect(result.content.filter(item => item.type === 'image').map(item => item.caption)).toEqual(['Earlier measurement.', 'Later measurement.']);
   });
   it('reads presentation tables as flow without consuming their media', async () => {
-    const result = await extract('<article><h1>Field report</h1><table role="presentation"><tr><td><h2>Measurements</h2><p>The first observation remains before its image.</p><img src="/chart.png" width="640" height="480"><p>The final observation remains after its image.</p></td></tr></table></article>');
-    expect(result.content.map(item => item.type)).toEqual(['heading', 'paragraph', 'image', 'paragraph']);
+    const result = await extract('<article><h1>Field report</h1><table role="presentation"><tr><td><h2>Measurements</h2><p>The first observation remains before its image.</p><img src="/chart.png" width="640" height="480"><ul><li>First measurement</li><li>Second measurement</li></ul><p>The final observation remains after its image.</p></td></tr></table></article>');
+    expect(result.content.map(item => item.type)).toEqual(['heading', 'paragraph', 'image', 'list', 'paragraph']);
+    expect(result.content[3].items).toMatchObject([{ html: 'First measurement' }, { html: 'Second measurement' }]);
+  });
+
+  it('reads borderless legacy prose wrappers as flow while keeping authored tables', async () => {
+    const segments = ['The first observation establishes the reference point for the measurements reported in this notebook.',
+      'The second observation records a change in the behaviour after the instrument reaches its operating temperature.',
+      'The final observation gives readers enough context to interpret the result and repeat the work on another day.'];
+    const result = await extract(`<main><h1>Field report</h1><table border="0" cellspacing="0"><tr><td><img src="/spacer.gif" width="1" height="1"></td><td><table border="0" cellpadding="0"><tr><td><p>${segments.join('<br><br>')}</p></td></tr></table></td></tr></table><table><caption>Comparison</caption><tr><th>Location</th><th>Result</th></tr><tr><td>North</td><td>Verified</td></tr></table><table border="0"><tr><td>Standalone compact data.</td></tr></table></main>`, { content: 'main' });
+    expect(result.content.filter(item => item.type === 'table')).toHaveLength(2);
+    const prose = result.content.filter(item => item.type === 'paragraph').map(item => item.html || item.text).join(' ');
+    for (const segment of segments) expect(prose).toContain(segment);
   });
 
   it('retains selected prose inside a table outside the reading roots', async () => {

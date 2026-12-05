@@ -4,7 +4,7 @@
 
 import { compareDomOrder, getDocumentFragmentTarget, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
-import { DOCUMENT_CONTENTS, isDocumentHeadline, isEditorialLayoutLabel, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
+import { DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
 import { getAnnotationTarget } from './annotations.js';
 
@@ -368,6 +368,8 @@ function findPublisherWidgets(root, linkedTargets) {
   }
 
   regions.push(...findSearchPreviewLists(root, ownsFragment));
+  regions.push(...findPublicationToolPanels(root));
+  regions.push(...findPublisherFundingLinks(root, ownsFragment));
 
   const headline = Array.from(root.querySelectorAll('h1')).find(isDocumentHeadline);
   if (!headline) return regions;
@@ -399,14 +401,81 @@ function findPublisherWidgets(root, linkedTargets) {
   }
 
   // Taxonomy links preceding the headline are category navigation, not body references.
+  const topic = headline.previousElementSibling;
+  const topicalLabel = topic && Array.from(topic.classList).some(name => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
   for (const link of root.querySelectorAll('a[href]')) {
     if (compareDomOrder(link, headline) >= 0 || link.closest('p,blockquote,pre,figure,figcaption') || ownsFragment(link)) continue;
     if (link.matches('[rel~="tag"]')) { regions.push(link); continue; }
-    if (!/^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent))) continue;
+    const linkedTopic = topicalLabel && topic.contains(link) && !ownsFragment(topic) &&
+      (link === topic || topic.querySelectorAll('a[href]').length === 1) &&
+      normalize(topic.textContent) === normalize(link.textContent) && !topic.querySelector('img,picture,video,audio');
+    const bracketed = /^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent));
+    if (!linkedTopic && !bracketed) continue;
     try {
       const href = new URL(link.getAttribute('href'), link.baseURI);
-      if (href.origin === new URL(root.ownerDocument.URL).origin && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
+      if (href.origin !== new URL(root.ownerDocument.URL).origin) continue;
+      if (linkedTopic && /\/(?:tag|tags|category|topic|topics)\//i.test(href.pathname)) regions.push(topic);
+      if (bracketed && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
     } catch { /* Ignore a malformed category link. */ }
+  }
+  return regions;
+}
+
+/** Recognize publication-format actions presented as a layout table. */
+function findPublicationToolPanels(root) {
+  const panels = [];
+  const citationAction = /\bcite this (?:entry|article|page|paper|publication)\b/i;
+  const formatAction = /\b(?:pdf|print) (?:version|copy) of this (?:entry|article|page|paper|publication)\b/i;
+  const references = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"],[role~="doc-noteref"][href*="#"]'), getDocumentFragmentTarget);
+  for (const heading of root.querySelectorAll(PANEL_HEADING)) {
+    if (!/^(?:academic|citation|publication|article|entry) tools$/i.test(heading.textContent.trim())) continue;
+    const panel = heading.parentElement;
+    if (panel === root || panel.childElementCount !== 2 || panel.firstElementChild !== heading ||
+        panel.closest('[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-appendix"]') ||
+        references.some(target => target && panel.contains(target))) continue;
+    const wrapper = panel.lastElementChild;
+    const table = wrapper.matches('table') ? wrapper : wrapper.firstElementChild;
+    if (!table?.matches('table') || wrapper.textContent.trim() !== table.textContent.trim() || table.querySelector('th,thead,caption')) continue;
+    const rows = Array.from(/** @type {HTMLTableElement} */ (table).rows);
+    if (rows.length < 2 || !rows.every(row => row.cells.length === 2 && !row.cells[0].textContent.trim() &&
+        row.cells[0].querySelector('img,svg') && row.cells[1].querySelector('a[href]'))) continue;
+    const labels = Array.from(table.querySelectorAll('a[href]'), link => link.textContent.trim());
+    if (labels.some(label => citationAction.test(label)) && labels.some(label => formatAction.test(label))) panels.push(panel);
+  }
+  return panels;
+}
+
+/** A standalone appeal belongs to the publisher rather than the article. */
+function findPublisherFundingLinks(root, ownsFragment) {
+  const regions = [];
+  for (const link of root.querySelectorAll('a[href]')) {
+    if (link.closest('p,blockquote,pre,figure,figcaption,li,table,[role~="doc-appendix"]') || ownsFragment(link)) continue;
+    const wrapper = link.parentElement;
+    if (!isSingleChildBlock(wrapper) || ownsFragment(wrapper) || link.querySelector('p,article,table,pre,blockquote')) continue;
+    const message = link.textContent.trim().replace(/\s+/g, ' ');
+    if (!/\b(?:donat(?:e|ions?)|funding|fundraising|support)\b/i.test(message) ||
+        !/\b(?:please (?:read|help|consider|donate)|help (?:support|keep|fund)|needs? your support)\b/i.test(message)) continue;
+    try {
+      const destination = new URL(link.getAttribute('href'), link.baseURI);
+      if (/\/(?:giving|fundraising|donate|donations?)(?:\/|$)/i.test(destination.pathname)) regions.push(wrapper);
+    } catch { /* Invalid link. */ }
+  }
+  const opening = Array.from(root.querySelectorAll('p')).find(paragraph => paragraph.textContent.trim().length >= 80);
+  if (!opening) return regions;
+  for (const table of root.querySelectorAll('table')) {
+    if (table.contains(opening) || compareDomOrder(table, opening) >= 0 || ownsFragment(table) ||
+        table.querySelector('th,caption,thead,table')) continue;
+    const rows = /** @type {HTMLTableElement} */ (table).rows;
+    if (rows.length !== 1 || rows[0].cells.length !== 1 || !rows[0].cells[0].hasAttribute('bgcolor')) continue;
+    const links = table.querySelectorAll('a[href]');
+    const message = table.textContent.trim().replace(/\s+/g, ' ');
+    if (links.length !== 1 || message.length > 200 ||
+        !/\b(?:get funded|(?:receive|secure|apply for) funding)\b/i.test(message)) continue;
+    try {
+      const destination = new URL(links[0].getAttribute('href'), links[0].baseURI);
+      if (/^https?:$/.test(destination.protocol) && destination.origin !== new URL(root.ownerDocument.URL).origin &&
+          /\/(?:apply|application)(?:[./-]|$)/i.test(destination.pathname)) regions.push(table);
+    } catch { /* Invalid link. */ }
   }
   return regions;
 }
@@ -501,6 +570,15 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const hasAuthoredAnchor = node => isReadingOwned(node, readingRoots) &&
     (node.matches('h1,h2,h3,h4,h5,h6') || node.matches('section') &&
       node.querySelector(':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6'));
+  const ownsContentsHeading = node => {
+    if (!node.matches('div,section,h2,h3,h4,h5,h6')) return false;
+    const heading = node.matches('div,section') ? node.firstElementChild : node;
+    if (!heading?.matches('h2,h3,h4,h5,h6')) return false;
+    const headings = batch
+      ? batch.contentsHeadings ??= new Set(readingRoots.flatMap(findContentsHeadings))
+      : new Set(readingRoots.flatMap(findContentsHeadings));
+    return headings.has(heading);
+  };
   const hasExactRole = (node, role) => node.id.toLowerCase() === role ||
     Array.from(node.classList).some(name => name.toLowerCase() === role);
   if (element.closest(INTERFACE_REGIONS) || isPublisherLinkAction(element)) return true;
@@ -678,6 +756,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
         className === excluded || className.startsWith(excluded + '-') || 
         className.endsWith('-' + excluded)) &&
         !isEditorialLayoutLabel(element, element, excluded) &&
+        !(excluded.startsWith('related') && ownsContentsHeading(element)) &&
         !(excluded === 'sidebar' && isReferencedReadingAside(element, readingRoots, tocRoots))) {
       return true;
     }
@@ -708,6 +787,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
         const matchingRole = role.test(parentClass) || parentId === excluded ||
           (role.test(parentId) && !hasAuthoredAnchor(parent));
         if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded) ||
+            (excluded.startsWith('related') && ownsContentsHeading(parent)) ||
             (excluded === 'sidebar' && isReferencedReadingAside(parent, readingRoots, tocRoots))) return false;
         if (excluded === 'overlay' && !parent.matches('aside,dialog,[role~="dialog"],[aria-modal="true"],[inert]') &&
             selectedFlows.some(root => parent.contains(root)) &&

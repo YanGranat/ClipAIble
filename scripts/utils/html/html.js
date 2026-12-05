@@ -93,7 +93,7 @@ export function adjustColorBrightness(hex, percent) {
 }
 
 /**
- * Clean title - basic cleaning (invisible characters, whitespace normalization)
+ * Normalize title whitespace and discretionary hyphens.
  * Used for PDF, EPUB, FB2, HTML generation where title comes from page extraction
  * @param {string} title - Title to clean
  * @returns {string} Cleaned title
@@ -103,9 +103,6 @@ export function cleanTitle(title) {
   
   return title
     .replace(/\u00AD/g, '')      // Soft hyphen
-    .replace(/\u200B/g, '')       // Zero-width space
-    .replace(/\u200C/g, '')       // Zero-width non-joiner
-    .replace(/\u200D/g, '')       // Zero-width joiner
     .replace(/\uFEFF/g, '')       // Zero-width no-break space
     .replace(/[\u2010-\u2015]/g, '-') // Various dashes to standard hyphen
     .replace(/\s+/g, ' ')         // Collapse multiple spaces

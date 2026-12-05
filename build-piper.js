@@ -28,6 +28,24 @@ export function patchPiperTtsSource(source, filename) {
     '.InferenceSession.create(await modelBlob.arrayBuffer(), { executionProviders: ["wasm"] })', 'WASM execution provider');
   replaceOnce(/async predict\(text\) \{/,
     'async predict(text, speed = 1) { if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid speech speed");', 'speed input');
+  replaceOnce(/    const input = JSON\.stringify\(\[\{ text: text\.trim\(\) \}\]\);\s+const phonemeIds = await new Promise\(async \(resolve\) => \{[\s\S]*?\n    \}\);(?=\n    const speakerId)/,
+    '    const phonemeIds = await readPiperPhonemes(__privateGet(this, _createPiperPhonemize).bind(this), text, __privateGet(this, _modelConfig).espeak.voice, __privateGet(this, _wasmPaths));', 'phonemizer completion');
+  replaceOnce(/static async create\(options\) \{\s+const session = new _TtsSession\(options\);\s+await session\.waitReady;\s+return session;\s+\}/,
+    `static async create(options) {
+      const previous = _TtsSession._instance;
+      if (previous && previous.voiceId !== options.voiceId) {
+        _TtsSession._instance = null;
+        await previous.waitReady.catch(() => {});
+        await __privateGet(previous, _ortSession)?.release();
+      }
+      const session = new _TtsSession(options);
+      try { await session.waitReady; }
+      catch (error) {
+        if (_TtsSession._instance === session) _TtsSession._instance = null;
+        throw error;
+      }
+      return session;
+    }`, 'voice-specific inference session');
   replaceOnce(/const lengthScale = __privateGet\(this, _modelConfig\)\.inference\.length_scale;/,
     'const lengthScale = __privateGet(this, _modelConfig).inference.length_scale / speed;', 'duration scale');
   replaceOnce(/return session\.predict\(config\.text\);/,
@@ -45,19 +63,38 @@ export function patchPiperTtsSource(source, filename) {
     let modelSession;
     try {
       modelSession = await __privateGet(this, _ort).InferenceSession.create(await modelBlob.arrayBuffer(), { executionProviders: ["wasm"] });
-      if (!cachedModel) await writeBlob(modelUrl, modelBlob);
     } catch (error) {
-      await modelSession?.release();
-      await removeBlob(modelUrl);
+      if (cachedModel && /protobuf parsing failed|no graph was found in the protobuf/i.test(error?.message)) {
+        await removeBlob(modelUrl);
+        throw Object.assign(new Error('Invalid cached speech model', { cause: error }), { code: 'PIPER_MODEL_CACHE_INVALID' });
+      }
       throw error;
     }
+    try { if (!cachedModel) await writeBlob(modelUrl, modelBlob); }
+    catch (error) { await modelSession.release(); throw error; }
     __privateSet(this, _ortSession, modelSession);`, 'validated model cache commit');
   replaceOnce(/async function getBlob\(url, callback\) \{[\s\S]*?\n\}(?=\nasync function download)/,
     getPiperBlob.toString().replace('getPiperBlob', 'getBlob'), 'configuration cache validation');
   replaceOnce(/async function download\(voiceId, callback\) \{[\s\S]*?\n\}(?=\nasync function remove)/,
     downloadPiperVoice.toString().replace('downloadPiperVoice', 'download'), 'validated download admission');
-  source += '\n' + validatePiperConfig.toString() + '\n';
+  source += '\n' + validatePiperConfig.toString() + '\n' + readPiperPhonemes.toString() + '\n';
   return source;
+}
+
+async function readPiperPhonemes(createPhonemizer, text, voice, wasmPaths) {
+  let phonemeIds;
+  const phonemizer = await createPhonemizer({
+    print: output => { phonemeIds = JSON.parse(output).phoneme_ids; },
+    printErr: message => { throw new Error(message); },
+    locateFile: url => {
+      if (url.endsWith('.wasm')) return wasmPaths.piperWasm;
+      if (url.endsWith('.data')) return wasmPaths.piperData;
+      return url;
+    }
+  });
+  phonemizer.callMain(['-l', voice, '--input', JSON.stringify([{ text: text.trim() }]), '--espeak_data', '/espeak-ng-data']);
+  if (!Array.isArray(phonemeIds) || !phonemeIds.length) throw new Error('The phonemizer returned no speech data');
+  return phonemeIds;
 }
 
 async function fetchPiperBlob(url, callback) {
@@ -105,13 +142,19 @@ function validatePiperConfig(value) {
 
 async function getPiperBlob(url, callback) {
   const cached = await readBlob(url);
-  let blob = cached;
-  try {
-    if (!blob) blob = await fetchBlob(url, callback);
-    if (url.endsWith('.json')) validatePiperConfig(await blob.text());
-    if (!cached) await writeBlob(url, blob);
-    return blob;
-  } catch (error) { if (cached) await removeBlob(url); throw error; }
+  const blob = cached || await fetchBlob(url, callback);
+  if (url.endsWith('.json')) {
+    try { validatePiperConfig(await blob.text()); }
+    catch (error) {
+      if (!cached) throw error;
+      await removeBlob(url);
+      throw Object.assign(new Error('Invalid cached speech model configuration', { cause: error }), {
+        code: 'PIPER_MODEL_CACHE_INVALID'
+      });
+    }
+  }
+  if (!cached) await writeBlob(url, blob);
+  return blob;
 }
 
 async function downloadPiperVoice(voiceId, callback) {

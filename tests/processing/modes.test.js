@@ -72,7 +72,7 @@ vi.mock('../../scripts/utils/html.js', async original => ({
 }));
 
 vi.mock('../../scripts/translation/index.js', () => ({
-  detectLanguageByCharacters: vi.fn((text) => {
+  detectLocalLanguage: vi.fn(async (text) => {
     if (/[а-яё]/i.test(text)) return 'ru';
     if (/[一-龠]/.test(text)) return 'zh';
     return 'en';
@@ -131,10 +131,10 @@ vi.mock('../../scripts/locales.js', () => ({
   })
 }));
 
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: vi.fn(async () => 'en') }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
   getAIRequestOptions: data => ({ provider: data.provider, checkCancelled: data.checkCancelled, promptOverrides: data.promptOverrides }),
   checkCancellation: vi.fn(async () => {}),
-  getUILanguageCached: vi.fn(async () => 'en'),
   updateProgress: vi.fn(async () => {}),
   getProcessingCallbacks: () => ({
     updateState: vi.fn(),
@@ -678,7 +678,7 @@ describe('processing/modes', () => {
     }, 10000);
 
     it('should detect language from content', async () => {
-      const { detectLanguageByCharacters } = await import('../../scripts/translation/index.js');
+      const { detectLocalLanguage } = await import('../../scripts/translation/index.js');
       
       const mockResult = {
         title: 'Заголовок',
@@ -692,7 +692,7 @@ describe('processing/modes', () => {
         result: mockResult
       }]);
 
-      detectLanguageByCharacters.mockReturnValueOnce('ru');
+      detectLocalLanguage.mockResolvedValueOnce('ru');
 
       const result = await processWithoutAI({
         html: '<html>Content</html>',
@@ -702,7 +702,7 @@ describe('processing/modes', () => {
       });
 
       expect(result.detectedLanguage).toBe('ru');
-      expect(detectLanguageByCharacters).toHaveBeenCalled();
+      expect(detectLocalLanguage).toHaveBeenCalled();
     });
 
     it('should throw error if extraction returns no content', async () => {

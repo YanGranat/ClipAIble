@@ -4,7 +4,6 @@
 // This resolves all module imports at build time, eliminating need for import maps
 
 import * as esbuild from 'esbuild';
-import { patchPiperTtsSource, patchPiperPhonemizerSource } from './build-piper.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -26,13 +25,14 @@ async function build() {
   try {
     console.log('🔨 Building offscreen bundle...');
     
-    const outfile = 'dist/offscreen-bundle.js';
-    const outdir = 'dist';
+    const outdir = path.resolve(__dirname, process.argv[2] || 'dist');
+    const outfile = path.join(outdir, 'offscreen-bundle.js');
     
     // Ensure the output directory exists
     await fs.mkdir(outdir, { recursive: true });
     
     await esbuild.build({
+      absWorkingDir: __dirname,
       entryPoints: ['offscreen.js'],
       bundle: true,
       format: 'iife', // Self-contained, not a module
@@ -61,44 +61,7 @@ async function build() {
       minify: false,
       sourcemap: true,
       
-      // CRITICAL: Plugin to handle bare module specifiers
       plugins: [{
-        name: 'resolve-onnxruntime',
-        setup(build) {
-          build.onLoad({ filter: /[/\\]piper-o91UDS6e\.js$/ }, async () => ({
-            contents: patchPiperPhonemizerSource(await fs.readFile(path.join(__dirname, 'lib/piper-wasm/piper_phonemize.js'), 'utf8')),
-            loader: 'js'
-          }));
-          // Intercept onnxruntime-web imports
-          build.onResolve({ filter: /^onnxruntime-web$/ }, async (args) => {
-            // Resolve to the WASM bundle (browser-friendly)
-            try {
-              const onnxPath = require.resolve(
-                'onnxruntime-web/dist/ort.wasm.bundle.min.mjs'
-              );
-              console.log(`✅ Resolving onnxruntime-web → ${path.relative(process.cwd(), onnxPath)}`);
-              return { path: onnxPath };
-            } catch (error) {
-              // Fallback to package root
-              try {
-                const onnxPath = require.resolve('onnxruntime-web');
-                console.log(`✅ Resolving onnxruntime-web (fallback) → ${path.relative(process.cwd(), onnxPath)}`);
-                return { path: onnxPath };
-              } catch (fallbackError) {
-                console.error(`❌ Failed to resolve onnxruntime-web: ${fallbackError.message}`);
-                throw fallbackError;
-              }
-            }
-          });
-          
-          // Handle dynamic imports of onnxruntime-web within piper-tts-web
-          build.onLoad({ filter: /piper-tts-web/ }, async (args) => {
-            const source = await fs.readFile(args.path, 'utf8');
-            const contents = patchPiperTtsSource(source, args.path);
-            return { contents, loader: 'js' };
-          });
-        }
-      }, {
         name: 'chrome-runtime-url',
         setup(build) {
           // Handle chrome.runtime.getURL() calls - keep them for runtime resolution

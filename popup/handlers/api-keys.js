@@ -51,56 +51,26 @@ export function setupApiKeyToggle(toggleButton, input, decryptApiKey, maskApiKey
     const isCurrent = () => revision === currentRevision && input.dataset.provider === provider &&
       providerSelect?.value === selectedProvider &&
       input.dataset.encrypted === encrypted && input.value === value && input.type === type;
-    const isPassword = input.type === 'password';
-    const eyeIcon = toggleButton.querySelector('.eye-icon');
-    
-    if (isPassword) {
-      // Show full key
-      if (input.dataset.encrypted) {
+    if (type === 'password') {
+      if (encrypted) {
         try {
           const decrypted = await decryptApiKey(encrypted);
           if (!isCurrent()) return;
           input.value = decrypted;
-          input.dataset.decrypted = decrypted; // Store decrypted for quick hide
         } catch (error) {
           if (!isCurrent()) return;
           logError('Failed to decrypt API key', error);
-          // Show toast if provided
           if (showToast && t) {
-            const errorMsg = await t('errorDecryptFailed');
-            if (!isCurrent()) return;
-            showToast(errorMsg, 'error', { key: 'errorDecryptFailed' });
+            const message = await t('errorDecryptFailed');
+            if (isCurrent()) showToast(message, 'error', { key: 'errorDecryptFailed' });
           }
-          // If decryption fails, try to use current value if it's not masked
-          if (!input.value.startsWith('****')) {
-            input.dataset.decrypted = input.value;
-          }
+          return;
         }
-      } else if (input.value && !input.value.startsWith('****')) {
-        // Key is already visible or not masked
-        input.dataset.decrypted = input.value;
       }
       setApiKeyVisibility(input, toggleButton, true);
-      if (eyeIcon) {
-        eyeIcon.textContent = '🔒';
-      }
     } else {
-      // Hide key
-      if (!input.dataset.encrypted) {
-        delete input.dataset.decrypted;
-      } else if (input.dataset.decrypted) {
-        input.value = maskApiKey(input.dataset.decrypted);
-      } else if (input.value && !input.value.startsWith('****')) {
-        input.dataset.decrypted = input.value;
-        input.value = maskApiKey(input.value);
-      } else {
-        // Fallback: mask current value if no decrypted value available
-        input.value = maskApiKey(input.value);
-      }
+      if (encrypted) input.value = maskApiKey(input.value);
       setApiKeyVisibility(input, toggleButton, false);
-      if (eyeIcon) {
-        eyeIcon.textContent = '👁';
-      }
     }
   });
 }
@@ -115,14 +85,7 @@ export function setupApiKeyToggle(toggleButton, input, decryptApiKey, maskApiKey
  * @param {Function} [t] - Optional translation function for error messages
  */
 export function setupAllApiKeyToggles(elements, decryptApiKey, maskApiKey, logError, showToast = null, t = null) {
-  // Main API key (OpenAI) - no toast on error
-  setupApiKeyToggle(elements.toggleApiKey, elements.apiKey, decryptApiKey, maskApiKey, logError, null, null, elements.apiProviderSelect);
-  
-  // Claude API key - no toast on error
-  setupApiKeyToggle(elements.toggleClaudeApiKey, elements.claudeApiKey, decryptApiKey, maskApiKey, logError);
-  
-  // Gemini API key - no toast on error
-  setupApiKeyToggle(elements.toggleGeminiApiKey, elements.geminiApiKey, decryptApiKey, maskApiKey, logError);
+  setupApiKeyToggle(elements.toggleApiKey, elements.apiKey, decryptApiKey, maskApiKey, logError, showToast, t, elements.apiProviderSelect);
   
   // Google API key - no toast on error
   setupApiKeyToggle(elements.toggleGoogleApiKey, elements.googleApiKey, decryptApiKey, maskApiKey, logError);

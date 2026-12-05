@@ -106,11 +106,15 @@ describe('processing request lifetime', () => {
     const signal = state.getProcessingSignal(state.getProcessingRunId());
     let release;
     storage.get.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
-    const cancellation = state.cancelProcessing(vi.fn());
+    const reported = vi.fn();
+    const cancellation = state.cancelProcessing(vi.fn()).then(reported);
     expect(signal.aborted).toBe(true);
     expect(state.getProcessingState().isCancelled).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const reportedBeforeRelease = reported.mock.calls.length;
     release({});
     await cancellation;
+    expect(reportedBeforeRelease).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 

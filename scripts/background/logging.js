@@ -4,7 +4,7 @@
 
 import { validateDeps } from '../utils/di-validation.js';
 import { sanitizeLogData } from '../utils/logging.js';
-import { sanitizeLogText } from '../utils/security.js';
+import { sanitizeLogText } from '../utils/security/log-redaction.js';
 
 /**
  * @typedef {Object} ServiceWorkerGlobalScopeWithLogging

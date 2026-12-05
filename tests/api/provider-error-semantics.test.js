@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callOpenAI } from '../../scripts/api/openai.js';
+import { callOpenAI, callOpenAIWithImage, callOpenAIWithImageAndHistory } from '../../scripts/api/openai.js';
 import { callClaudeAPI } from '../../scripts/api/claude.js';
 import { callGeminiAPI } from '../../scripts/api/gemini.js';
 import { callGrokAPI } from '../../scripts/api/grok.js';
@@ -9,9 +9,10 @@ import { createApiError } from '../../scripts/api/http-errors.js';
 import { getUserFriendlyErrorDescriptor } from '../../scripts/utils/error-messages.js';
 import { handleError } from '../../scripts/utils/error-handler.js';
 import { getDeepSeekRequestConfig } from '../../scripts/api/deepseek.js';
+import { log, logDebug, logError } from '../../scripts/utils/logging.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn(), criticalLog: vi.fn() }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/encryption.js', () => ({ decryptApiKey: async value => value }));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 const providers = [
@@ -21,6 +22,31 @@ const providers = [
 ];
 
 describe('provider error identity', () => {
+  const openAIMessages = [
+    ['text', () => callOpenAI('System', 'Source text', 'synthetic-key')],
+    ['image', () => callOpenAIWithImage('System', 'Source text', 'data:image/png;base64,c2FtcGxl', 'synthetic-key')],
+    ['history', () => callOpenAIWithImageAndHistory('System', 'Source text', 'data:image/png;base64,c2FtcGxl', [], 'synthetic-key')]
+  ];
+  it.each(openAIMessages)('keeps malformed OpenAI %s responses out of errors and logs', async (_mode, request) => {
+    const articleText = 'Synthetic report content.';
+    const responses = [
+      ['errorFailedToParseResponse', articleText],
+      ['errorAiResponseNotValidJson', JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: articleText } }] })]
+    ];
+    log.mockClear();
+    logDebug.mockClear();
+    logError.mockClear();
+    for (const [translationKey, body] of responses) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(body)));
+      let failure;
+      try { await request(); } catch (error) { failure = error; }
+      expect(failure).toMatchObject({ code: 'parse_error', translationKey, translationParams: {} });
+      expect(failure.message).not.toContain(articleText);
+      expect(failure.cause).toBeUndefined();
+    }
+    expect(JSON.stringify([...log.mock.calls, ...logDebug.mock.calls, ...logError.mock.calls])).not.toContain(articleText);
+  });
+
   it.each(providers)('%s retains non-English HTTP authentication failures', async (provider, request, model) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'Accès refusé' } }), { status: 401 })));
     await expect(request('', 'Sample', 'synthetic-key', model, false)).rejects.toMatchObject({ status: 401, code: 'auth_error', translationKey: 'errorApiKeyInvalid' });

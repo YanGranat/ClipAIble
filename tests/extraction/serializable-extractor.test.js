@@ -7,7 +7,7 @@ let source;
 beforeAll(async () => { source = await generateExtractAutomaticallyInlined(); });
 afterEach(() => { pages.splice(0).forEach(page => page.window.close()); });
 
-async function extract(body, selectors = { content: 'article', title: 'h1' }) {
+function installExtractor(body) {
   const page = new JSDOM(`<!doctype html><title>Field report</title>${body}`, {
     url: 'https://example.test/report', runScripts: 'outside-only'
   });
@@ -16,6 +16,11 @@ async function extract(body, selectors = { content: 'article', title: 'h1' }) {
   page.window.eval(source.replace('export async function', 'async function') + '\nwindow.entry = extractAutomaticallyInlined;');
   const serialized = page.window.entry.toString();
   const entry = page.window.eval(`(${serialized})`);
+  return { page, entry };
+}
+
+async function extract(body, selectors = { content: 'article', title: 'h1' }) {
+  const { page, entry } = installExtractor(body);
   const before = page.window.document.body.innerHTML;
   const result = await entry(page.window.location.href, false, selectors);
   expect(result.error).toBeUndefined();
@@ -37,6 +42,31 @@ describe('Serializable article runtime', () => {
   });
 
   const report = 'The survey records the route from the valley to the upper ridge. The observers compared the depth of each channel and marked where the ridge begins. They returned the next morning to confirm their measurements and to inspect the reference markers beside the path. The report gives each result alongside the conditions for interpreting it. The accompanying illustrations identify the points at which the instruments were placed. These independent checks preserve enough context for a second group to understand the account.';
+
+  it('does not export a new page visited while Automatic waits for the original page to load', async () => {
+    const { page, entry } = installExtractor('<main aria-busy="true"><article><p>Preparing the original report.</p></article></main>');
+    const pending = entry(page.window.location.href, false, null);
+    page.window.history.pushState({}, '', '/second-report');
+    page.window.document.querySelector('main').outerHTML = `<main><article><h1>Second report</h1><p>${report}</p></article></main>`;
+    await expect(pending).resolves.toMatchObject({ content: [], error: expect.stringContaining('page changed') });
+  });
+
+  it('discards a selector result after same-tab navigation during graphics retrieval', async () => {
+    const { page, entry } = installExtractor(`<article><h1>Field report</h1><p>${report}</p></article>`);
+    const pending = entry(page.window.location.href, false, { content: 'article', title: 'h1' });
+    page.window.history.pushState({}, '', '/second-report');
+    page.window.document.querySelector('p').textContent = 'New measurements belong to the second report.';
+    await expect(pending).resolves.toMatchObject({ content: [], error: expect.stringContaining('page changed') });
+  });
+
+  it('allows an intra-document link to change the fragment during extraction', async () => {
+    const { page, entry } = installExtractor(`<article><h1>Field report</h1><p id="observations">${report}</p></article>`);
+    const pending = entry(page.window.location.href, false, { content: 'article', title: 'h1' });
+    page.window.location.hash = 'observations';
+    const result = await pending;
+    expect(result.error).toBeUndefined();
+    expect(result.content.map(item => item.text)).toContain(report);
+  });
 
   it('keeps a direct figure media reference clickable with a compact label and separate caption', async () => {
     const url = 'https://media.example/assets/streams/survey.m4v';

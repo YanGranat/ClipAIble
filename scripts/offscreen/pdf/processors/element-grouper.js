@@ -4,11 +4,10 @@ import { joinPdfText } from '../utils/text-join.js';
 // Strategy: First group lines into blocks by gaps, then classify grouped blocks
 
 import { log, logWarn } from '../../../utils/logging.js';
-import { FONT_SIZE_THRESHOLDS, CROSS_PAGE_BREAK_MARKER, PAGE_BREAK_CONTEXT, CONTINUATION_THRESHOLDS, DEFAULT_METRICS } from '../constants.js';
-import { shouldContinueBlock } from './continuation.js';
+import { FONT_SIZE_THRESHOLDS, CROSS_PAGE_BREAK_MARKER, DEFAULT_METRICS } from '../constants.js';
 import { analyzeStructure } from '../analyzers/structure.js';
-import { analyzeGaps, isParagraphBoundary } from '../analyzers/gap-analyzer.js';
-import { analyzeTextBlocks, isTextBlockBoundary } from '../analyzers/text-block-analyzer.js';
+import { analyzeGaps } from '../analyzers/gap-analyzer.js';
+import { analyzeTextBlocks } from '../analyzers/text-block-analyzer.js';
 import { classifyHeading } from '../classifiers/heading.js';
 import { classifyParagraph } from '../classifiers/paragraph.js';
 import { classifyList } from '../classifiers/list.js';
@@ -17,7 +16,7 @@ import { decideElementType } from './element-decider.js';
 import { splitListHeadings } from './list-splitter.js';
 import { extractTableStructure } from './table-extractor.js';
 import { validateArrayInput, countBy } from '../utils/array-helpers.js';
-import { truncateText, formatElementForLog } from '../utils/text-helpers.js';
+import { truncateText } from '../utils/text-helpers.js';
 
 /**
  * Group lines into elements (paragraphs, headings, lists)
@@ -293,146 +292,21 @@ export function groupLinesIntoElements(lines, metrics) {
       log(`[PDF v3] groupLinesIntoElements: Block [${blockIdx}] - length=${blockLength}, lineCount=${lineCount}, minY=${block.minY.toFixed(2)}, maxY=${block.maxY.toFixed(2)}, gapAfter=${block.gapAfter !== null && block.gapAfter !== undefined ? block.gapAfter.toFixed(2) : 'N/A'}`);
     }
   } else {
-    // Fallback: Group lines into potential paragraphs based on adaptive gap analysis
-    groupedBlocks = [];
-    let currentBlock = null;
-  
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    // The visual analyzer needs at least two lines to measure a gap.
+    const line = sortedLines[0];
     const text = line.text.trim();
-    if (!text) continue;
-    
-    const nextLine = i < lines.length - 1 ? lines[i + 1] : null;
-    
-    // CRITICAL FIX: Always add current line to current block first
-    // Then check if we should start a new block for the next line
-    if (!currentBlock) {
-      // First line - start new block
-      currentBlock = {
+    if (text) {
+      groupedBlocks = [{
         lines: [line],
         combinedText: text,
         minY: line.y || 0,
         maxY: line.y || 0,
         fontSize: line.fontSize || FONT_SIZE_THRESHOLDS.DEFAULT_FONT_SIZE,
         pageNum: line.pageNum || 1
-      };
-    } else {
-      // Add current line to existing block
-      currentBlock.lines.push(line);
-      currentBlock.combinedText += ' ' + text;
-      // Update minY and maxY to reflect all lines in block
-      const lineY = line.y || 0;
-      if (lineY < currentBlock.minY) {
-        currentBlock.minY = lineY;
-      }
-      if (lineY > currentBlock.maxY) {
-        currentBlock.maxY = lineY;
-      }
-    }
-    
-    // Now check if we should start a new block for the next line
-    if (nextLine) {
-      const yGap = nextLine.y - line.y;
-      const isPageBreak = nextLine.pageNum && line.pageNum && nextLine.pageNum !== line.pageNum;
-      
-      // Prepare context for gap analysis
-      const nextText = (nextLine.text || '').trim();
-      const currentTextEnd = (currentBlock.combinedText || '').trim();
-      
-      // Collect additional context for advanced analysis
-      const currentFontSize = currentBlock.fontSize || line.fontSize || FONT_SIZE_THRESHOLDS.DEFAULT_FONT_SIZE;
-      const nextFontSize = nextLine.fontSize || FONT_SIZE_THRESHOLDS.DEFAULT_FONT_SIZE;
-      
-      // Calculate previous and next gaps for sequence analysis
-      const prevLine = i > 0 ? lines[i - 1] : null;
-      const prevGap = prevLine && prevLine.pageNum === line.pageNum && prevLine.y
-        ? line.y - prevLine.y
-        : null;
-      const nextNextLine = i + 2 < lines.length ? lines[i + 2] : null;
-      const nextGap = nextNextLine && nextNextLine.pageNum === nextLine.pageNum && nextNextLine.y
-        ? nextNextLine.y - nextLine.y
-        : null;
-      
-      const gapContext = {
-        currentTextEnd,
-        nextTextStart: nextText,
-        currentEndsWithSentenceEnd: /[.!?]\s*$/.test(currentTextEnd),
-        nextStartsWithCapital: /^\p{Lu}/u.test(nextText),
-        nextStartsWithLowercase: /^\p{Ll}/u.test(nextText),
-        currentEndsWithHyphen: /[-—–]\s*$/.test(currentTextEnd),
-        currentEndsWithPunctuation: /[,;:—–-]\s*$/.test(currentTextEnd),
-        // Additional context for advanced analysis
-        currentFontSize,
-        nextFontSize,
-        fontSizeChange: Math.abs(currentFontSize - nextFontSize),
-        currentTextLength: currentTextEnd.length,
-        nextTextLength: nextText.length,
-        currentIsShort: currentTextEnd.length < CONTINUATION_THRESHOLDS.SHORT_LINE_MAX_LENGTH,
-        nextIsShort: nextText.length < CONTINUATION_THRESHOLDS.SHORT_LINE_MAX_LENGTH,
-        prevGap,
-        nextGap,
-        isOutlier: prevGap !== null && nextGap !== null
-          ? (yGap > prevGap * PAGE_BREAK_CONTEXT.OUTLIER_GAP_MULTIPLIER && yGap > nextGap * PAGE_BREAK_CONTEXT.OUTLIER_GAP_MULTIPLIER)
-          : false
-      };
-      
-      // Block context for better decision making
-      const blockContext = {
-        combinedText: currentBlock.combinedText,
-        blockLength: currentBlock.combinedText.length,
-        lineCount: currentBlock.lines.length,
-        fontSize: currentBlock.fontSize,
-        minY: currentBlock.minY,
-        maxY: currentBlock.maxY
-      };
-      
-      // Check if next line continues the current block
-      let isContinuation = false;
-      
-      // Check if gap is a paragraph boundary using gap analysis
-      const isVisualBlockBoundary = !isPageBreak && isTextBlockBoundary(
-        yGap,
-        gapAnalysis,
-        textBlockAnalysis,
-        { prevGap, nextGap }
-      );
-      
-      if (isVisualBlockBoundary) {
-        // Visual block boundary detected - this is a paragraph break
-        isContinuation = false;
-        log(`[PDF v3] groupLinesIntoElements: Visual block boundary (gap-based fallback) - gap=${yGap.toFixed(2)}, averageBlockGap=${textBlockAnalysis.averageBlockGap.toFixed(2)}, averageInBlockGap=${textBlockAnalysis.averageInBlockGap.toFixed(2)}, isVisualBlockBoundary=true`);
-      } else if (isPageBreak && currentBlock) {
-        // Use full continuation logic for page breaks
-        isContinuation = shouldContinueBlock(currentBlock, nextLine, metrics, true);
-      } else if (!isPageBreak) {
-        // For same-page gaps, use adaptive gap analysis with semantic prioritization
-        // Invert the result: isParagraphBoundary returns true for breaks
-        isContinuation = !isParagraphBoundary(yGap, gapAnalysis, gapContext, blockContext);
-      }
-      
-      // Start new block for next line if:
-      // 1. Page break AND not a continuation (new paragraph across page)
-      // 2. Same page AND gap is a paragraph boundary (adaptive analysis)
-      if ((isPageBreak && !isContinuation) || (!isPageBreak && !isContinuation)) {
-        // Log block details before saving
-        const blockText = currentBlock.combinedText ? currentBlock.combinedText.substring(0, 80) : 'NO TEXT';
-        const blockLines = currentBlock.lines.map(l => (l.text || '').substring(0, 30)).join(' | ');
-        log(`[PDF v3] groupLinesIntoElements: Saving block - lineCount=${currentBlock.lines.length}, minY=${currentBlock.minY.toFixed(2)}, maxY=${currentBlock.maxY.toFixed(2)}, gapAfter=${yGap.toFixed(2)}, text="${blockText}", lines=[${blockLines}]`);
-        // Save current block and prepare for new block
-        groupedBlocks.push(currentBlock);
-        currentBlock = null; // Will be created on next iteration
-      }
+      }];
     }
   }
-  
-  // Add last block
-  if (currentBlock && currentBlock.lines.length > 0) {
-    groupedBlocks.push(currentBlock);
-  }
-  
-    log(`[PDF v3] groupLinesIntoElements: Grouped ${lines.length} lines into ${groupedBlocks.length} blocks`);
-  }
-  
+
   if (groupedBlocks.length === 0) {
     logWarn(`[PDF v3] groupLinesIntoElements: No blocks created from lines - linesCount=${lines.length}`);
     return [];
@@ -612,4 +486,3 @@ export function groupLinesIntoElements(lines, metrics) {
   
   return elements;
 }
-

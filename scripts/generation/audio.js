@@ -14,16 +14,11 @@ import { cleanTitleForFilename } from '../utils/html.js';
 import { getUILanguage, tSync } from '../locales.js';
 import { handleError } from '../utils/error-handler.js';
 import {
-  buildAudioSettings,
   validateAudioParams,
   getTTSInstructions,
   getTTSVoiceAndFormat,
   getProviderName,
-  buildTTSOptions,
-  logAudioGenerationStart,
-  logPreparedChunks,
-  logTTSCallPreparation,
-  logTTSCompletion
+  buildTTSOptions
 } from './audio-helpers.js';
 
 /**
@@ -40,7 +35,6 @@ import {
  * @see {@link textToSpeech} For the underlying TTS conversion
  */
 export async function generateAudio(params, updateState) {
-  const entryTime = Date.now();
   const processingRunId = params.processingRunId;
   if (updateState) updateState = getScopedUpdateState(processingRunId, updateState);
   const {
@@ -51,18 +45,12 @@ export async function generateAudio(params, updateState) {
     model,
     provider = 'openai',
     voice,
-    speed,
     format = 'mp3',
     language = 'auto',
     googleTtsVoice,
     openrouterTtsVoice,
-    googleTtsPrompt,
-    tabId = null
+    googleTtsPrompt
   } = params;
-
-  // Build settings and log start
-  const allSettings = buildAudioSettings(params);
-  logAudioGenerationStart(entryTime, { ...params, updateState }, allSettings);
 
   // Validate parameters
   await validateAudioParams(params, provider);
@@ -130,16 +118,8 @@ export async function generateAudio(params, updateState) {
   const { ttsVoice, ttsFormat } = getTTSVoiceAndFormat(provider, voice, format, googleTtsVoice, openrouterTtsVoice);
   const ttsPrompt = provider === 'google' ? googleTtsPrompt : null;
 
-  // Log prepared chunks
-  logPreparedChunks(preparedChunks, provider, ttsVoice, speed, ttsFormat, language);
-
-  // Step 2: Convert chunks to speech (using selected TTS provider)
   const providerName = getProviderName(provider);
-  log(`🔊 Starting TTS conversion with ${providerName}`, { 
-    chunks: preparedChunks.length, 
-    voice: ttsVoice, 
-    format: ttsFormat 
-  });
+  log('Starting speech synthesis', { provider, format: ttsFormat, language, chunks: preparedChunks.length });
   
   if (updateState) {
     const uiLang = await getUILanguage();
@@ -150,9 +130,6 @@ export async function generateAudio(params, updateState) {
       progress: 60 
     });
   }
-
-  // Log TTS call preparation
-  logTTSCallPreparation(provider, ttsVoice, speed, ttsFormat, language, tabId, preparedChunks.length, !!ttsApiKey);
 
   // Generate TTS instructions
   const instructions = getTTSInstructions(language, params.aiRequestOptions);
@@ -223,21 +200,7 @@ export async function generateAudio(params, updateState) {
     actualFormat = format || 'mp3';
   }
   
-  // Log completion
-  logTTSCompletion(chunksToSpeechStart, audioBuffer);
-  const audioSizeMB = (audioBuffer.byteLength / 1024 / 1024).toFixed(2);
-  const audioSizeKB = (audioBuffer.byteLength / 1024).toFixed(1);
-  log(`✅ TTS conversion complete: ${audioSizeMB} MB (${audioSizeKB} KB) audio generated`, {
-    sizeBytes: audioBuffer.byteLength,
-    format: actualFormat,
-    chunksProcessed: preparedChunks.length
-  });
-  
-  log('Audio generated', { 
-    totalSize: audioBuffer.byteLength,
-    requestedFormat: format,
-    actualFormat
-  });
+  log('Speech synthesis completed', { durationMs: Date.now() - chunksToSpeechStart, bytes: audioBlob.size, format: actualFormat });
   
   // Step 3: Download the audio file
   if (updateState) {
@@ -287,7 +250,6 @@ export async function generateAudio(params, updateState) {
     // Enhanced error context for expensive operations
     logError('Audio download failed', {
       error: downloadError.message,
-      filename,
       format: actualFormat,
       bufferSize: audioBuffer.byteLength,
       chunksProcessed: preparedChunks.length,
@@ -306,7 +268,7 @@ export async function generateAudio(params, updateState) {
     });
   }
   
-  log('Audio download complete', { filename });
+  log('Audio download complete', { format: actualFormat });
 }
 
 /**

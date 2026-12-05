@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const loader = vi.hoisted(() => ({ loadPdfDocument: vi.fn(), destroyPdfDocument: vi.fn(async () => {}) }));
 vi.mock('../../scripts/offscreen/pdf/core/pdf-loader.js', () => loader);
-vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn(), logToServiceWorker: vi.fn() }));
+vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn() }));
 import { extractPdfContent } from '../../scripts/offscreen/pdf/extract.js';
 import { analyzePdfMetrics } from '../../scripts/offscreen/pdf/analyzers/metrics.js';
 

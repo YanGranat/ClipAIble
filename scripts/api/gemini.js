@@ -1,4 +1,4 @@
-import { createApiError, isApiBoundaryError } from './http-errors.js';
+import { createApiError, isApiBoundaryError, isNetworkFailure } from './http-errors.js';
 // @ts-check
 // Gemini API module for ClipAIble extension
 
@@ -6,12 +6,10 @@ import { log, logError, logWarn, logDebug } from '../utils/logging.js';
 import { CONFIG } from '../utils/config.js';
 import { fetchBufferedResponse } from './fetch-buffered-response.js';
 import { assertCompleteAIResponse } from './response-validation.js';
+import { checkResponseOwner, createProviderResponseError, parseStructuredProviderText, readProviderJson } from './provider-response.js';
 import { assertRasterDecodes, createImageTranslationPrompt, parseBase64Image, readRasterBase64 } from './image-data.js';
 import { callWithRetry } from '../utils/retry.js';
 import { decryptApiKey } from '../utils/encryption.js';
-import { tSync } from '../locales.js';
-import { getUILanguageCached } from '../utils/pipeline-helpers.js';
-import { handleError } from '../utils/error-handler.js';
 import { GEMINI_IMAGE_MODEL, getDefaultModel, getModelMetadata } from '../utils/model-catalog.js';
 import { isGeminiImageModel } from './image-translation-catalog.js';
 
@@ -118,87 +116,20 @@ export async function callGeminiAPI(systemPrompt, userPrompt, apiKey, model, jso
       }
     );
   } catch (fetchError) {
-    if (fetchError instanceof TypeError) Object.assign(fetchError, { code: 'network_error', translationKey: 'errorNetwork', translationParams: {} });
-    await requestOptions.checkCancelled?.();
+    if (isNetworkFailure(fetchError)) Object.assign(fetchError, { code: 'network_error', translationKey: 'errorNetwork', translationParams: {} });
+    await checkResponseOwner(requestOptions);
     throw fetchError;
   }
   
   log('Gemini response', { status: response.status, ok: response.ok });
 
-  const result = await response.json();
-  await requestOptions.checkCancelled?.();
+  const result = await readProviderJson(response, requestOptions);
   assertCompleteAIResponse(result, 'gemini');
   
   // Gemini returns candidates array with content
   const textContent = getGeminiResponseText(result);
-  if (!textContent) throw new Error('No content in API response');
-  log('Gemini response received', { contentLength: textContent?.length });
-  
-  if (jsonResponse && textContent) {
-    try {
-      return JSON.parse(textContent);
-    } catch (e) {
-    if (isApiBoundaryError(e)) throw e;
-      // Try to extract JSON from markdown code block
-      const jsonMatch = textContent.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (jsonMatch) {
-        try {
-          return JSON.parse(jsonMatch[1].trim());
-        } catch (extractError) {
-    if (isApiBoundaryError(extractError)) throw extractError;
-          // Normalize error with context for better logging and error tracking
-          const normalized = await handleError(extractError, {
-            source: 'gemini',
-            errorType: 'jsonParseError',
-            logError: true,
-            createUserMessage: false, // Keep existing localized message
-            context: {
-              operation: 'parseJsonResponse',
-              model: modelName,
-              contentLength: textContent.length,
-              contentPreview: textContent.substring(0, 500),
-              extractedFromMarkdown: true
-            }
-          });
-          
-          const uiLang = await getUILanguageCached();
-          const userMessage = tSync('errorInvalidJsonResponse', uiLang);
-          /** @type {import('../types.js').ExtendedError} */
-          const error = new Error(userMessage);
-          error.code = normalized.code;
-          error.originalError = normalized.originalError;
-          error.context = normalized.context;
-          throw error;
-        }
-      }
-      
-      // Normalize error with context for better logging and error tracking
-      const normalized = await handleError(e, {
-        source: 'gemini',
-        errorType: 'invalidJsonError',
-        logError: true,
-        createUserMessage: true, // Use centralized user-friendly message
-        context: {
-          operation: 'parseJsonResponse',
-          model: modelName,
-          contentLength: textContent.length,
-          contentPreview: textContent.substring(0, 500),
-          extractedFromMarkdown: false
-        }
-      });
-      
-      const uiLang = await getUILanguageCached();
-      const userMessage = normalized.userMessage || tSync('errorInvalidJsonResponse', uiLang);
-      /** @type {import('../types.js').ExtendedError} */
-      const error = new Error(userMessage);
-      error.code = normalized.code;
-      error.originalError = normalized.originalError;
-      error.context = normalized.context;
-      throw error;
-    }
-  }
-  
-  return textContent;
+  if (!textContent) throw await createProviderResponseError('validation_error', 'errorNoContentReceived');
+  return jsonResponse ? parseStructuredProviderText(textContent) : textContent;
 }
 
 /**
@@ -218,14 +149,11 @@ export async function translateImageWithGemini(imageBase64, targetLang, googleAp
   }
   log('translateImageWithGemini', { targetLang, model: geminiImageModel, imageLength: imageBase64?.length });
   
-  // Decrypt API key before use
-  let decryptedKey = googleApiKey;
-  try {
-    decryptedKey = await decryptApiKey(googleApiKey);
-  } catch (error) {
-    if (isApiBoundaryError(error)) throw error;
-    log('Failed to decrypt Google API key, using as-is (may be plain text)', error);
-  }
+  await checkResponseOwner(requestOptions);
+  requestOptions.signal?.throwIfAborted();
+  const decryptedKey = await decryptApiKey(googleApiKey);
+  await checkResponseOwner(requestOptions);
+  requestOptions.signal?.throwIfAborted();
   
   // Extract base64 data and mime type from data URL
   const matches = imageBase64.match(/^data:([^;]+);base64,(.+)$/);
@@ -288,9 +216,7 @@ export async function translateImageWithGemini(imageBase64, targetLang, googleAp
     // For non-retryable errors (401, 403, etc.), retry throws immediately, so we won't reach here
     // For retryable errors that failed after all retries, retry throws, so we won't reach here
     // So if we get here, response should be ok
-    const data = await response.json();
-    await requestOptions.checkCancelled?.();
-    requestOptions.signal?.throwIfAborted();
+    const data = await readProviderJson(response, requestOptions);
     assertCompleteAIResponse(data, 'gemini');
     
     // Log full response structure for debugging when image generation fails
@@ -330,12 +256,10 @@ export async function translateImageWithGemini(imageBase64, targetLang, googleAp
         raster = readRasterBase64(part.inlineData.data, { format: declaredFormat, exported: true });
         await assertRasterDecodes(raster);
       } catch {
-        await requestOptions.checkCancelled?.();
-        requestOptions.signal?.throwIfAborted();
+        await checkResponseOwner(requestOptions);
         continue;
       }
-      await requestOptions.checkCancelled?.();
-      requestOptions.signal?.throwIfAborted();
+      await checkResponseOwner(requestOptions);
       log('translateImageWithGemini success', { resultLength: raster.dataUrl.length });
       return raster.dataUrl;
     }
@@ -343,10 +267,10 @@ export async function translateImageWithGemini(imageBase64, targetLang, googleAp
     logWarn('No decodable image in Gemini response', { partsLength });
     return null;
   } catch (error) {
-    await requestOptions.checkCancelled?.();
-    requestOptions.signal?.throwIfAborted();
+    await checkResponseOwner(requestOptions);
     logError('translateImageWithGemini failed', {
-      error: error.message,
+      errorCode: error.code,
+      errorName: error.name,
       status: error.status,
       statusCode: error.statusCode,
       hasResponse: !!error.response,
@@ -466,76 +390,20 @@ async function requestGeminiImage(systemPrompt, userPrompt, imageData, apiKey, m
       }
     );
     
-    const data = await response.json();
-    await requestOptions.checkCancelled?.();
+    const data = await readProviderJson(response, requestOptions);
     assertCompleteAIResponse(data, 'gemini');
     const content = getGeminiResponseText(data);
-    if (!content) {
-      // Normalize error with context for better logging and error tracking
-      const noContentError = new Error('No content in API response');
-      const normalized = await handleError(noContentError, {
-        source: 'gemini',
-        errorType: 'noContentError',
-        logError: true,
-        createUserMessage: false, // Keep existing message format
-        context: {
-          operation: 'validateContent',
-          model: modelName,
-          hasData: !!data,
-          hasCandidates: !!data?.candidates,
-          candidatesCount: data?.candidates?.length || 0
-        }
-      });
-      
-      /** @type {import('../types.js').ExtendedError} */
-      const error = new Error('No content in API response');
-      error.code = normalized.code;
-      error.originalError = normalized.originalError;
-      error.context = normalized.context;
-      throw error;
-    }
-    
-    if (jsonResponse) {
-      try {
-        return {
-          result: JSON.parse(content),
-          assistantMessage: data.candidates[0].content.parts,
-          userMessage: { role: 'user', content: requestBody.contents[requestBody.contents.length - 1].parts }
-        };
-      } catch (parseError) {
-    if (isApiBoundaryError(parseError)) throw parseError;
-        // Normalize error with context for better logging and error tracking
-        const normalized = await handleError(parseError, {
-          source: 'gemini',
-          errorType: 'jsonParseError',
-          logError: true,
-          createUserMessage: false, // Keep existing message format
-          context: {
-            operation: 'parseJsonResponse',
-            model: modelName,
-            contentLength: content.length,
-            contentPreview: content.substring(0, 500)
-          }
-        });
-        
-        /** @type {import('../types.js').ExtendedError} */
-        const error = new Error(`Invalid JSON response from Gemini: ${parseError.message}`);
-        error.code = normalized.code;
-        error.originalError = normalized.originalError;
-        error.context = normalized.context;
-        throw error;
-      }
-    }
-    
+    if (!content) throw await createProviderResponseError('validation_error', 'errorNoContentReceived');
+    const result = jsonResponse ? await parseStructuredProviderText(content) : content;
+
     return {
-      result: content,
+      result,
       assistantMessage: data.candidates[0].content.parts,
       userMessage: { role: 'user', content: requestBody.contents[requestBody.contents.length - 1].parts }
     };
   } catch (error) {
     if (isApiBoundaryError(error)) throw error;
-    await requestOptions.checkCancelled?.();
-    logError('Gemini API call with image failed', error);
+    await checkResponseOwner(requestOptions);
     throw error;
   }
 }

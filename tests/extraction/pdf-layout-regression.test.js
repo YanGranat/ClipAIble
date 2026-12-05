@@ -12,7 +12,7 @@ import { mergeCrossPageParagraphs } from '../../scripts/offscreen/pdf/processors
 import { CROSS_PAGE_BREAK_MARKER } from '../../scripts/offscreen/pdf/constants.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({
-  log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn(), criticalLog: vi.fn(), logToServiceWorker: vi.fn()
+  log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn(), criticalLog: vi.fn()
 }));
 
 const viewport = { width: 600, height: 800 };

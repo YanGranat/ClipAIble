@@ -18,7 +18,8 @@ vi.mock('../../scripts/state/processing.js', () => ({
 }));
 
 import { validateAudioApiKeys } from '../../scripts/utils/validation/validation.js';
-import { setError, ERROR_CODES } from '../../scripts/state/processing.js';
+import { setError } from '../../scripts/state/processing.js';
+import { ERROR_CODES } from '../../scripts/utils/error-codes.js';
 
 const mockStopKeepAlive = vi.fn();
 

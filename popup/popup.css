@@ -941,14 +941,49 @@ body[data-theme="light"] .summary-container {
   color: var(--accent-primary);
 }
 
-.summary-toggle-icon {
-  font-size: 10px;
-  transition: transform 0.2s;
-  display: inline-block;
+.popup-icon-definitions {
+  position: absolute;
 }
 
-.summary-content.expanded .summary-toggle-icon {
-  transform: rotate(180deg);
+.key-visibility-icon {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+button[aria-pressed="false"] .key-revealed-icon,
+button[aria-pressed="true"] .key-hidden-icon {
+  display: none;
+}
+
+.summary-toggle-icon,
+.summary-actions svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.summary-toggle-icon {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  transition: transform 0.2s;
+}
+
+.summary-toggle[aria-expanded="true"] .summary-toggle-icon {
+  transform: rotate(90deg);
 }
 
 .summary-actions {
@@ -956,7 +991,7 @@ body[data-theme="light"] .summary-container {
   gap: 4px;
 }
 
-.btn-icon-small {
+.summary-actions .btn-icon-small {
   width: 24px;
   height: 24px;
   min-width: 24px;
@@ -998,14 +1033,6 @@ body[data-theme="light"] .summary-container {
 
 /* Remove top margin from first element to eliminate empty space at the top */
 .summary-text > *:first-child {
-  margin-top: 0 !important;
-}
-
-/* Also remove top margin from first heading if it's the first element */
-.summary-text > h1:first-child,
-.summary-text > h2:first-child,
-.summary-text > h3:first-child,
-.summary-text > h4:first-child {
   margin-top: 0 !important;
 }
 
@@ -2574,7 +2601,7 @@ body[data-theme="light"] .stats-section-title {
 /* Format Stats */
 .stats-formats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
 }
 
@@ -3220,13 +3247,6 @@ body[data-theme="light"] .slider-container input[type="range"]::-webkit-slider-t
 
 body[data-theme="light"] .slider-value {
   color: var(--accent-primary);
-}
-
-/* Responsive format stats grid for 5 items */
-.stats-formats {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
 }
 
 /* Footer with version */

@@ -157,7 +157,7 @@ export function initState(deps) {
     if (phase === 'complete' || (phase === 'idle' && !state.phase && state.status && state.status === await translate('statusDone'))) {
       const issue = await readReadinessIssue();
       if (issue) return presentReadinessIssue(issue);
-      const format = state.outputFormat || elements.mainFormatSelect?.value || elements.outputFormat?.value;
+      const format = state.outputFormat || elements.mainFormatSelect?.value;
       const formatKey = getExportFormatLabelKey(format) || 'formatPdf';
       const message = getDocumentReadyMessage(await translate(formatKey), state.imageTranslationFailureCount, state.documentAbstractFailed);
       const ready = await translate(message.key, message.params);

@@ -217,7 +217,8 @@ export async function createSupertonicEngine(
         const language = languageTag(lang);
         const limit = language === 'ja' || language === 'ko' ? 120 : 300;
         const chunks = typeof text === 'string' ? text.trim().split(/\n\s*\n+/)
-          .flatMap(paragraph => splitNarrationText(paragraph, limit)).map(part => spokenText(part, language)).filter(Boolean) : [];
+          .flatMap(paragraph => splitNarrationText(paragraph, limit, { preferCompleteSentences: true }))
+          .map(part => spokenText(part, language)).filter(Boolean) : [];
         if (!chunks.length) throw Object.assign(new Error('No text provided for Supertonic'), { translationKey: 'errorTtsNoText' });
         const style = await readStyle(ort, assets, voice);
         const parts = [];

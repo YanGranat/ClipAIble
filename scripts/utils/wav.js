@@ -12,7 +12,8 @@ export function readWav(buffer) {
   if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE' || view.getUint32(4, true) + 8 !== bytes.length) throw invalid();
   let format;
   let data;
-  for (let offset = 12; offset + 8 <= bytes.length;) {
+  for (let offset = 12; offset < bytes.length;) {
+    if (bytes.length - offset < 8) throw invalid();
     const size = view.getUint32(offset + 4, true);
     const start = offset + 8;
     if (start + size > bytes.length) throw invalid();
@@ -39,7 +40,7 @@ export function concatenateWav(buffers, asBlob = false) {
   const format = parsed[0]?.format;
   if (!format || parsed.some(item => Object.keys(format).some(key => format[key] !== item.format[key]))) throw invalid();
   const size = parsed.reduce((total, item) => total + item.data.length, 0);
-  if (size > 0xffffffff - 36) throw invalid();
+  if (size + size % 2 > 0xffffffff - 36) throw invalid();
   const result = new ArrayBuffer(asBlob ? 44 : 44 + size + size % 2);
   const bytes = new Uint8Array(result);
   const view = new DataView(result);

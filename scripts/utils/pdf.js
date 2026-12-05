@@ -48,6 +48,23 @@ export function isDirectLocalPdf(url) {
   return /^file:\/\/[^?#]*\.pdf(?:[?#]|$)/i.test(url);
 }
 
+function hasNativePdfFrame(frames) {
+  return frames.some(frame => frame.parentFrameId === 0 && isChromePdfViewer(frame.url));
+}
+
+/** Resolve the address of a local PDF that Chrome hides from chrome.tabs without file access. */
+export async function resolveLocalPdfTab(tab) {
+  if (tab?.url || !Number.isInteger(tab?.id)) return tab;
+  try {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+    const main = frames?.find(frame => frame.frameId === 0 &&
+      (frame.documentLifecycle === undefined || frame.documentLifecycle === 'active'));
+    const url = main?.url;
+    if (isDirectLocalPdf(url) || (url?.startsWith('file://') && hasNativePdfFrame(frames))) return { ...tab, url };
+  } catch { /* A tab may be closed or unavailable to navigation metadata. */ }
+  return tab;
+}
+
 /**
  * Detect if current page is a PDF page
  * @param {string} url - Page URL
@@ -68,6 +85,7 @@ export function detectPdfPage(url, tabUrl, sourceContentType) {
 
 /** Detect a top-level PDF, including URLs without a .pdf extension. */
 export async function isPdfTab(tab) {
+  tab = await resolveLocalPdfTab(tab);
   if (!tab?.id) return false;
   if (isChromePdfViewer(tab.url) || isDirectLocalPdf(tab.url)) return true;
   if (!isSupportedPdfSource(tab.url)) return false;
@@ -90,8 +108,7 @@ export async function isPdfTabWithoutContent(tab) {
   if (isPdfUrl(tab.url)) return true;
   try {
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-    return Boolean(frames?.some(frame => frame.frameId === 0 && frame.url === tab.url) &&
-      frames.some(frame => frame.parentFrameId === 0 && isChromePdfViewer(frame.url)));
+    return Boolean(frames?.some(frame => frame.frameId === 0 && frame.url === tab.url) && hasNativePdfFrame(frames));
   } catch {
     return false;
   }

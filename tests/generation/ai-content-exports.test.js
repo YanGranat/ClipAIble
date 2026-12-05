@@ -6,8 +6,9 @@ vi.mock('../../scripts/api/index.js', () => ({ callAI: ai, getProviderFromModel:
 vi.mock('../../scripts/extraction/html-utils.js', async original => ({ ...(await original()), splitHtmlIntoChunks: () => ['source'] }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
 vi.mock('../../scripts/translation/index.js', () => ({ detectLanguageByCharacters: () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
-  getUILanguageCached: async () => 'en', getAIRequestOptions: () => ({ provider: 'openai' }),
+  getAIRequestOptions: () => ({ provider: 'openai' }),
   getProcessingCallbacks: () => ({ updateState: vi.fn(), updateProgress: vi.fn(), checkCancellation: vi.fn() })
 }));
 import { processWithExtractMode } from '../../scripts/processing/modes.js';

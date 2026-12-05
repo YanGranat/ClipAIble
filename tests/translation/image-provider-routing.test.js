@@ -18,6 +18,7 @@ const run = (items, opts, status) => translateImages(items, 'en', 'fr', 'synthet
 
 beforeEach(() => {
   vi.clearAllMocks();
+  decryptApiKey.mockReset();
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
   vi.stubGlobal('fetch', vi.fn(async url => url.endsWith('/images/edits')
     ? new Response(JSON.stringify({ data: [{ b64_json: EDITED_PNG }] }))
@@ -192,4 +193,45 @@ it('awaits the final owner guard before mutating a Gemini result', async () => {
   await expect(translateImages(items, 'en', 'fr', 'synthetic-article-key', 'synthetic-google-key', 'gpt-6.1-sol', undefined,
     { provider: 'openai', checkCancelled: async () => { if (cancelled) throw reason; } })).rejects.toBe(reason);
   expect(items).toEqual(content());
+});
+
+it.each(['gemini', 'openai', 'openrouter'])('does not send image data after a stored %s editor credential cannot be read', async imageTranslationProvider => {
+  const error = Object.assign(new Error('Stored API key could not be decrypted'), { translationKey: 'errorApiKeyRead' });
+  decryptApiKey.mockImplementation(async key => {
+    if (key === 'ENC:unreadable-editor') throw error;
+    return key;
+  });
+  const items = content();
+  await expect(translateImages(items, 'en', 'fr', 'synthetic-article-key', 'synthetic-google-key', 'gpt-6.1-sol', undefined,
+    { provider: 'openai', imageTranslationProvider, imageApiKey: 'ENC:unreadable-editor', checkCancelled: async () => {} })).rejects.toBe(error);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(translateImageWithGemini).not.toHaveBeenCalled();
+  expect(items).toEqual(content());
+});
+
+it('does not use the image key as a replacement for an unreadable Gemini detector credential', async () => {
+  const error = Object.assign(new Error('Stored API key could not be decrypted'), { translationKey: 'errorApiKeyRead' });
+  decryptApiKey.mockRejectedValueOnce(error);
+  await expect(translateImages(content(), 'en', 'fr', 'ENC:unreadable-detector', 'synthetic-google-key', 'gpt-6.1-sol', undefined,
+    { provider: 'openai', checkCancelled: async () => {} })).rejects.toBe(error);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(translateImageWithGemini).not.toHaveBeenCalled();
+});
+
+it('uses a separate Gemini image credential ahead of the saved Google fallback', async () => {
+  await translateImages(content(), 'en', 'fr', 'synthetic-article-key', 'synthetic-google-key', 'gpt-6.1-sol', undefined,
+    { provider: 'openai', imageTranslationProvider: 'gemini', imageApiKey: 'ENC:synthetic-image', checkCancelled: async () => {} });
+  expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer synthetic-article-key');
+  expect(translateImageWithGemini).toHaveBeenCalledWith(source, 'French', 'synthetic-image-key', expect.any(Object));
+});
+
+it('reports owner cancellation when the editor credential read both fails and loses its owner', async () => {
+  const owner = new AbortController();
+  const reason = new DOMException('Cancelled', 'AbortError');
+  decryptApiKey.mockImplementationOnce(async () => {
+    owner.abort(reason);
+    throw new Error('Unavailable');
+  });
+  await expect(run(content(), { ...options(), signal: owner.signal })).rejects.toBe(reason);
+  expect(fetch).not.toHaveBeenCalled();
 });

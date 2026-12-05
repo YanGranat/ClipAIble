@@ -68,3 +68,33 @@ it('does not relabel the key field after an earlier provider locale read finishe
   provider.value = 'claude'; release({ ui_language: 'en' }); await pending;
   expect(label.textContent).toBe('Current label'); expect(key.placeholder).toBe('Current placeholder');
 });
+
+it('masks an open key field before an asynchronous provider switch can receive a new draft', async () => {
+  document.body.innerHTML = '<select id="provider"><option>openai</option><option>claude</option></select><input id="key" type="text"><button id="show" aria-pressed="true"></button>';
+  const provider = document.getElementById('provider');
+  const key = document.getElementById('key');
+  const toggle = document.getElementById('show');
+  key.value = 'synthetic-old-key';
+  key.dataset.provider = 'openai';
+  let finishRead;
+  chrome.storage.local.get.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
+  vi.stubGlobal('requestAnimationFrame', callback => { callback(); return 1; });
+  const noop = vi.fn();
+  const settingsModule = { updateApiProviderUI: vi.fn(async () => {}) };
+  initHandlers({ elements: { apiProviderSelect: provider, apiKey: key, toggleApiKey: toggle }, STORAGE_KEYS, STYLE_PRESETS: {},
+    t: async value => value, log: noop, logError: noop, logWarn: noop,
+    showToast: noop, decryptApiKey: async value => value, maskApiKey: value => `****${value}`,
+    debouncedSaveSettings: noop, settingsModule }).setupEventListeners();
+
+  provider.value = 'claude';
+  provider.dispatchEvent(new Event('change'));
+  expect(key.type).toBe('password');
+  expect(toggle.getAttribute('aria-pressed')).toBe('false');
+  key.value = 'synthetic-new-key';
+  key.dispatchEvent(new Event('input'));
+  await vi.waitFor(() => expect(finishRead).toBeTypeOf('function'));
+  finishRead({ claude_api_key: 'synthetic-saved-key' });
+  await vi.waitFor(() => expect(settingsModule.updateApiProviderUI).toHaveBeenCalledOnce());
+  expect(key.value).toBe('synthetic-new-key');
+  expect(key.type).toBe('password');
+});

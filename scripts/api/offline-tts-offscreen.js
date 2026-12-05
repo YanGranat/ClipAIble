@@ -1,36 +1,21 @@
 // @ts-check
-// Offline TTS using Offscreen Document API
-// This is the proper way to use WASM TTS in Manifest V3
-// Offscreen document has full DOM and WASM support
-
-import { log, logError, logDebug, logWarn } from '../utils/logging.js';
+import { logWarn } from '../utils/logging.js';
 import { CONFIG } from '../utils/config.js';
 import { ttsQueue } from './tts-queue.js';
 import { tSync } from '../locales.js';
-import { getUILanguageCached } from '../utils/pipeline-helpers.js';
-import { isCancelled } from '../state/processing.js';
-import { withOffscreenDocumentLock, setupOffscreenDocumentUnlocked as ensureOffscreenDocumentUnlocked } from './offscreen-document.js';
+import { getProcessingSignal, isCancelled } from '../state/processing.js';
+import { withOffscreenDocumentLock, setupOffscreenDocumentUnlocked } from './offscreen-document.js';
+import { removeDownload, takeDownload } from './download-storage.js';
+import { readWav } from '../utils/wav.js';
 
-function assertCurrentRun(processingRunId) {
-  if (processingRunId && isCancelled(processingRunId)) {
-    throw new Error('Processing cancelled');
-  }
+/** Protect both an explicitly supplied caller signal and the document operation. */
+function assertCurrentRun(processingRunId, signal) {
+  signal?.throwIfAborted();
+  if (!processingRunId) return;
+  getProcessingSignal(processingRunId).throwIfAborted();
+  if (isCancelled(processingRunId)) throw new DOMException('Processing cancelled', 'AbortError');
 }
 
-logDebug('[ClipAIble Offline TTS Offscreen] === MODULE LOADING ===', {
-  timestamp: Date.now(),
-  modulePath: 'scripts/api/offline-tts-offscreen.js'
-});
-
-logDebug('[ClipAIble Offline TTS Offscreen] === MODULE LOADED ===', {
-  timestamp: Date.now(),
-  hasLog: typeof log === 'function',
-  hasLogError: typeof logError === 'function'
-});
-
-/**
- * Configuration for offline Piper TTS
- */
 export const OFFLINE_TTS_CONFIG = {
   DEFAULT_VOICES: {
     'en': 'en_US-lessac-medium',      // Medium quality for English (verified: exists in library)
@@ -53,707 +38,115 @@ export const OFFLINE_TTS_CONFIG = {
   CHANNELS: 1
 };
 
-log('[ClipAIble Offline TTS Offscreen] Module initialized', {
-  timestamp: Date.now(),
-  config: {
-    maxInput: OFFLINE_TTS_CONFIG.MAX_INPUT,
-    defaultVoicesCount: Object.keys(OFFLINE_TTS_CONFIG.DEFAULT_VOICES).length
-  }
-});
-
-
-// Map for tracking pending cleanup timers
-// Key: storageKey, Value: timeout ID
-const pendingCleanup = new Map();
-
-/**
- * Create offscreen document for Piper TTS
- * This document runs in a hidden context with full DOM and WASM support
- */
-async function setupOffscreenDocument() {
-  return withOffscreenDocumentLock(setupOffscreenDocumentUnlocked);
+function offscreenError(translationKey, translationParams = {}) {
+  return Object.assign(new Error(tSync(translationKey, 'en', translationParams)), { translationKey, translationParams });
 }
 
-async function setupOffscreenDocumentUnlocked() {
-  await new Promise(resolve => setTimeout(resolve, CONFIG.OFFLINE_TTS_NEXT_TICK_DELAY));
-  const offscreenUrl = chrome.runtime.getURL('offscreen.html');
-  await new Promise(resolve => setTimeout(resolve, CONFIG.OFFLINE_TTS_NEXT_TICK_DELAY));
-  if (!await ensureOffscreenDocumentUnlocked({ delayMs: CONFIG.OFFLINE_TTS_SETUP_DELAY })) return;
-  await new Promise(resolve => setTimeout(resolve, 500));
-
-  for (let i = 0; i < 5; i++) {
-    try {
-      const exists = typeof chrome.offscreen.hasDocument === 'function'
-        ? await chrome.offscreen.hasDocument()
-        : (await chrome.runtime.getContexts({
-          contextTypes: ['OFFSCREEN_DOCUMENT'],
-          documentUrls: [offscreenUrl]
-        })).length > 0;
-      if (exists) return;
-    } catch (error) {
-      logWarn('[ClipAIble Offscreen] Document verification failed', { error: error.message });
-    }
-    if (i < 4) await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  logWarn('[ClipAIble Offscreen] Document creation could not be verified');
+function releasePiperAudio(id) {
+  void removeDownload(id).catch(() => logWarn('Piper audio cleanup failed'));
 }
 
-/**
- * Send message to offscreen document and wait for response
- */
-/**
- * Send message to offscreen document with retry logic
- * @param {string} type - Message type
- * @param {Record<string, any>} data - Message data
- * @param {number} [retryCount=0] - Current retry attempt (internal)
- * @returns {Promise<any>} Response from offscreen document
- * @throws {Error} If message send fails after retries
- * @throws {Error} If offscreen document is not available
- */
-async function sendToOffscreen(type, data = {}, retryCount = 0) {
-  const processingRunId = data.processingRunId || data.options?.processingRunId;
-  assertCurrentRun(processingRunId);
-  const MAX_RETRIES = 2;
-  const RETRY_DELAY = CONFIG.OFFLINE_TTS_SETUP_DELAY; // Use centralized constant
-  const sendStartTime = Date.now();
-  
-  log('[ClipAIble SendToOffscreen] === START ===', {
-    type,
-    retryCount,
-    timestamp: sendStartTime
-  });
-  
-  // Defer setup to avoid blocking main thread
-  // Use setTimeout to yield to main thread before heavy operations
-  await new Promise(resolve => setTimeout(resolve, CONFIG.OFFLINE_TTS_NEXT_TICK_DELAY));
-  await setupOffscreenDocument();
-  assertCurrentRun(processingRunId);
-  log('[ClipAIble SendToOffscreen] Setup complete, checking document existence...');
-  
-  // Check if offscreen document exists using the most reliable method
-  let documentExists = false;
-  let checkMethod = 'unknown';
-  try {
-    // Try hasDocument first (if available)
-    if (chrome.offscreen && typeof chrome.offscreen.hasDocument === 'function') {
-      checkMethod = 'hasDocument';
-      log('[ClipAIble SendToOffscreen] Using chrome.offscreen.hasDocument()');
-      documentExists = await chrome.offscreen.hasDocument();
-      log('[ClipAIble SendToOffscreen] hasDocument() result:', { documentExists });
-    } else {
-      // Fallback to getContexts
-      checkMethod = 'getContexts';
-      log('[ClipAIble SendToOffscreen] Using getContexts() fallback');
-      const existingContexts = await chrome.runtime.getContexts({
-        contextTypes: ['OFFSCREEN_DOCUMENT'],
-        documentUrls: [chrome.runtime.getURL('offscreen.html')]
-      });
-      documentExists = existingContexts.length > 0;
-      log('[ClipAIble SendToOffscreen] getContexts() result:', {
-        documentExists,
-        contextCount: existingContexts.length,
-        contexts: existingContexts.map(ctx => ({
-          contextType: ctx.contextType,
-          documentUrl: ctx.documentUrl,
-          documentId: ctx.documentId
-        }))
-      });
+function synthesisTimeout(text, processingRunId) {
+  if (processingRunId) return CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS;
+  return Math.min(CONFIG.OFFScreen_TTS_TIMEOUT_MAX,
+    Math.max(CONFIG.OFFScreen_TTS_TIMEOUT_BASE * 2, CONFIG.OFFScreen_TTS_TIMEOUT_BASE + text.length * CONFIG.OFFScreen_TTS_TIMEOUT_PER_CHAR));
+}
+
+/** Admit the native request under the document creation lock. */
+async function requestPiperSynthesis(data, signal) {
+  const processingRunId = data.processingRunId ?? null;
+  const id = crypto.randomUUID();
+  const check = () => assertCurrentRun(processingRunId, signal);
+  check();
+  const owners = [...new Set([signal, processingRunId ? getProcessingSignal(processingRunId) : null].filter(Boolean))];
+  const message = { target: 'offscreen', type: 'PIPER_TTS', data: { ...data, id, processingRunId } };
+  let finished = false;
+  let admitted = false;
+  let rejectWait;
+  let cancelRetry = () => {};
+  const interrupted = new Promise((_, reject) => { rejectWait = reject; });
+  const stop = error => {
+    if (finished) return;
+    finished = true;
+    if (admitted) {
+      releasePiperAudio(id);
+      void sendPiperCancellation({ id });
     }
-  } catch (error) {
-    logError('[ClipAIble SendToOffscreen] Failed to check offscreen document existence', {
-      error: error.message,
-      stack: error.stack,
-      checkMethod
-    });
-  }
-  
-  if (!documentExists) {
-    log('[ClipAIble SendToOffscreen] Document does not exist!', {
-      retryCount,
-      maxRetries: MAX_RETRIES
-    });
-    
-    // Try to recreate if we haven't exceeded retries
-    if (retryCount < MAX_RETRIES) {
-      log('[ClipAIble SendToOffscreen] Attempting to recreate document...', {
-        retryCount: retryCount + 1,
-        maxRetries: MAX_RETRIES
-      });
-      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY));
-      return sendToOffscreen(type, data, retryCount + 1);
-    }
-    
-    logError('[ClipAIble SendToOffscreen] === FAILED ===', {
-      reason: 'Document not found after setup and retries',
-      retryCount,
-      maxRetries: MAX_RETRIES,
-      duration: Date.now() - sendStartTime
-    });
-    const uiLang = await getUILanguageCached();
-    throw new Error(tSync('errorOffscreenDocumentNotFound', uiLang));
-  }
-  
-  // CRITICAL: Send PING to verify message listener is registered and ready
-  // This prevents "Receiving end does not exist" errors
-  // PDF offscreen uses the same mechanism - it works reliably
-  log('[ClipAIble SendToOffscreen] Verifying offscreen document is ready with PING...');
-  try {
-    await new Promise((resolve, reject) => {
-      const pingId = `PING_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      const pingTimeout = setTimeout(() => {
-        logWarn('[ClipAIble SendToOffscreen] PING timeout - offscreen may not be ready, but continuing anyway');
-        resolve(); // Continue anyway - might work
-      }, 2000); // 2 seconds timeout for ping
-      
-      chrome.runtime.sendMessage(
-        {
-          target: 'offscreen',
-          type: 'PING',
-          data: { pingId }
-        },
-        (response) => {
-          clearTimeout(pingTimeout);
-          if (chrome.runtime.lastError) {
-            const errorMsg = chrome.runtime.lastError.message;
-            if (errorMsg.includes('Receiving end does not exist') || 
-                errorMsg.includes('Could not establish connection')) {
-              logWarn('[ClipAIble SendToOffscreen] PING failed - message listener not ready', {
-                error: errorMsg,
-                retryCount
-              });
-              reject(new Error(`Offscreen document message listener not ready: ${errorMsg}`));
-              return;
-            } else {
-              logWarn('[ClipAIble SendToOffscreen] PING failed with non-connection error, but continuing anyway', {
-                error: errorMsg
-              });
-              resolve(); // Continue anyway for other errors
-              return;
-            }
-          }
-          log('[ClipAIble SendToOffscreen] PING successful - offscreen is ready', {
-            pingId,
-            hasResponse: !!response,
-            responseReady: response?.ready
-          });
-          // Small delay after ping to ensure offscreen is fully ready
-          setTimeout(() => {
-            resolve();
-          }, 50);
-        }
-      );
-    });
-  } catch (error) {
-    if (retryCount < MAX_RETRIES) {
-      log('[ClipAIble SendToOffscreen] PING verification failed, retrying...', {
-        error: error.message,
-        retryCount: retryCount + 1
-      });
-      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY));
-      return sendToOffscreen(type, data, retryCount + 1);
-    } else {
-      logError('[ClipAIble SendToOffscreen] PING verification failed after max retries', {
-        error: error.message,
-        retryCount
-      });
-      throw error;
-    }
-  }
-  
-  // Check for unlimitedStorage permission in service worker (where getManifest is available)
-  assertCurrentRun(processingRunId);
-  // Pass this to offscreen document to avoid calling getManifest there (it's not available in offscreen)
-  const manifest = chrome.runtime.getManifest();
-  const hasUnlimitedStorage = manifest.permissions?.includes('unlimitedStorage') || false;
-  
-  // Add permission info to data so offscreen document can use it
-  const dataWithPermissions = {
-    ...data,
-    hasUnlimitedStorage
+    rejectWait(error);
   };
-  
-  log('[ClipAIble SendToOffscreen] Document exists and verified ready, sending message...', {
-    type,
-    hasUnlimitedStorage
-  });
-  
-  return new Promise((resolve, reject) => {
-    const messageId = `${type}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    log(`[ClipAIble SendToOffscreen] Message ID: ${messageId}`, {
-      type,
-      retryCount
-    });
-    
-    // Dynamic timeout based on text length
-    // Estimate: ~1-2 seconds per sentence for low quality models
-    // Formula: textLength * 100ms per character + base 60 seconds
-    // Maximum: 5 hours (18000000ms) for very long operations (2-5 hour articles)
-    const textLength = data.text?.length || 0;
-    const estimatedDuration = Math.max(
-      CONFIG.OFFScreen_TTS_TIMEOUT_BASE * 2, // Minimum 2 minutes
-      Math.min(
-        CONFIG.OFFScreen_TTS_TIMEOUT_MAX, // Maximum 5 hours
-        CONFIG.OFFScreen_TTS_TIMEOUT_BASE + (textLength * CONFIG.OFFScreen_TTS_TIMEOUT_PER_CHAR)
-      )
-    );
-    const timeoutDuration = type === 'PIPER_TTS' ? estimatedDuration : 30000;
-    
-    log(`[ClipAIble SendToOffscreen] Setting timeout for ${messageId}`, {
-      messageId,
-      type,
-      timeoutDuration,
-      timeoutSeconds: Math.round(timeoutDuration / 1000),
-      timeoutMinutes: Math.round(timeoutDuration / 60000),
-      timeoutHours: Math.round(timeoutDuration / 3600000 * 10) / 10,
-      textLength: data.text?.length || 0,
-      estimatedDuration
-    });
-    
-    // Heartbeat mechanism: extend timeout indefinitely as long as operation is active
-    // No hard limit - timeout extends automatically while operation progresses
-    let lastHeartbeat = Date.now();
-    let timeoutId = null;
-    let heartbeatInterval = null;
-    let currentTimeoutDuration = timeoutDuration; // Track current timeout (can be extended)
-    
-    const resetTimeout = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-      
-      const elapsed = Date.now() - sendStartTime;
-      const remainingTime = currentTimeoutDuration - elapsed;
-      
-      // Check absolute maximum limit (24 hours) - safety limit for stuck operations
-      if (elapsed >= CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS) {
-        logError(`[ClipAIble SendToOffscreen] === ABSOLUTE TIMEOUT (24 hours) ===`, {
-          messageId,
-          type,
-          retryCount,
-          duration: elapsed,
-          durationHours: Math.round(elapsed / 3600000 * 10) / 10,
-          absoluteMax: CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS
+  const onAbort = event => stop(event.target.reason);
+  for (const owner of owners) owner.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => stop(offscreenError('errorTimeout')), synthesisTimeout(data.text, processingRunId));
+
+  async function synthesize() {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (finished) return;
+      check();
+      const { reply } = await withOffscreenDocumentLock(async () => {
+        if (finished) return {};
+        await setupOffscreenDocumentUnlocked();
+        if (finished) return {};
+        check();
+        /** @type {Promise<{response: any, error: string | undefined}>} */
+        const reply = new Promise(resolve => {
+          admitted = true;
+          chrome.runtime.sendMessage(message, response => {
+            const error = chrome.runtime.lastError?.message;
+            if (finished && response?.id === id) releasePiperAudio(id);
+            resolve({ response, error });
+          });
         });
-        if (heartbeatInterval) {
-          clearInterval(heartbeatInterval);
-          heartbeatInterval = null;
-        }
-        reject(new Error(`Offscreen message timeout after absolute maximum (24 hours)`));
-        return;
-      }
-      
-      // Only set timeout if we have time remaining
-      if (remainingTime > 0) {
-        timeoutId = setTimeout(() => {
-          logError(`[ClipAIble SendToOffscreen] === TIMEOUT ===`, {
-            messageId,
-            type,
-            retryCount,
-            duration: Date.now() - sendStartTime,
-            currentTimeoutDuration,
-            timeoutSeconds: Math.round(currentTimeoutDuration / 1000),
-            timeoutMinutes: Math.round(currentTimeoutDuration / 60000),
-            timeoutHours: Math.round(currentTimeoutDuration / 3600000 * 10) / 10,
-            lastHeartbeat: Date.now() - lastHeartbeat
-          });
-          if (heartbeatInterval) {
-            clearInterval(heartbeatInterval);
-            heartbeatInterval = null;
-          }
-          reject(new Error(`Offscreen message timeout (${Math.round(currentTimeoutDuration / 1000)}s)`));
-        }, remainingTime);
-      } else {
-        // Timeout already exceeded - this shouldn't happen if heartbeat is working
-        logError(`[ClipAIble SendToOffscreen] === TIMEOUT EXCEEDED ===`, {
-          messageId,
-          elapsed,
-          currentTimeoutDuration,
-          remainingTime
-        });
-        if (heartbeatInterval) {
-          clearInterval(heartbeatInterval);
-          heartbeatInterval = null;
-        }
-        reject(new Error(`Offscreen message timeout exceeded`));
-      }
-    };
-    
-    // Initial timeout
-    resetTimeout();
-    
-    // Heartbeat: extend timeout indefinitely as long as operation is active
-    // This allows operations to continue beyond initial 5-hour estimate
-    // Only absolute maximum (24 hours) limits operation duration
-    if (type === 'PIPER_TTS') {
-      heartbeatInterval = setInterval(() => {
-        const elapsed = Date.now() - sendStartTime;
-        const timeSinceLastHeartbeat = Date.now() - lastHeartbeat;
-        
-        // Check absolute maximum first (24 hours safety limit)
-        if (elapsed >= CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS) {
-          log(`[ClipAIble SendToOffscreen] Heartbeat: absolute maximum reached (24 hours), stopping`, {
-            messageId,
-            elapsed,
-            elapsedHours: Math.round(elapsed / 3600000 * 10) / 10,
-            absoluteMax: CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS
-          });
-          if (heartbeatInterval) {
-            clearInterval(heartbeatInterval);
-            heartbeatInterval = null;
-          }
-          return;
-        }
-        
-        // If operation is still running (elapsed time is increasing), extend timeout
-        // Extend when we're within 30 minutes of current timeout
-        const extensionThreshold = currentTimeoutDuration - CONFIG.OFFScreen_TTS_HEARTBEAT_EXTENSION;
-        const shouldExtend = elapsed >= extensionThreshold;
-        
-        if (shouldExtend) {
-          // Extend timeout by 30 minutes (or until absolute max)
-          const newTimeoutDuration = Math.min(
-            elapsed + CONFIG.OFFScreen_TTS_HEARTBEAT_EXTENSION,
-            CONFIG.ABSOLUTE_MAX_OPERATION_TIMEOUT_MS
-          );
-          
-          log(`[ClipAIble SendToOffscreen] Heartbeat: extending timeout (operation still active)`, {
-            messageId,
-            elapsed,
-            elapsedMinutes: Math.round(elapsed / 60000),
-            elapsedHours: Math.round(elapsed / 3600000 * 10) / 10,
-            oldTimeoutDuration: currentTimeoutDuration,
-            oldTimeoutHours: Math.round(currentTimeoutDuration / 3600000 * 10) / 10,
-            newTimeoutDuration,
-            newTimeoutHours: Math.round(newTimeoutDuration / 3600000 * 10) / 10,
-            extension: CONFIG.OFFScreen_TTS_HEARTBEAT_EXTENSION,
-            extensionMinutes: Math.round(CONFIG.OFFScreen_TTS_HEARTBEAT_EXTENSION / 60000),
-            timeSinceLastHeartbeat,
-            remainingTime: newTimeoutDuration - elapsed,
-            remainingMinutes: Math.round((newTimeoutDuration - elapsed) / 60000),
-            remainingHours: Math.round((newTimeoutDuration - elapsed) / 3600000 * 10) / 10
-          });
-          
-          currentTimeoutDuration = newTimeoutDuration;
-          lastHeartbeat = Date.now();
-          resetTimeout();
-        }
-      }, CONFIG.OFFScreen_TTS_HEARTBEAT_INTERVAL);
-    }
-    
-    withOffscreenDocumentLock(async () => {
-      await setupOffscreenDocumentUnlocked();
-      assertCurrentRun(processingRunId);
-      log(`[ClipAIble SendToOffscreen] Calling chrome.runtime.sendMessage...`, {
-        messageId,
-        type,
-        hasData: !!dataWithPermissions,
-        dataKeys: dataWithPermissions ? Object.keys(dataWithPermissions) : [],
-        hasUnlimitedStorage
+        return { reply };
       });
-      
-      chrome.runtime.sendMessage(
-        {
-          target: 'offscreen',
-          type,
-          data: dataWithPermissions
-        },
-        (response) => {
-          const responseTime = Date.now();
-          const responseDuration = responseTime - sendStartTime;
-          
-          // Clear timeout and heartbeat
-          if (timeoutId) {
-            clearTimeout(timeoutId);
-            timeoutId = null;
-          }
-          if (heartbeatInterval) {
-            clearInterval(heartbeatInterval);
-            heartbeatInterval = null;
-          }
-          
-          log(`[ClipAIble SendToOffscreen] Response received`, {
-            messageId,
-            type,
-            retryCount,
-            duration: responseDuration,
-            hasResponse: !!response,
-            hasLastError: !!chrome.runtime.lastError,
-            lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null,
-            responseKeys: response ? Object.keys(response) : []
+      if (!reply) return;
+      const { response, error } = await reply;
+      if (finished) return;
+      check();
+      if (error && /receiving end does not exist|could not establish connection/i.test(error)) {
+        admitted = false;
+        if (attempt < 2) {
+          await new Promise(resolve => {
+            const retry = setTimeout(resolve, CONFIG.OFFLINE_TTS_RETRY_DELAY);
+            cancelRetry = () => { clearTimeout(retry); resolve(undefined); };
           });
-          
-          if (chrome.runtime.lastError) {
-            const errorMsg = chrome.runtime.lastError.message;
-            log(`[ClipAIble SendToOffscreen] chrome.runtime.lastError detected`, {
-              messageId,
-              errorMsg,
-              retryCount,
-              maxRetries: MAX_RETRIES
-            });
-            
-            // Handle "Receiving end does not exist" with retry
-            if (errorMsg.includes('Receiving end does not exist') || 
-                errorMsg.includes('Could not establish connection')) {
-              
-              if (retryCount < MAX_RETRIES) {
-                log(`[ClipAIble SendToOffscreen] Retrying due to connection error...`, {
-                  messageId,
-                  retryCount: retryCount + 1,
-                  maxRetries: MAX_RETRIES,
-                  delay: RETRY_DELAY
-                });
-                setTimeout(() => {
-                  sendToOffscreen(type, data, retryCount + 1).then(resolve).catch(reject);
-                }, RETRY_DELAY);
-                return;
-              } else {
-                logError(`[ClipAIble SendToOffscreen] === FAILED ===`, {
-                  messageId,
-                  reason: 'Max retries exceeded',
-                  errorMsg,
-                  retryCount,
-                  maxRetries: MAX_RETRIES,
-                  duration: responseDuration
-                });
-                reject(new Error(`Offscreen document not responding after ${MAX_RETRIES + 1} attempts: ${errorMsg}`));
-                return;
-              }
-            }
-            
-            logError(`[ClipAIble SendToOffscreen] === FAILED ===`, {
-              messageId,
-              reason: 'Non-retryable error',
-              errorMsg,
-              duration: responseDuration
-            });
-            reject(new Error(errorMsg));
-          } else if (!response) {
-            log(`[ClipAIble SendToOffscreen] No response received`, {
-              messageId,
-              retryCount,
-              maxRetries: MAX_RETRIES
-            });
-            
-            // No response - might be timing issue, retry once
-            if (retryCount < MAX_RETRIES) {
-              log(`[ClipAIble SendToOffscreen] Retrying due to no response...`, {
-                messageId,
-                retryCount: retryCount + 1,
-                maxRetries: MAX_RETRIES,
-                delay: RETRY_DELAY
-              });
-              setTimeout(() => {
-                sendToOffscreen(type, data, retryCount + 1).then(resolve).catch(reject);
-              }, RETRY_DELAY);
-              return;
-            }
-            
-            logError(`[ClipAIble SendToOffscreen] === FAILED ===`, {
-              messageId,
-              reason: 'No response after max retries',
-              retryCount,
-              maxRetries: MAX_RETRIES,
-              duration: responseDuration
-            });
-            reject(new Error('No response from offscreen document'));
-          } else if (typeof response !== 'object' || response === null) {
-            // Response is not an object (might be a string or other type)
-            logError(`[ClipAIble SendToOffscreen] === FAILED ===`, {
-              messageId,
-              reason: 'Response is not an object',
-              responseType: typeof response,
-              responseValue: String(response).substring(0, 200),
-              duration: responseDuration
-            });
-            reject(new Error(`Invalid response from offscreen document: ${String(response)}`));
-          } else if (!response.success) {
-            logError(`[ClipAIble SendToOffscreen] === FAILED ===`, {
-              messageId,
-              reason: 'Response indicates failure',
-              responseError: response.error,
-              responseKeys: Object.keys(response),
-              duration: responseDuration
-            });
-            reject(new Error(response.error || 'Offscreen operation failed'));
-          } else {
-            log(`[ClipAIble SendToOffscreen] === SUCCESS ===`, {
-              messageId,
-              type,
-              retryCount,
-              responseKeys: Object.keys(response),
-              duration: responseDuration,
-              timestamp: responseTime
-            });
-            resolve(response);
-          }
         }
-      );
-      
-      log(`[ClipAIble SendToOffscreen] chrome.runtime.sendMessage called`, {
-        messageId,
-        type
-      });
-    }).catch(error => {
-      // Clear timeout and heartbeat on error
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        timeoutId = null;
+        continue;
       }
-      if (heartbeatInterval) {
-        clearInterval(heartbeatInterval);
-        heartbeatInterval = null;
+      if (error || !response || typeof response !== 'object') throw offscreenError('errorOffscreenDocumentNotFound');
+      if (!response.success) throw offscreenError(response.translationKey || 'errorTtsGenerationFailed', response.translationParams);
+      if (response.id !== id) throw offscreenError('errorNoAudioDataReturned');
+      const record = await takeDownload(id, processingRunId, 'piper');
+      check();
+      if (!(record?.blob instanceof Blob) || record.blob.size !== response.size || !record.blob.size) {
+        throw offscreenError('errorNoAudioDataReturned');
       }
-      logError(`[ClipAIble SendToOffscreen] === EXCEPTION ===`, {
-        messageId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - sendStartTime
-      });
-      reject(error);
-    });
-  });
-}
-
-/**
- * Get available voices from Piper TTS
- */
-export async function getAvailableVoices() {
-  try {
-    const response = await sendToOffscreen('GET_VOICES');
-    
-    const voices = response?.voices || [];
-    log('[ClipAIble Offline TTS Offscreen] Available voices received', {
-      count: Array.isArray(voices) ? voices.length : Object.keys(voices).length
-    });
-
-    return voices;
-  } catch (error) {
-    logError('[ClipAIble] Failed to get voices from offscreen', error);
-    return [];
-  }
-}
-
-/**
- * Get stored (downloaded) voice IDs
- */
-export async function getStoredVoices() {
-  try {
-    const response = await sendToOffscreen('GET_STORED_VOICES');
-    return response.voices || [];
-  } catch (error) {
-    logError('[ClipAIble] Failed to get stored voices from offscreen', error);
-    return [];
-  }
-}
-
-/**
- * Check if voice is already downloaded
- */
-export async function isVoiceDownloaded(voiceId) {
-  try {
-    const stored = await getStoredVoices();
-    return stored.includes(voiceId);
-  } catch (error) {
-    logError('[ClipAIble] Failed to check if voice is downloaded', error);
-    return false;
-  }
-}
-
-/**
- * Find voice by name or language
- */
-export async function findVoice(voiceName = null, language = null) {
-  const voices = await getAvailableVoices();
-  
-  if (voiceName && voiceName !== '0' && voiceName !== '') {
-    let voice = voices.find(v => v.id === voiceName || v.name === voiceName);
-    if (voice) return voice;
-    
-    voice = voices.find(v => 
-      v.id.toLowerCase().includes(voiceName.toLowerCase()) ||
-      v.name.toLowerCase().includes(voiceName.toLowerCase())
-    );
-    if (voice) return voice;
-  }
-  
-  if (language && language !== 'auto') {
-    const langPrefix = language.split('-')[0].toLowerCase();
-    let voice = voices.find(v => {
-      const voiceLang = v.language?.toLowerCase() || '';
-      const voiceId = v.id?.toLowerCase() || '';
-      return voiceLang.startsWith(langPrefix) || voiceId.startsWith(langPrefix);
-    });
-    if (voice) return voice;
-  }
-  
-  if (language && language !== 'auto') {
-    const recommendedId = OFFLINE_TTS_CONFIG.DEFAULT_VOICES[language.split('-')[0].toLowerCase()] || OFFLINE_TTS_CONFIG.DEFAULT_VOICES['en'];
-    const voice = voices.find(v => v.id === recommendedId);
-    if (voice) return voice;
-  }
-  
-  return voices.length > 0 ? voices[0] : null;
-}
-
-/**
- * Manually cleanup stored audio (call after audio is used)
- * @param {string} storageKey - Storage key to cleanup
- */
-export async function cleanupStoredAudio(storageKey, method = 'storage') {
-  const cleanupId = pendingCleanup.get(storageKey);
-  
-  try {
-    if (method === 'indexeddb') {
-      let db;
-      try {
-        db = await new Promise((resolve, reject) => {
-          const request = indexedDB.open('ClipAIbleAudioStorage', 1);
-          request.onerror = () => reject(new Error('Failed to open audio storage'));
-          request.onsuccess = () => resolve(request.result);
-        });
-        await new Promise((resolve, reject) => {
-          const transaction = db.transaction(['audioFiles'], 'readwrite');
-          transaction.oncomplete = () => resolve();
-          transaction.onerror = () => reject(new Error('Failed to delete stored audio'));
-          transaction.onabort = () => reject(new Error('Audio deletion aborted'));
-          transaction.objectStore('audioFiles').delete(storageKey);
-        });
-      } finally {
-        db?.close();
-      }
-    } else {
-      // Remove both audio data and metadata
-      await chrome.storage.local.remove([
-        storageKey,
-        `${storageKey}_meta`
-      ]);
+      const bytes = await record.blob.arrayBuffer();
+      check();
+      try { readWav(bytes); }
+      catch { throw offscreenError('errorTtsInvalidAudio'); }
+      return bytes;
     }
-    if (cleanupId) {
-      clearTimeout(cleanupId);
-      pendingCleanup.delete(storageKey);
-    }
-    log('[ClipAIble Offscreen TTS] Manual cleanup completed', {
-      storageKey
-    });
+    throw offscreenError('errorOffscreenDocumentNotFound');
+  }
+
+  try {
+    return await Promise.race([synthesize(), interrupted]);
   } catch (error) {
-    logError('[ClipAIble Offscreen TTS] Manual cleanup failed', {
-      storageKey,
-      error: error.message
-    });
+    if (!finished && admitted) releasePiperAudio(id);
     throw error;
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    cancelRetry();
+    for (const owner of owners) owner.removeEventListener('abort', onAbort);
   }
 }
 
-/** Cancel the specified offline synthesis owner without opening a document. */
-export function cancelOfflineTTSRun(processingRunId) {
-  if (!processingRunId) return Promise.resolve(false);
+/** Cancel without opening an offscreen document or waiting for audio synthesis. */
+function sendPiperCancellation(data) {
   return new Promise(resolve => {
     try {
-      chrome.runtime.sendMessage({
-        target: 'offscreen',
-        type: 'CANCEL_TTS',
-        data: { processingRunId }
-      }, response => {
+      chrome.runtime.sendMessage({ target: 'offscreen', type: 'CANCEL_TTS', data }, response => {
         resolve(!chrome.runtime.lastError && response?.success === true && !response.skipped);
       });
     } catch {
@@ -762,460 +155,24 @@ export function cancelOfflineTTSRun(processingRunId) {
   });
 }
 
+export function cancelOfflineTTSRun(processingRunId) {
+  return processingRunId ? sendPiperCancellation({ processingRunId }) : Promise.resolve(false);
+}
+
 /**
- * Convert text to WAV audio using Piper TTS.
- * @param {string} text - Text to convert
- * @param {Partial<import('../types.js').TTSOptions> & {onProgress?: (progress: number) => void}} [options={}] - TTS options
- * @returns {Promise<ArrayBuffer>} WAV audio data
+ * Synthesize one narration segment in the shared offscreen document.
+ * @param {string} text
+ * @param {Partial<import('../types.js').TTSOptions>} [options]
+ * @returns {Promise<ArrayBuffer>}
  */
-export async function textToSpeech(text, options = {}) {
-  // Log all TTS settings at entry point
-  const entrySettings = {
-    timestamp: Date.now(),
-    // Text Settings
-    textLength: text?.length || 0,
-    // Options
-    options: options || {},
-    optionsKeys: Object.keys(options || {}),
-    // Config
-    config: {
-      maxInput: OFFLINE_TTS_CONFIG.MAX_INPUT,
-      defaultSpeed: OFFLINE_TTS_CONFIG.DEFAULT_SPEED,
-      defaultPitch: OFFLINE_TTS_CONFIG.DEFAULT_PITCH,
-      defaultVolume: OFFLINE_TTS_CONFIG.DEFAULT_VOLUME,
-      sampleRate: OFFLINE_TTS_CONFIG.SAMPLE_RATE,
-      channels: OFFLINE_TTS_CONFIG.CHANNELS,
-      defaultVoices: OFFLINE_TTS_CONFIG.DEFAULT_VOICES
-    },
-    // Extracted options
-    voice: options.voice || null,
-    language: options.language || 'auto',
-    speed: typeof options.speed === 'number' ? options.speed : OFFLINE_TTS_CONFIG.DEFAULT_SPEED,
-    pitch: (options && 'pitch' in options && typeof options.pitch === 'number') ? options.pitch : OFFLINE_TTS_CONFIG.DEFAULT_PITCH,
-    volume: (options && 'volume' in options && typeof options.volume === 'number') ? options.volume : OFFLINE_TTS_CONFIG.DEFAULT_VOLUME
-  };
-  
-  log('[ClipAIble Offscreen TTS] === textToSpeech START with all settings ===', entrySettings);
-  // Use queue to ensure sequential processing and avoid memory pressure
+export function textToSpeech(text, options = {}) {
   return ttsQueue.add(async () => {
-    assertCurrentRun(options?.processingRunId);
-    const ttsStartTime = Date.now();
-    const opts = options || {};
-    const voiceName = opts.voice || null;
-    const language = opts.language || null;
-    const speed = typeof opts.speed === 'number' ? opts.speed : OFFLINE_TTS_CONFIG.DEFAULT_SPEED;
-    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
-
-    log('[ClipAIble Offscreen TTS] === textToSpeech START ===', { 
-      textLength: text?.length, 
-      voiceName, 
-      language,
-      speed,
-      hasOnProgress: typeof onProgress === 'function',
-      optionsKeys: Object.keys(options),
-      timestamp: ttsStartTime,
-      queueStatus: ttsQueue.getStatus()
-    });
-
-    if (!text || text.length === 0) {
-      logError('[ClipAIble Offscreen TTS] No text provided');
-      const uiLang = await getUILanguageCached();
-      throw new Error(tSync('errorTtsNoText', uiLang));
-    }
-
+    const { voice = null, language = 'auto', speed = OFFLINE_TTS_CONFIG.DEFAULT_SPEED, processingRunId, piperProgress, signal } = options;
+    assertCurrentRun(processingRunId, signal);
+    if (typeof text !== 'string' || !text.trim()) throw offscreenError('errorTtsNoText');
     if (text.length > OFFLINE_TTS_CONFIG.MAX_INPUT) {
-      logError('[ClipAIble Offscreen TTS] Text too long', {
-        textLength: text.length,
-        maxInput: OFFLINE_TTS_CONFIG.MAX_INPUT
-      });
-      const uiLang = await getUILanguageCached();
-      throw new Error(tSync('errorTtsTextTooLong', uiLang).replace('{length}', String(text.length)).replace('{max}', String(OFFLINE_TTS_CONFIG.MAX_INPUT)));
+      throw offscreenError('errorTtsTextTooLong', { length: String(text.length), max: String(OFFLINE_TTS_CONFIG.MAX_INPUT) });
     }
-
-    let response = null;
-    try {
-      // Send request to offscreen document
-      log('[ClipAIble Offscreen TTS] Preparing to send TTS request to offscreen document...', {
-        textLength: text.length,
-        language,
-        voiceName
-      });
-      
-      const sendStartTime = Date.now();
-      response = await sendToOffscreen('PIPER_TTS', {
-        text,
-        processingRunId: options?.processingRunId,
-        piperProgress: options.piperProgress,
-        options: {
-          language,
-          voice: voiceName,
-          speed
-        }
-      });
-      assertCurrentRun(options?.processingRunId);
-      const sendDuration = Date.now() - sendStartTime;
-      
-      log('[ClipAIble Offscreen TTS] Response received from offscreen document', {
-        duration: sendDuration,
-        hasResponse: !!response,
-        responseKeys: response ? Object.keys(response) : [],
-        method: response?.method,
-        hasAudioData: !!response?.audioData,
-        hasStorageKey: !!response?.storageKey,
-        audioDataLength: response?.audioData?.length,
-        responseSize: response?.size
-      });
-      
-      let arrayBuffer;
-      
-      if (response.method === 'storage') {
-        // Large audio - retrieve from chrome.storage.local
-        log('[ClipAIble Offscreen TTS] Reading audio from storage...', {
-          storageKey: response.storageKey,
-          size: response.size
-        });
-        
-        // Check storage quota before reading (monitoring)
-        if (navigator.storage && navigator.storage.estimate) {
-          try {
-            const estimate = await navigator.storage.estimate();
-            const percentUsed = estimate.quota > 0 
-              ? (estimate.usage / estimate.quota) * 100 
-              : 0;
-            
-            log('[ClipAIble Offscreen TTS] Storage quota check', {
-              usage: estimate.usage,
-              quota: estimate.quota,
-              percentUsed: percentUsed.toFixed(2),
-              available: estimate.quota - estimate.usage
-            });
-            
-            if (percentUsed > 90) {
-              logError('[ClipAIble Offscreen TTS] WARNING: Storage quota critical', {
-                percentUsed: percentUsed.toFixed(2),
-                usage: estimate.usage,
-                quota: estimate.quota
-              });
-            }
-          } catch (quotaError) {
-            logError('[ClipAIble Offscreen TTS] Failed to check storage quota', {
-              error: quotaError.message
-            });
-            // Don't throw - quota check is optional
-          }
-        }
-        
-        const storageStart = Date.now();
-        // Get both audio data and metadata
-        const data = await chrome.storage.local.get([
-          response.storageKey,
-          `${response.storageKey}_meta`
-        ]);
-        const storageDuration = Date.now() - storageStart;
-        
-        const audioArray = data[response.storageKey];
-        const metadata = data[`${response.storageKey}_meta`];
-        
-        if (!audioArray) {
-          logError('[ClipAIble Offscreen TTS] Audio data not found in storage', {
-            storageKey: response.storageKey,
-            availableKeys: Object.keys(data),
-            hasMetadata: !!metadata
-          });
-          const uiLang = await getUILanguageCached();
-          throw new Error(tSync('errorAudioDataNotFound', uiLang));
-        }
-        
-        // Log metadata if available
-        if (metadata && typeof metadata === 'object' && 'timestamp' in metadata) {
-          const meta = metadata;
-          log('[ClipAIble Offscreen TTS] Audio metadata found', {
-            storageKey: response.storageKey,
-            timestamp: typeof meta.timestamp === 'number' ? meta.timestamp : undefined,
-            age: typeof meta.timestamp === 'number' ? Date.now() - meta.timestamp : undefined,
-            size: 'size' in meta && typeof meta.size === 'number' ? meta.size : undefined
-          });
-        }
-        
-        // Type check for audioArray
-        if (!Array.isArray(audioArray)) {
-          logError('[ClipAIble Offscreen TTS] Invalid audioArray format from storage', {
-            type: typeof audioArray,
-            isArray: Array.isArray(audioArray),
-            storageKey: response.storageKey
-          });
-          const uiLang = await getUILanguageCached();
-          throw new Error(tSync('errorInvalidAudioArrayFormat', uiLang));
-        }
-        
-        log('[ClipAIble Offscreen TTS] Audio retrieved from storage', {
-          storageKey: response.storageKey,
-          arrayLength: audioArray.length,
-          storageDuration
-        });
-        
-        // Convert to ArrayBuffer
-        const convertStart = Date.now();
-        const uint8Array = new Uint8Array(audioArray);
-        arrayBuffer = uint8Array.buffer;
-        const convertDuration = Date.now() - convertStart;
-        
-        log('[ClipAIble Offscreen TTS] Audio converted from storage', {
-          bufferSize: arrayBuffer.byteLength,
-          convertDuration
-        });
-        
-        // CRITICAL: Schedule cleanup in service worker (not in offscreen)
-        // Offscreen document can be closed, setTimeout will be lost
-        // Use delayed cleanup to avoid race condition with data usage
-        // Also cleanup metadata key
-        const cleanupId = setTimeout(async () => {
-          try {
-            await chrome.storage.local.remove([
-              response.storageKey,
-              `${response.storageKey}_meta`
-            ]);
-            pendingCleanup.delete(response.storageKey);
-            log('[ClipAIble Offscreen TTS] Auto-cleanup completed', {
-              storageKey: response.storageKey
-            });
-          } catch (cleanupError) {
-            logError('[ClipAIble Offscreen TTS] Auto-cleanup failed', {
-              storageKey: response.storageKey,
-              error: cleanupError.message
-            });
-          }
-        }, CONFIG.OFFScreen_TTS_CLEANUP_TIMEOUT_MS);
-        
-        pendingCleanup.set(response.storageKey, cleanupId);
-        
-        log('[ClipAIble Offscreen TTS] Cleanup scheduled in service worker', {
-          storageKey: response.storageKey,
-          cleanupIn: '5 minutes'
-        });
-        
-      } else if (response.method === 'indexeddb') {
-        // Large audio - retrieve from IndexedDB (fallback when chrome.storage unavailable)
-        logWarn('⚠️ FALLBACK: Using IndexedDB for audio transfer (chrome.storage unavailable)', {
-          reason: 'chrome.storage.local not available in offscreen document',
-          method: 'IndexedDB (fallback)',
-          impact: 'Slower access but supports large files',
-          size: `${(response.size / 1024 / 1024).toFixed(2)} MB`,
-          storageKey: response.storageKey
-        });
-        log('[ClipAIble Offscreen TTS] Reading audio from IndexedDB...', {
-          storageKey: response.storageKey,
-          size: response.size
-        });
-        
-        const indexedDBStart = Date.now();
-        
-        try {
-          const dbName = 'ClipAIbleAudioStorage';
-          const storeName = 'audioFiles';
-          
-          // Open IndexedDB
-          const dbRequest = indexedDB.open(dbName, 1);
-          
-          const db = await new Promise((resolve, reject) => {
-            dbRequest.onerror = () => reject(new Error('Failed to open IndexedDB'));
-            dbRequest.onsuccess = () => resolve(dbRequest.result);
-            dbRequest.onupgradeneeded = (event) => {
-              const db = /** @type {IDBOpenDBRequest} */ (event.target).result;
-              if (!db.objectStoreNames.contains(storeName)) {
-                db.createObjectStore(storeName);
-              }
-            };
-          });
-          
-          const transaction = db.transaction([storeName], 'readonly');
-          const store = transaction.objectStore(storeName);
-          
-          // Get audio data from IndexedDB
-          arrayBuffer = await new Promise((resolve, reject) => {
-            const getRequest = store.get(response.storageKey);
-            getRequest.onsuccess = () => {
-              if (!getRequest.result) {
-                reject(new Error('Audio data not found in IndexedDB'));
-              } else {
-                resolve(getRequest.result);
-              }
-            };
-            getRequest.onerror = () => reject(new Error('Failed to read from IndexedDB'));
-          });
-          
-          db.close();
-          
-          const indexedDBDuration = Date.now() - indexedDBStart;
-          
-          log('[ClipAIble Offscreen TTS] Audio retrieved from IndexedDB', {
-            storageKey: response.storageKey,
-            bufferSize: arrayBuffer.byteLength,
-            indexedDBDuration
-          });
-          
-          // Schedule cleanup
-          const cleanupId = setTimeout(async () => {
-            try {
-              const cleanupDbRequest = indexedDB.open(dbName, 1);
-              const cleanupDb = await new Promise((resolve, reject) => {
-                cleanupDbRequest.onerror = () => reject(new Error('Failed to open IndexedDB for cleanup'));
-                cleanupDbRequest.onsuccess = () => resolve(cleanupDbRequest.result);
-                cleanupDbRequest.onupgradeneeded = (event) => {
-                  const db = /** @type {IDBOpenDBRequest} */ (event.target).result;
-                  if (!db.objectStoreNames.contains(storeName)) {
-                    db.createObjectStore(storeName);
-                  }
-                };
-              });
-              
-              const cleanupTransaction = cleanupDb.transaction([storeName], 'readwrite');
-              const cleanupStore = cleanupTransaction.objectStore(storeName);
-              cleanupStore.delete(response.storageKey);
-              
-              await new Promise((resolve, reject) => {
-                cleanupTransaction.oncomplete = () => {
-                  cleanupDb.close();
-                  resolve();
-                };
-                cleanupTransaction.onerror = () => reject(new Error('Cleanup transaction failed'));
-              });
-              
-              pendingCleanup.delete(response.storageKey);
-              log('[ClipAIble Offscreen TTS] IndexedDB cleanup completed', {
-                storageKey: response.storageKey
-              });
-            } catch (cleanupError) {
-              logError('[ClipAIble Offscreen TTS] IndexedDB cleanup failed', {
-                storageKey: response.storageKey,
-                error: cleanupError.message
-              });
-            }
-          }, CONFIG.OFFScreen_TTS_CLEANUP_TIMEOUT_MS);
-          
-          pendingCleanup.set(response.storageKey, cleanupId);
-          
-          log('[ClipAIble Offscreen TTS] IndexedDB cleanup scheduled', {
-            storageKey: response.storageKey,
-            cleanupIn: '5 minutes'
-          });
-          
-        } catch (indexedDBError) {
-          logError('[ClipAIble Offscreen TTS] Failed to read from IndexedDB', {
-            storageKey: response.storageKey,
-            error: indexedDBError.message
-          });
-          const uiLang = await getUILanguageCached();
-          const errorMsg = indexedDBError instanceof Error ? indexedDBError.message : 'Unknown error';
-          throw new Error(tSync('errorFailedToReadAudioFromIndexedDB', uiLang).replace('{error}', errorMsg));
-        }
-        
-      } else if (response.method === 'inline') {
-        // Small audio - data in message (inline)
-        if (!response.audioData) {
-          logError('[ClipAIble Offscreen TTS] No audio data in response', {
-            responseKeys: Object.keys(response || {}),
-            response: response
-          });
-          const uiLang = await getUILanguageCached();
-          throw new Error(tSync('errorNoAudioDataReturned', uiLang));
-        }
-        
-        // Validate inline size (safety check)
-        const MAX_INLINE_SIZE = 10 * 1024 * 1024; // 10 MB max for inline transfer
-        
-        // Type check and validation
-        if (!Array.isArray(response.audioData)) {
-          logError('[ClipAIble Offscreen TTS] Invalid audioData format', {
-            type: typeof response.audioData,
-            isArray: Array.isArray(response.audioData),
-            responseKeys: Object.keys(response || {})
-          });
-          const uiLang = await getUILanguageCached();
-          throw new Error(tSync('errorInvalidAudioDataFormat', uiLang));
-        }
-        
-        const audioDataArray = response.audioData;
-        const audioDataLength = audioDataArray.length;
-        
-        if (audioDataLength > MAX_INLINE_SIZE) {
-          logError('[ClipAIble Offscreen TTS] Audio too large for inline transfer (should not happen with new logic)', {
-            size: audioDataLength,
-            maxSize: MAX_INLINE_SIZE,
-            method: response.method,
-            isArray: Array.isArray(response.audioData),
-            note: 'Offscreen should use storage method for files >= 5 MB or when serialized size >= 10 MB'
-          });
-          const uiLang = await getUILanguageCached();
-          const sizeMB = (audioDataLength / 1024 / 1024).toFixed(2);
-          const maxMB = (MAX_INLINE_SIZE / 1024 / 1024).toFixed(2);
-          throw new Error(tSync('errorAudioTooLargeForInline', uiLang).replace('{size}', sizeMB).replace('{max}', maxMB));
-        }
-        
-        log('[ClipAIble Offscreen TTS] Converting inline audio data to ArrayBuffer...', {
-          arrayLength: audioDataLength,
-          size: response.size,
-          maxInlineSize: MAX_INLINE_SIZE,
-          withinLimit: audioDataLength <= MAX_INLINE_SIZE
-        });
-        
-        // Convert array back to ArrayBuffer
-        const convertStart = Date.now();
-        const uint8Array = new Uint8Array(audioDataArray);
-        arrayBuffer = uint8Array.buffer;
-        const convertDuration = Date.now() - convertStart;
-        
-        log('[ClipAIble Offscreen TTS] Audio converted from inline', {
-          bufferSize: arrayBuffer.byteLength,
-          convertDuration
-        });
-      } else {
-        // Unknown method or error response
-        if (!response.success) {
-          logError('[ClipAIble Offscreen TTS] TTS generation failed', {
-            error: response.error,
-            code: response.code,
-            audioSize: response.audioSize,
-            threshold: response.threshold
-          });
-          const uiLang = await getUILanguageCached();
-          const errorMsg = response.error || tSync('errorTtsGenerationFailed', uiLang);
-          throw new Error(errorMsg);
-        }
-        const uiLang = await getUILanguageCached();
-        throw new Error(tSync('errorUnknownResponseMethod', uiLang).replace('{method}', response.method || 'undefined'));
-      }
-      
-      log('[ClipAIble Offscreen TTS] === textToSpeech SUCCESS ===', {
-        bufferSize: arrayBuffer.byteLength,
-        method: response.method,
-        totalDuration: Date.now() - ttsStartTime,
-        timestamp: Date.now()
-      });
-      
-      assertCurrentRun(options?.processingRunId);
-      return arrayBuffer;
-      
-    } catch (error) {
-      const errorTime = Date.now();
-      logError('[ClipAIble Offscreen TTS] === textToSpeech FAILED ===', {
-        error: error.message,
-        errorName: error.name,
-        stack: error.stack,
-        duration: errorTime - ttsStartTime,
-        timestamp: errorTime
-      });
-      const uiLang = await getUILanguageCached();
-      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-      throw new Error(tSync('errorOffscreenTtsFailed', uiLang).replace('{error}', errorMsg));
-    } finally {
-      if (response?.storageKey) {
-        try {
-          await cleanupStoredAudio(response.storageKey, response.method);
-        } catch (error) {
-          logWarn('[ClipAIble Offscreen TTS] Failed to release transferred audio', { error: error.message });
-        }
-      }
-    }
+    return requestPiperSynthesis({ text, processingRunId, piperProgress, options: { voice, language, speed } }, signal);
   });
 }

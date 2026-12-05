@@ -2,6 +2,7 @@
 // Audio settings management module
 // Handles TTS provider settings, voice selection, audio UI visibility
 
+import { readStoredAudioSpeed, readStoredVoiceMap } from '../../scripts/utils/storage/audio-preferences.js';
 import { logWarn } from '../../scripts/utils/logging.js';
 import { CONFIG } from '../../scripts/utils/config.js';
 import {
@@ -80,7 +81,7 @@ export function initAudio(deps) {
   const supertonic = initSupertonicControls(elements.supertonicModelGroup);
 
   function restoreAudioSpeed(value) {
-    preferredSpeed = String(value);
+    preferredSpeed = String(readStoredAudioSpeed(value));
   }
 
   function showSupertonicModel(show) {
@@ -166,26 +167,12 @@ export function initAudio(deps) {
   function updateVoiceList(provider) {
     if (!elements.audioVoice) return;
     
-    // IMPORTANT: restore per-provider saved voice if available
-    const voiceMap = (audioVoiceMap && typeof audioVoiceMap === 'object' && 'current' in audioVoiceMap) 
-      ? audioVoiceMap.current 
-      : (audioVoiceMap || {});
+    const voiceMap = readStoredVoiceMap(audioVoiceMap);
     const savedProviderVoice = voiceMap[provider] || '';
     let currentValue = savedProviderVoice || (lastVoiceProvider === provider ? elements.audioVoice.value : '') || '';
     lastVoiceProvider = provider;
     elements.audioVoice.dataset.provider = provider;
-    
-    // CRITICAL: For offline provider, reject numeric values (indices) - they are invalid
-    // Only voice IDs (strings with _ or -) are valid for offline
-    if (provider === 'offline' && currentValue && /^\d+$/.test(String(currentValue))) {
-      logWarn('[ClipAIble Audio] Invalid voice value (index) for offline provider, using saved voice or empty', {
-        provider,
-        invalidValue: currentValue,
-        savedVoice: savedProviderVoice
-      });
-      currentValue = savedProviderVoice || ''; // Use saved voice from map, or empty
-    }
-    
+
     elements.audioVoice.innerHTML = '';
     
     if (provider === 'google' || provider === 'openrouter') {
@@ -350,16 +337,7 @@ export function initAudio(deps) {
     const audioProvider = getElement('audioProvider');
     if (!audioProvider) return;
     
-    // Safety check: If format is not audio, hide all audio fields and return
-    // CRITICAL: Read format from mainFormatSelect first (user-facing control),
-    // then fallback to outputFormat. This ensures we use the actual selected value.
-    const mainFormatSelect = getElement('mainFormatSelect');
-    const outputFormat = getElement('outputFormat');
-    let format = outputFormat?.value;
-    if (mainFormatSelect && mainFormatSelect.value) {
-      format = mainFormatSelect.value;
-    }
-    if (format !== 'audio') {
+    if (elements.mainFormatSelect?.value !== 'audio') {
       hideAllAudioFields();
       return;
     }
@@ -445,47 +423,13 @@ export function initAudio(deps) {
     updateVoiceList(provider);
   }
 
-  /**
-   * Get voice ID by index from audio voice select element
-   * This function retrieves the actual voice ID from the option element at the given index
-   * It checks dataset.voiceId first (most reliable), then option.value if it's not an index
-   * @param {string} provider - TTS provider
-   * @param {number} index - Selected index in audioVoice select
-   * @returns {string|null} Voice ID or null if not found
-   */
-  function getVoiceIdByIndex(provider, index) {
-    if (!elements.audioVoice || elements.audioVoice.dataset.provider !== provider || !elements.audioVoice.options || index < 0 || index >= elements.audioVoice.options.length) {
-      return null;
-    }
-    
-    const option = elements.audioVoice.options[index];
-    if (!option || option.disabled) {
-      return null;
-    }
-    
-    // Priority 1: dataset.voiceId (most reliable - always contains actual voice ID)
-    if (option.dataset && option.dataset.voiceId) {
-      return option.dataset.voiceId;
-    }
-    
-    // Priority 2: option.value (if not an index)
-    if (option.value && !/^\d+$/.test(String(option.value))) {
-      return option.value;
-    }
-    
-    // If value is an index, we can't determine the voice ID from this function alone
-    // This should not happen if updateVoiceList was called correctly
-    return null;
-  }
-
   return {
     saveAudioVoice,
     hideAllAudioFields,
     updateVoiceList,
     restoreAudioSpeed,
     updateAudioProviderUI,
-    refreshLocalization: supertonic.refreshLocalization,
-    getVoiceIdByIndex
+    refreshLocalization: supertonic.refreshLocalization
   };
 }
 

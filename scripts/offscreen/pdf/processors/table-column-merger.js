@@ -9,7 +9,7 @@ import { ELEMENT_DECISION, DEFAULT_METRICS, TABLE_DETECTION } from '../constants
 import { normalizeYCoordinate, getColumnIndexForElement, detectTableColumns, detectTableHeaders } from '../utils/table-helpers.js';
 import { checkGraphicsInElementArea } from '../utils/graphics-extractor.js';
 import { getGraphicsDataForPage, isTableLine } from '../utils/graphics-helpers.js';
-import { getBorderedGridRows } from '../utils/grid-cells.js';
+import { recoverBorderedGrid } from '../utils/grid-cells.js';
 
 /** Find table grids with full borders or adjacent shaded header cells. */
 function getHeadingTableRegions(graphics, baseFontSize, elements) {
@@ -740,7 +740,6 @@ function validateTableStructure(rows, metrics) {
   
   // Check for graphics elements (lines/borders) in the table area - strong indicator of a real table
   let hasGraphics = false;
-  let graphicsDetails = null;
   if (metrics && metrics.graphicsData) {
     // Get graphics data for the page (assume page 1 if not specified)
     const pageNum = rows[0]?.elements?.[0]?.pageNum || 1;
@@ -763,7 +762,6 @@ function validateTableStructure(rows, metrics) {
         try {
           const graphicsCheck = checkGraphicsInElementArea(allElements, pageGraphicsData, null, baseFontSize);
           hasGraphics = graphicsCheck.hasGraphics;
-          graphicsDetails = graphicsCheck;
           
           log(`[PDF v3] validateTableStructure: Graphics check - hasGraphics=${hasGraphics}, horizontalLines=${graphicsCheck.horizontalLines}, verticalLines=${graphicsCheck.verticalLines}, totalLines=${graphicsCheck.totalLines}`);
         } catch (error) {
@@ -906,10 +904,10 @@ function createTableFromRows(rows, metrics, pageNum) {
       .flatMap(el => (el.lines && Array.isArray(el.lines))
         ? el.lines.filter(line => line.y !== undefined && Math.abs(line.y - row.y) <= yTolerance)
         : []));
-  const borderedRows = getBorderedGridRows(rowLines, getGraphicsDataForPage(metrics, pageNum), baseFontSize, yTolerance);
-  if (borderedRows) {
-    tableRows = borderedRows;
-    maxColumns = borderedRows[0].length;
+  const borderedGrid = recoverBorderedGrid(rowLines, getGraphicsDataForPage(metrics, pageNum), baseFontSize, yTolerance);
+  if (borderedGrid) {
+    tableRows = borderedGrid.rows;
+    maxColumns = tableRows[0].length;
   }
   let hasHeaders = detectTableHeaders(tableRows, rowLines);
   

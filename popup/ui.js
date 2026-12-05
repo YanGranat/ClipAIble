@@ -5,6 +5,8 @@
 import { getUILanguage, UI_LOCALES, formatMessage, getLocaleTag } from '../scripts/locales.js';
 import { logWarn } from '../scripts/utils/logging.js';
 import { escapeHtml } from '../scripts/utils/html.js';
+import { renderFontSelection } from './utils/dom-helpers.js';
+import { refreshCustomSelectSelection } from './utils/custom-select.js';
 
 /**
  * Initialize UI module with dependencies
@@ -47,16 +49,17 @@ export function initUI(deps) {
     : String(part.text || '')).join('');
 
   // Apply UI localization with batched DOM updates for better performance
-  async function applyLocalization() {
+  async function applyLocalization(isCurrent = () => true) {
     const revision = ++localizationRevision;
     const langCode = await getUILanguage();
-    if (revision !== localizationRevision) return;
+    const canApply = () => isCurrent() && revision === localizationRevision;
+    if (!canApply()) return;
     const locale = UI_LOCALES[langCode] || UI_LOCALES.en;
     
     // Batch DOM updates using requestAnimationFrame for better performance
     return new Promise((resolve) => {
       requestAnimationFrame(() => {
-        if (revision !== localizationRevision) { resolve(); return; }
+        if (!canApply()) { resolve(); return; }
         // Collect all updates first, then apply in batches
         const updates = [];
         document.querySelectorAll('[data-i18n-parts]').forEach(element => {
@@ -144,56 +147,6 @@ export function initUI(deps) {
           });
         });
         
-        // Special handling for fontFamily (uses hidden input, not select)
-        if (elements.fontFamily && elements.fontFamilyOptions && elements.fontFamilyValue) {
-          const fontFamilyInput = elements.fontFamily;
-          const currentValue = (fontFamilyInput instanceof HTMLInputElement ? fontFamilyInput.value : '') || '';
-          const options = elements.fontFamilyOptions.querySelectorAll('.custom-select-option');
-          
-          options.forEach(opt => {
-            // Update text from data-i18n if present
-            if (opt.hasAttribute('data-i18n')) {
-              const key = opt.getAttribute('data-i18n');
-              const translation = locale[key] || UI_LOCALES.en[key] || key;
-              updates.push(() => {
-                const currentKey = opt.getAttribute('data-i18n');
-                if (currentKey) opt.textContent = formatMessage(currentKey, langCode, elementParams(opt));
-              });
-            }
-            
-            // Update selected state and displayed value based on current input value
-            const optValue = (opt.dataset.value || '').trim();
-            const compareValue = currentValue.trim();
-            if (optValue === compareValue) {
-              updates.push(() => {
-                // Remove selected from all options first
-                options.forEach(o => o.classList.remove('selected'));
-                // Add selected to matching option
-                opt.classList.add('selected');
-                elements.fontFamilyValue.textContent = opt.textContent;
-                // Apply font family style
-                if (opt.classList.contains('font-segoe-ui')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Segoe UI, sans-serif';
-                } else if (opt.classList.contains('font-arial')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Arial, sans-serif';
-                } else if (opt.classList.contains('font-georgia')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Georgia, serif';
-                } else if (opt.classList.contains('font-times-new-roman')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Times New Roman, serif';
-                } else if (opt.classList.contains('font-verdana')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Verdana, sans-serif';
-                } else if (opt.classList.contains('font-tahoma')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Tahoma, sans-serif';
-                } else if (opt.classList.contains('font-trebuchet-ms')) {
-                  elements.fontFamilyValue.style.fontFamily = 'Trebuchet MS, sans-serif';
-                } else {
-                  elements.fontFamilyValue.style.fontFamily = opt.style.fontFamily || '';
-                }
-              });
-            }
-          });
-        }
-        
         // Collect title updates
         document.querySelectorAll('[data-i18n-title]').forEach(element => {
           const key = element.getAttribute('data-i18n-title');
@@ -219,7 +172,7 @@ export function initUI(deps) {
         let index = 0;
         
         function processBatch() {
-          if (revision !== localizationRevision) { resolve(); return; }
+          if (!canApply()) { resolve(); return; }
           const end = Math.min(index + BATCH_SIZE, updates.length);
           for (let i = index; i < end; i++) {
             updates[i]();
@@ -235,6 +188,7 @@ export function initUI(deps) {
               const currentValue = elements.uiLanguageSelect.value;
               if (currentValue !== langCode) {
                 elements.uiLanguageSelect.value = langCode;
+                refreshCustomSelectSelection(elements.uiLanguageSelect);
               }
             }
             
@@ -255,6 +209,7 @@ export function initUI(deps) {
               elements.saveText.textContent = locale.save || UI_LOCALES.en.save || 'Save';
             }
             
+            renderFontSelection(elements);
             document.documentElement.lang = getLocaleTag(langCode);
             currentLanguage = langCode;
             if (statusPresentation) {
@@ -358,7 +313,7 @@ export function initUI(deps) {
     elements.progressContainer.setAttribute('aria-valuenow', String(progress));
   }
 
-  // Show toast notification
+  /** Show a toast and return an optional dismissal callback. @returns {void | (() => void)} */
   function showToast(message, type = 'success', translation = null) {
     const existingToast = document.querySelector('.toast');
     if (existingToast) {
@@ -382,9 +337,8 @@ export function initUI(deps) {
     toast.textContent = message;
     document.body.appendChild(toast);
 
-    setTimeout(() => {
-      toast.remove();
-    }, 3000);
+    const timeout = setTimeout(() => toast.remove(), 3000);
+    return () => { clearTimeout(timeout); toast.remove(); };
   }
 
   return {

@@ -80,6 +80,25 @@ it('makes closed panels inert, restores them when opened, and returns focus befo
   expect(elements.settingsPanel.inert).toBe(true);
 });
 
+it('keeps Settings and Statistics in the order clicked when clicks arrive before a frame', async () => {
+  vi.useFakeTimers();
+  document.body.innerHTML = '<button id="toggleSettings"></button><section id="settingsPanel"></section><button id="toggleStats"></button><section id="statsPanel"></section>';
+  const elements = Object.fromEntries(['toggleSettings', 'settingsPanel', 'toggleStats', 'statsPanel'].map(id => [id, document.getElementById(id)]));
+  setupPanelHandlers({ elements, deferAsyncWork: callback => setTimeout(callback, 0), loadAndDisplayStats: vi.fn(async () => {}), logError: noop });
+
+  elements.toggleSettings.click();
+  elements.toggleSettings.click();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(elements.settingsPanel.inert).toBe(true);
+  expect(elements.toggleSettings.getAttribute('aria-expanded')).toBe('false');
+
+  elements.toggleStats.click();
+  elements.toggleSettings.click();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(elements.statsPanel.inert).toBe(true);
+  expect(elements.settingsPanel.inert).toBe(false);
+});
+
 for (const [initializer, prefix] of [[initSummary, 'summary'], [initKeyTheses, 'key_theses']]) {
   it(`${prefix} acknowledges one failed generation across popup instances without redisplaying an older result`, async () => {
     await chrome.storage.local.set({ [`${prefix}_error`]: 'Earlier attempt failed', [`${prefix}_generation_id`]: 'attempt-a', [`${prefix}_text`]: 'Older article result' });

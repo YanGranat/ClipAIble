@@ -4,7 +4,7 @@ import { withPromptStorageLock } from '../../scripts/settings/prompt-catalog.js'
 import { addToSelectorCache, cacheSelectors, clearSelectorCache, getCachedSelectors, invalidateCache, markCacheSuccess } from '../../scripts/cache/selectors.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/locales.js', () => ({ tSync: (key) => key }));
 
 let stored;

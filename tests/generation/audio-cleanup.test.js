@@ -13,6 +13,17 @@ vi.mock('../../scripts/utils/pipeline-helpers.js', async importOriginal => ({
 
 const original = 'Version 3.14 has 27 components. Every component retains its original purpose. Don’t remove these facts.';
 const narration = original;
+
+it('keeps a complete Supertonic sentence together when an earlier paragraph boundary fits', async () => {
+  const paragraphs = [
+    'A wooden sign marks the old footpath beside the canal and gives a short account of how the route was originally built.',
+    'The visitors stay on the path while the survey team takes its readings at regular intervals and records each value in a shared notebook so that the measurements can be compared after everyone returns.'
+  ];
+  const content = paragraphs.map(text => ({ type: 'paragraph', format: 'text', text }));
+  const chunks = await prepareContentForAudio(content, '', '', '', 'en', undefined, 'supertonic', undefined, {}, 240);
+
+  expect(chunks.map(chunk => chunk.text)).toEqual(paragraphs);
+});
 const prepare = options => prepareChunkForAudio(original, 0, 1, 'synthetic-key', 'synthetic-model', 'en', options);
 beforeEach(() => vi.clearAllMocks());
 describe('Narration preparation', () => {

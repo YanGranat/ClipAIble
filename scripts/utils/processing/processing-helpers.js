@@ -4,17 +4,18 @@
 // @ts-check
 
 import { log, logError, logWarn } from '../logging.js';
-import { updateState, setError, startProcessing, isCancelled, ERROR_CODES } from '../../state/processing.js';
+import { updateState, setError, startProcessing, isCancelled } from '../../state/processing.js';
+import { ERROR_CODES } from '../error-codes.js';
 import { getExportFormatLabelKey, tSync } from '../../locales.js';
-import { getUILanguageCached } from './pipeline-helpers.js';
-import { removeLargeData } from '../storage/storage.js';
+import { getUILanguageCached } from '../ui-language.js';
 import { validateAudioApiKeys, validateImageTranslation } from '../validation/validation.js';
 import { detectVideoPlatform } from '../video.js';
 import { processVideoPage } from '../../processing/video.js';
-import { isChromePdfViewer, isDirectLocalPdf, isPdfTabWithoutContent } from '../pdf.js';
+import { isChromePdfViewer, resolveLocalPdfTab } from '../pdf.js';
+import { captureExportSource, checkSourceUrl } from '../../extraction/export-source.js';
 import { processWithoutAI, processWithExtractMode, processWithSelectorMode } from '../../processing/modes.js';
 import { handleProcessingResult, handleProcessingError } from './pipeline-helpers.js';
-import { getQuickSaveSettingsKeys, prepareQuickSaveData } from '../../processing/quicksave.js';
+import { getQuickSaveSettingsKeys, prepareQuickSaveData, readQuickSaveExtractionMode } from '../../processing/quicksave.js';
 import { processPdfDocument } from '../../processing/pdf.js';
 
 /**
@@ -77,16 +78,6 @@ export async function validateAndInitializeProcessing(data, stopKeepAlive, start
     });
   }
   
-  // Clean up any old temporary data before starting new processing
-  try {
-    await removeLargeData('printHtml');
-    await chrome.storage.local.remove(['printTitle', 'pageMode']);
-    log('Cleaned up old temporary data');
-  } catch (cleanupError) {
-    logWarn('Failed to clean up old temporary data', cleanupError);
-    // Continue anyway - not critical
-  }
-  
   // Pre-flight key checks before content processing
   if (isCancelled(data.processingRunId)) return false;
   if (!(await validateImageTranslation(data, stopKeepAlive))) return false;
@@ -104,7 +95,6 @@ export async function validateAndInitializeProcessing(data, stopKeepAlive, start
  * @param {string} pdfUrl - Original PDF URL
  * @param {function(): Promise<void>} stopKeepAlive - Function to stop keep-alive
  * @param {import('../../types.js').ContinueProcessingPipelineFunction} continueProcessingPipeline - Function to continue processing pipeline
- * @param {{current: number}} processingStartTimeRef - Reference object with processingStartTime property
  * @returns {Promise<boolean>} True if PDF processing started
  * @throws {Error} If PDF processing fails
  */
@@ -112,8 +102,7 @@ export async function handlePdfPageProcessing(
   data,
   pdfUrl,
   stopKeepAlive,
-  continueProcessingPipeline,
-  processingStartTimeRef
+  continueProcessingPipeline
 ) {
   log('Detected PDF page', { pdfUrl, originalUrl: data.url, mode: data.mode });
   
@@ -131,7 +120,6 @@ export async function handlePdfPageProcessing(
         data, 
         result, 
         stopKeepAlive, 
-        processingStartTimeRef,
         continueProcessingPipeline
       );
     } catch (error) {
@@ -156,15 +144,13 @@ export async function handlePdfPageProcessing(
  * @param {{platform: 'youtube'|'vimeo', videoId: string}} videoInfo - Video platform info
  * @param {function(): Promise<void>} stopKeepAlive - Function to stop keep-alive
  * @param {import('../../types.js').ContinueProcessingPipelineFunction} continueProcessingPipeline - Function to continue processing pipeline
- * @param {{current: number}} processingStartTimeRef - Reference object with processingStartTime property
  * @returns {Promise<boolean>} True if video processing started
  */
 export async function handleVideoPageProcessing(
   data,
   videoInfo,
   stopKeepAlive,
-  continueProcessingPipeline,
-  processingStartTimeRef
+  continueProcessingPipeline
 ) {
   log('Detected video page', { platform: videoInfo.platform, videoId: videoInfo.videoId });
   
@@ -181,7 +167,6 @@ export async function handleVideoPageProcessing(
         data, 
         result, 
         stopKeepAlive, 
-        processingStartTimeRef,
         continueProcessingPipeline
       );
     } catch (error) {
@@ -205,15 +190,13 @@ export async function handleVideoPageProcessing(
  * @param {function(): Promise<void>} stopKeepAlive - Function to stop keep-alive
  * @param {import('../../types.js').ContinueProcessingPipelineFunction} continueProcessingPipeline - Function to continue processing pipeline
  * @param {import('../../types.js').ExtractFromPageFunction} extractFromPageInlined - Function to extract from page (for selector mode)
- * @param {{current: number}} processingStartTimeRef - Reference object with processingStartTime property
  * @returns {Promise<boolean>} True if processing started
  */
 export async function handleStandardArticleProcessing(
   data,
   stopKeepAlive,
   continueProcessingPipeline,
-  extractFromPageInlined,
-  processingStartTimeRef
+  extractFromPageInlined
 ) {
   (async () => {
     try {
@@ -240,7 +223,6 @@ export async function handleStandardArticleProcessing(
         data, 
         result, 
         stopKeepAlive, 
-        processingStartTimeRef,
         continueProcessingPipeline
       );
     } catch (error) {
@@ -330,99 +312,34 @@ function quickSaveError(key, language) {
   return Object.assign(new Error(tSync(key, language)), { translationKey: key });
 }
 
-/**
- * Extract page content from tab
- * @param {number} [tabId] - Optional tab ID (if not provided, will use active tab)
- * @returns {Promise<{html: string, url: string, title: string, tabId: number, isPdf?: boolean, sourceContentType?: string}>} Page data
- */
-export async function extractPageContent(tabId = null) {
-  let tab;
-  const uiLang = await getUILanguageCached();
-  
-  if (tabId) {
-    // Use provided tab ID (from context menu)
-    try {
-      tab = await chrome.tabs.get(tabId);
-    } catch (error) {
-      logError('Failed to get tab by ID', { tabId, error });
-      throw quickSaveError('errorNoActiveTab', uiLang);
-    }
-  } else {
-    // Fallback: use active tab (for popup usage)
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    tab = tabs[0];
+/** Resolve the tab captured by the context-menu click. */
+export async function extractPageContent(tabId = null, mode = 'automatic', expectedUrl = null) {
+  const active = tabId == null
+    ? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+    : await chrome.tabs.get(tabId).catch(() => null);
+  const tab = await resolveLocalPdfTab(active);
+  if (!Number.isInteger(tab?.id)) {
+    const key = tabId == null ? 'errorNoActiveTab' : 'errorTabClosedDuringProcessing';
+    throw quickSaveError(key, await getUILanguageCached());
   }
-  
-  if (!tab || !tab.id) {
-    throw quickSaveError('errorNoActiveTab', uiLang);
+  if (expectedUrl) checkSourceUrl(expectedUrl, tab.url);
+  if (!isChromePdfViewer(tab.url) && /^(?:chrome|chrome-extension|edge|about|moz-extension):/.test(tab.url)) {
+    throw quickSaveError('pageNotAccessible', await getUILanguageCached());
   }
-  
-  // CRITICAL: Validate URL - block browser internal pages
-  const tabUrl = tab.url || '';
-  if (!isChromePdfViewer(tabUrl) && /^(?:chrome|chrome-extension|edge|about|moz-extension):/.test(tabUrl)) {
-    throw quickSaveError('pageNotAccessible', uiLang);
-  }
-  
-  const pdfPageData = () => ({
-      html: '',
-      url: tabUrl,
-      title: tab.title || 'Untitled PDF',
-      tabId: tab.id,
-      isPdf: true,
-      sourceContentType: 'application/pdf'
-  });
-  if (isChromePdfViewer(tabUrl) || isDirectLocalPdf(tabUrl)) return pdfPageData();
-  
-  // For regular HTML pages, use executeScript
-  // CRITICAL: Check if tab is still available before executing script
-  try {
-    await chrome.tabs.get(tab.id);
-  } catch (tabError) {
-    logError('Tab was closed before script execution', { tabId: tab.id, error: tabError });
-    throw quickSaveError('errorTabClosedDuringProcessing', uiLang);
-  }
-  
-  let htmlResult, captureError;
-  try {
-    htmlResult = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => ({
-        html: document.documentElement.outerHTML,
-        sourceContentType: document.contentType,
-        url: window.location.href,
-        title: document.title
-      })
-    });
-  } catch (error) {
-    captureError = error;
-  }
-  const page = htmlResult?.[0]?.result;
-  if (page?.sourceContentType === 'application/pdf' && page.url === tabUrl) return pdfPageData();
-  if (page) return { ...page, tabId: tab.id };
-
-  const details = chrome.runtime.lastError?.message || captureError?.message || '';
-  if (/no tab with id|tab was closed|invalid tab id/i.test(details)) {
-    throw quickSaveError('errorTabClosedDuringProcessing', uiLang);
-  }
-  if (await isPdfTabWithoutContent(tab)) {
-    const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
-    if (!currentTab) throw quickSaveError('errorTabClosedDuringProcessing', uiLang);
-    if (currentTab.url === tabUrl) return pdfPageData();
-  }
-  if (captureError) logError('Script execution failed in extractPageContent', { tabId: tab.id, error: captureError });
-  if (/cannot access/i.test(details)) throw quickSaveError('pageNotAccessible', uiLang);
-  throw quickSaveError('errorExtractPageContentFailed', uiLang);
+  const page = await captureExportSource(tab, mode, true);
+  return { ...page, tabId: tab.id };
 }
 
 /**
  * Prepare quick save processing data
  * @param {import('../../types.js').ExportFormat} outputFormat - Output format
- * @param {{tabId: number, html: string, url: string, title: string, sourceContentType?: string}} pageData - Page data from extractPageContent
+ * @param {number} [tabId] - Source tab
+ * @param {string} [expectedUrl] - URL captured with the click
  * @returns {Promise<import('../../types.js').ProcessingData>} Processing data
  * @throws {Error} If settings loading fails
  * @throws {Error} If quick save data preparation fails
  */
-export async function prepareQuickSaveProcessingData(outputFormat, pageData) {
+export async function prepareQuickSaveProcessingData(outputFormat, tabId, expectedUrl) {
   // CRITICAL: Use static import - dynamic import() is disallowed in Service Worker
   // Load settings with error handling
   let settings;
@@ -441,32 +358,17 @@ export async function prepareQuickSaveProcessingData(outputFormat, pageData) {
     throw new Error(tSync('errorValidation', uiLang) + ': Invalid settings data. Please try again.');
   }
   
-  // CRITICAL: Log voice settings immediately after loading from storage
-  log('[ClipAIble Background] ===== SETTINGS LOADED FROM STORAGE (handleQuickSave) =====', {
-    timestamp: Date.now(),
-    audio_provider: settings.audio_provider,
-    audio_voice: settings.audio_voice,
-    audio_voice_type: typeof settings.audio_voice,
-    audio_voice_map: settings.audio_voice_map,
-    audio_voice_map_type: typeof settings.audio_voice_map,
-    audio_voice_map_keys: settings.audio_voice_map ? Object.keys(settings.audio_voice_map) : [],
-    audio_voice_map_has_current: settings.audio_voice_map && typeof settings.audio_voice_map === 'object' && 'current' in settings.audio_voice_map,
-    audio_voice_map_current: settings.audio_voice_map && typeof settings.audio_voice_map === 'object' && 'current' in settings.audio_voice_map ? settings.audio_voice_map.current : null,
-    audio_voice_map_current_keys: settings.audio_voice_map && typeof settings.audio_voice_map === 'object' && 'current' in settings.audio_voice_map && typeof settings.audio_voice_map.current === 'object' ? Object.keys(settings.audio_voice_map.current) : [],
-    raw_audio_voice_map: (JSON.stringify(settings.audio_voice_map) || '').substring(0, 500)
-  });
-  
-  // Prepare processing data from settings
+  const pageData = await extractPageContent(tabId, readQuickSaveExtractionMode(settings), expectedUrl);
   const processingData = await prepareQuickSaveData(
     settings,
     outputFormat,
     pageData.tabId,
-    pageData.html,
+    pageData.html || '',
     pageData.url,
     pageData.title,
     pageData.sourceContentType
   );
-  return { ...processingData, sourceContentType: pageData.sourceContentType };
+  return { ...processingData, sourceContentType: pageData.sourceContentType, sourceHtmlLength: pageData.sourceHtmlLength };
 }
 
 /**

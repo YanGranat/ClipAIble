@@ -2,8 +2,8 @@
 // Heading hierarchy analyzer - determines heading levels using clustering, outline, and numbering
 // FIXES v2 problems: adaptive thresholds, validation, relative position checking
 
-import { log, logWarn } from '../../../utils/logging.js';
-import { FONT_SIZE_THRESHOLDS, HEADING_THRESHOLDS, ELEMENT_DECISION } from '../constants.js';
+import { log } from '../../../utils/logging.js';
+import { FONT_SIZE_THRESHOLDS, HEADING_THRESHOLDS } from '../constants.js';
 import { calculateAverage } from '../utils/array-helpers.js';
 import { SECTION_NUMBER_PATTERN } from '../utils/regex-patterns.js';
 
@@ -93,12 +93,13 @@ export function analyzeFontSizeHierarchy(headings, metrics) {
   // Cluster headings by similar font sizes
   const headingGroups = [];
   let currentGroup = [sortedHeadings[0]];
+  let currentGroupSize = sortedHeadings[0].fontSize;
   
   for (let i = 1; i < sortedHeadings.length; i++) {
     const currentHeading = sortedHeadings[i];
     const prevHeading = sortedHeadings[i - 1];
     
-    const groupAvgSize = calculateAverage(currentGroup.map(h => h.fontSize));
+    const groupAvgSize = currentGroupSize / currentGroup.length;
     const absoluteDiff = Math.abs(currentHeading.fontSize - prevHeading.fontSize);
     const absoluteDiffThreshold = groupAvgSize * ABSOLUTE_DIFF_THRESHOLD;
     const percentDiff = absoluteDiff / groupAvgSize;
@@ -106,10 +107,12 @@ export function analyzeFontSizeHierarchy(headings, metrics) {
     // If difference is small, add to current group
     if (absoluteDiff <= absoluteDiffThreshold && percentDiff <= TOLERANCE_PERCENT) {
       currentGroup.push(currentHeading);
+      currentGroupSize += currentHeading.fontSize;
     } else {
       // Start new group
       headingGroups.push(currentGroup);
       currentGroup = [currentHeading];
+      currentGroupSize = currentHeading.fontSize;
     }
   }
   
@@ -200,80 +203,47 @@ export function analyzeFontSizeHierarchy(headings, metrics) {
   };
 }
 
-/**
- * Match heading to outline with validation
- * FIXES v2 problem: blindly trusts outline
- * 
- * @param {string} headingText - Heading text
- * @param {{title?: string, items?: Array<any>, [key: string]: any}} outline - PDF outline
- * @param {number} clusteredLevel - Level from clustering
- * @returns {number|null} Outline level or null if not found/suspicious
- */
-export function matchHeadingToOutline(headingText, outline, clusteredLevel) {
-  if (!outline || !Array.isArray(outline) || outline.length === 0) {
-    return null;
-  }
-  
-  if (!headingText || typeof headingText !== 'string') {
-    return null;
-  }
-  
-  // Build outline map (normalized titles)
-  const outlineMap = new Map();
-  const buildOutlineMap = (items, depth = 1) => {
+function normalizeHeadingTitle(text) {
+  return text.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Index each title once. A title at conflicting depths has no reliable level by name. */
+export function indexOutlineLevels(outline) {
+  /** @type {Map<string, number | null>} */
+  const levels = new Map();
+  function indexItems(items, depth) {
     for (const item of items) {
-      if (item.title) {
-        const normalizedTitle = item.title.trim().toLowerCase().replace(/\s+/g, ' ');
-        outlineMap.set(normalizedTitle, { level: depth, title: item.title });
+      if (!item || typeof item !== 'object') continue;
+      const title = typeof item.title === 'string' ? normalizeHeadingTitle(item.title) : '';
+      if (title) {
+        const level = Math.min(depth, 6);
+        const previous = levels.get(title);
+        levels.set(title, previous === undefined || previous === level ? level : null);
       }
-      if (item.items && item.items.length > 0) {
-        buildOutlineMap(item.items, depth + 1);
-      }
-    }
-  };
-  
-  buildOutlineMap(outline);
-  
-  // Exact match
-  const normalizedHeading = headingText.trim().toLowerCase().replace(/\s+/g, ' ');
-  let outlineItem = outlineMap.get(normalizedHeading);
-  
-  // Partial match (70% similarity)
-  if (!outlineItem) {
-    for (const [outlineTitle, item] of outlineMap.entries()) {
-      if (normalizedHeading.includes(outlineTitle) || outlineTitle.includes(normalizedHeading)) {
-        const similarity = Math.min(normalizedHeading.length, outlineTitle.length) / 
-                          Math.max(normalizedHeading.length, outlineTitle.length);
-        if (similarity > 0.7) {
-          outlineItem = item;
-          break;
-        }
+      if (Array.isArray(item.items)) {
+        indexItems(item.items, depth + 1);
       }
     }
   }
-  
-  if (outlineItem) {
-    const outlineLevel = Math.min(outlineItem.level, 6);
-    
-    // VALIDATION: Check if outline level matches visual hierarchy (fixes v2 problem)
-    // If difference > 2 levels, outline may be wrong
-    if (clusteredLevel !== null && clusteredLevel !== undefined) {
-      const levelDiff = Math.abs(outlineLevel - clusteredLevel);
-      if (levelDiff > 2) {
-        log('[PDF v3] matchHeadingToOutline: Outline level suspicious, using clustering', {
-          headingText: headingText.substring(0, 40),
-          outlineLevel,
-          clusteredLevel,
-          levelDiff
-        });
-        return null; // Use clustering instead
-      }
+  if (Array.isArray(outline)) indexItems(outline, 1);
+  return levels;
+}
+
+/** @param {string} title @param {Map<string, number | null>} outlineLevels */
+function findOutlineLevel(title, outlineLevels) {
+  const exact = outlineLevels.get(title);
+  if (exact !== undefined) return exact;
+
+  let result = null;
+  for (const [candidate, level] of outlineLevels) {
+    const similarity = Math.min(title.length, candidate.length) / Math.max(title.length, candidate.length);
+    if (similarity <= 0.7 || !(title.includes(candidate) || candidate.includes(title))) continue;
+    if (level === null || (result !== null && level !== result)) {
+      return null;
     }
-    
-    return outlineLevel;
+    result = level;
   }
-  
-  return null;
+  return result;
 }
 
 /**
@@ -353,147 +323,33 @@ export function validateHeadingHierarchy(headings) {
 }
 
 /**
- * Determine relative level based on previous headings
- * UNIVERSAL: Level is determined by position relative to other headings, not by type
- * 
- * @param {{fontSize?: number, text?: string, [key: string]: any}} heading - Heading element
- * @param {Array} allHeadings - All headings in document (with levels already assigned)
- * @param {number|null} clusteredLevel - Level from font size clustering
- * @returns {number|null} Suggested level based on relative position, or null
+ * Use the outline, section numbering, and typography to determine a heading level.
+ * @param {{fontSize?: number, text?: string}} heading
+ * @param {{baseFontSize: number, hierarchy: Record<number, number>}} hierarchy
+ * @param {Map<string, number | null>} outlineLevels
  */
-function determineRelativeLevel(heading, allHeadings, clusteredLevel) {
-  const text = heading.text || '';
-  const headingIndex = allHeadings.findIndex(h => h.text === text);
-  
-  if (headingIndex < 0) {
-    return null; // Heading not found in list
-  }
-  
-  // Find previous heading with assigned level
-  for (let i = headingIndex - 1; i >= 0; i--) {
-    const prevHeading = allHeadings[i];
-    if (prevHeading && prevHeading.level !== undefined && prevHeading.level !== null) {
-      // UNIVERSAL: Heading level is typically one level deeper than previous, but not always
-      // Use clustering as primary source, relative position as hint
-      const relativeLevel = Math.min(prevHeading.level + 1, 6);
-      
-      // If clustering exists, validate relative level against it
-      if (clusteredLevel !== undefined && clusteredLevel !== null) {
-        const levelDiff = Math.abs(relativeLevel - clusteredLevel);
-        if (levelDiff <= 1) {
-          // Close enough - relative position matches visual hierarchy
-          log(`[PDF v3] determineRelativeLevel: Relative level matches clustering - text="${text.substring(0, 50)}", prevLevel=${prevHeading.level}, relativeLevel=${relativeLevel}, clusteredLevel=${clusteredLevel}`);
-          return relativeLevel;
-        } else {
-          // Too different - prefer clustering (visual hierarchy is more reliable)
-          log(`[PDF v3] determineRelativeLevel: Relative level conflicts with clustering - text="${text.substring(0, 50)}", prevLevel=${prevHeading.level}, relativeLevel=${relativeLevel}, clusteredLevel=${clusteredLevel}, using clustering`);
-          return null; // Let clustering decide
-        }
-      } else {
-        // No clustering - use relative position as hint
-        log(`[PDF v3] determineRelativeLevel: Using relative level (no clustering) - text="${text.substring(0, 50)}", prevLevel=${prevHeading.level}, relativeLevel=${relativeLevel}`);
-        return relativeLevel;
-      }
-    }
-  }
-  
-  // No previous heading found - cannot determine relative level
-  return null;
-}
-
-/**
- * Determine heading level using all available methods
- * UNIVERSAL PRINCIPLE: Level is determined by how heading relates to other headings, not by type
- * 
- * Priority:
- * 1. Outline matching (if available and validated)
- * 2. Numbering pattern (if present)
- * 3. Font size clustering (primary visual hierarchy method)
- * 4. Relative position to previous headings (contextual hint, only if previous headings have levels)
- * 5. Font size ratio fallback
- * 
- * @param {{fontSize?: number, text?: string, [key: string]: any}} heading - Heading element (already classified as heading)
- * @param {{baseFontSize?: number, hierarchy?: Record<number, number>, [key: string]: any}} hierarchy - Font size hierarchy from clustering
- * @param {{title?: string, items?: Array<any>, [key: string]: any}} outline - PDF outline (optional)
- * @param {Array} previousHeadings - Previous headings with already determined levels (for relative positioning)
- * @returns {number} Heading level (1-6)
- */
-export function determineHeadingLevel(heading, hierarchy, outline = null, previousHeadings = []) {
-  try {
-    const text = heading.text || '';
-    const fontSize = validateFontSize(heading.fontSize);
-  
-  if (fontSize === null) {
-    return 2; // Default fallback
-  }
-  
-  // Get clustered level
+export function determineHeadingLevel(heading, hierarchy, outlineLevels) {
+  const text = typeof heading.text === 'string' ? heading.text : '';
+  const fontSize = validateFontSize(heading.fontSize);
+  if (fontSize === null) return 2;
   const clusteredLevel = hierarchy.hierarchy[fontSize];
-  
-  // Priority 1: Outline matching (with validation)
-  if (outline) {
-    const outlineLevel = matchHeadingToOutline(text, outline, clusteredLevel);
-    if (outlineLevel !== null) {
+
+  if (outlineLevels.size && text) {
+    const outlineLevel = findOutlineLevel(normalizeHeadingTitle(text), outlineLevels);
+    if (outlineLevel !== null && (clusteredLevel === undefined || Math.abs(outlineLevel - clusteredLevel) <= 2)) {
       return outlineLevel;
     }
   }
-  
-  // Priority 2: Numbering pattern (works well from v2)
   const numberingResult = extractNumberingLevel(text);
-  if (numberingResult) {
-    // Balance between numbering and clustering
-    // If numbering says deeper level, use it
-    // If numbering says shallower level, prefer clustering
-    if (numberingResult.level > (clusteredLevel || 2)) {
-      return numberingResult.level;
-    } else if (clusteredLevel) {
-      // Use clustering if it suggests deeper level
-      return clusteredLevel;
-    } else {
-      return numberingResult.level;
-    }
-  }
-  
-  // Priority 3: Font size hierarchy from clustering
-  // UNIVERSAL: Visual hierarchy is the most reliable indicator of heading level
-  if (clusteredLevel !== undefined && clusteredLevel !== null) {
-    // Check if we can use relative positioning as additional validation
-    // Only if we have previous headings with determined levels
-    if (previousHeadings.length > 0) {
-      const relativeLevel = determineRelativeLevel(heading, previousHeadings, clusteredLevel);
-      if (relativeLevel !== null && Math.abs(relativeLevel - clusteredLevel) <= 1) {
-        // Relative position confirms clustering - use relative level (more contextual)
-        // Using relative level (confirmed by clustering) - no log needed (too verbose)
-        return relativeLevel;
-      }
-    }
-    // Use clustering (visual hierarchy is primary) - no log needed (too verbose)
-    return clusteredLevel;
-  }
-  
-  // Priority 4: Relative position to previous headings
-  // Use this when clustering is not available, but we have previous headings
-  if (previousHeadings.length > 0) {
-    const relativeLevel = determineRelativeLevel(heading, previousHeadings, null);
-    if (relativeLevel !== null) {
-      // Using relative level (no clustering) - no log needed (too verbose)
-      return relativeLevel;
-    }
-  }
-  
-  // Priority 5: Fallback based on font size ratio
+  if (numberingResult) return Math.max(numberingResult.level, clusteredLevel ?? 0);
+  if (clusteredLevel !== undefined) return clusteredLevel;
+
   const ratio = fontSize / hierarchy.baseFontSize;
-  // Use constants from HEADING_THRESHOLDS for consistency
-  if (ratio >= HEADING_THRESHOLDS.VERY_LARGE_FONT_RATIO) return 1; // >= 2.0
-  else if (ratio >= HEADING_THRESHOLDS.H1_FONT_RATIO) return 1; // >= 1.5
-  else if (ratio >= HEADING_THRESHOLDS.H2_FONT_RATIO) return 2; // >= 1.3
-  else if (ratio >= HEADING_THRESHOLDS.H3_FONT_RATIO) return 3; // >= 1.2
-  else if (ratio >= HEADING_THRESHOLDS.H4_FONT_RATIO) return 4; // >= 1.1
-  else if (ratio >= HEADING_THRESHOLDS.H5_FONT_RATIO) return 5; // >= 1.05
-  else return 6; // < 1.05
-  } catch (error) {
-    logWarn('[PDF v3] determineHeadingLevel: Error determining heading level', { error: error?.message, heading: heading?.text?.substring(0, 50) });
-    return 2; // Safe fallback
-  }
+  if (ratio >= HEADING_THRESHOLDS.H1_FONT_RATIO) return 1;
+  if (ratio >= HEADING_THRESHOLDS.H2_FONT_RATIO) return 2;
+  if (ratio >= HEADING_THRESHOLDS.H3_FONT_RATIO) return 3;
+  if (ratio >= HEADING_THRESHOLDS.H4_FONT_RATIO) return 4;
+  if (ratio >= HEADING_THRESHOLDS.H5_FONT_RATIO) return 5;
+  return 6;
 }
 

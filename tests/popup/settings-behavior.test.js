@@ -22,7 +22,7 @@ describe('popup settings behavior', () => {
     vi.unstubAllGlobals();
   });
 
-  it('forwards the font selection dependency through grouped initialization', () => {
+  it('passes the font selection updater to the initialized settings', () => {
     const setCustomSelectValue = vi.fn();
     const initSettings = vi.fn(() => ({}));
     initializeModules({

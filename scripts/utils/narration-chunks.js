@@ -5,7 +5,7 @@ const ABBREVIATION = /(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|inc|ltd|etc|e\.g|i\.e|v
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Split narration by slicing, preserving punctuation, text order, and internal line breaks. */
-export function splitNarrationText(text, maxLength) {
+export function splitNarrationText(text, maxLength, { preferCompleteSentences = false } = {}) {
   if (!Number.isInteger(maxLength) || maxLength < 2) throw new RangeError('Invalid narration chunk limit');
   if (typeof text !== 'string') return [];
   const parts = [];
@@ -27,7 +27,9 @@ export function splitNarrationText(text, maxLength) {
       if (end > maxLength) break;
       if (!ABBREVIATION.test(window.slice(Math.max(0, end - 16), end))) sentence = end;
     }
-    let split = [paragraph, sentence, line].find(point => point > 0 && point >= preferredStart) || word;
+    const preferredBoundary = [paragraph, sentence, line].find(point => point > 0 && point >= preferredStart);
+    const earlierBoundary = preferCompleteSentences ? Math.max(paragraph, sentence, line) : 0;
+    let split = preferredBoundary || earlierBoundary || word;
     if (!split) {
       split = GRAPHEMES.segment(remaining).containing(maxLength)?.index || maxLength;
       if (/[\uD800-\uDBFF]/.test(remaining.charAt(split - 1)) && /[\uDC00-\uDFFF]/.test(remaining.charAt(split))) split--;

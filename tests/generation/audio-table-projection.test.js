@@ -28,6 +28,15 @@ describe('Table narration', () => {
     expect(contentToPlainText([table])).toBe('Site: North; Count: 0; Change: -2.5%\n\nSite: South; Count: 12; Change: 0%');
   });
 
+  it('uses the first native PDF row as headers only when the importer recognized headers', () => {
+    const table = {
+      type: 'table', cellFormat: 'text', pageNum: 1, hasHeaders: true,
+      rows: [['Site', 'Count'], ['North', '0'], ['South', '12']]
+    };
+    expect(contentToPlainText([table])).toBe('Site: North; Count: 0\n\nSite: South; Count: 12');
+    expect(contentToPlainText([{ ...table, hasHeaders: false }])).toBe('Site; Count\n\nNorth; 0\n\nSouth; 12');
+  });
+
   it('does not shift later values across empty cells or invent values for ragged rows', () => {
     const table = { type: 'table', headers: ['Group', 'Mean', 'Count'], rows: [['Upper', '', 6], ['Lower', null, '', 'Extra observation'], ['Edge']] };
     expect(contentToPlainText([table])).toBe('Group: Upper; Count: 6\n\nGroup: Lower; Extra observation\n\nGroup: Edge');

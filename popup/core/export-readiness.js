@@ -7,36 +7,40 @@ import { isProviderModelReady, resolveProviderApiKey, readApiKeyDraft } from '..
 import { isMaskedKey } from '../../scripts/utils/security/encryption.js';
 import { getOpenAiKeyValidationError } from '../utils/api-key-validation.js';
 import { OPENROUTER_KEY_SLOTS } from '../../scripts/utils/storage/openrouter-key-slots.js';
-import { isChromePdfViewer } from '../../scripts/utils/pdf.js';
+import { isChromePdfViewer, resolveLocalPdfTab } from '../../scripts/utils/pdf.js';
+import { readSelectedVoice } from '../utils/dom-helpers.js';
+
+export function readExportCredentials(elements) {
+  return Object.fromEntries(['apiKey', 'googleApiKey', 'openaiImageKey', 'openrouterImageKey', 'openrouterTtsKey'].map(name => {
+    const input = elements[name];
+    return [name, input && { value: input.value, dataset: { ...input.dataset } }];
+  }));
+}
 
 /** Read only configuration used by the export admission check. */
-export function readExportOptions(elements, getProviderFromModel, getVoiceIdByIndex) {
+export function readExportOptions(elements, getProviderFromModel) {
   const model = elements.modelSelect?.value || '';
   const provider = elements.apiProviderSelect?.value || getProviderFromModel(model);
+  const validModelList = isProviderModelReady(elements.modelSelect, provider);
   const mode = elements.modeSelect?.value || 'automatic';
   const language = elements.languageSelect?.value || 'auto';
-  const outputFormat = elements.mainFormatSelect?.value || elements.outputFormat?.value || 'pdf';
+  const outputFormat = elements.mainFormatSelect?.value || 'pdf';
   const audioProvider = elements.audioProvider?.value || 'openai';
   const imageTranslationProvider = elements.imageTranslationProvider?.value || DEFAULT_IMAGE_TRANSLATION_PROVIDER;
   const geminiImageModel = readGeminiImageModel(elements.geminiImageModel?.value);
   const translateImages = mode !== 'ocr' && isImageTranslationEnabled({ translateImages: elements.translateImages?.checked, language, outputFormat });
   const generateAbstract = supportsDocumentAbstract(mode, outputFormat) && !!elements.generateAbstract?.checked;
-  const voice = elements.audioVoice;
-  const option = voice?.options[voice.selectedIndex];
-  const validVoiceList = !voice?.dataset.provider || voice.dataset.provider === audioProvider;
   const qwenModel = elements.qwenModel?.value || DEFAULT_QWEN_TTS_MODEL;
-  const selectedVoice = option?.dataset.voiceId || option?.value || voice?.value || '';
-  const voiceId = /^\d+$/.test(selectedVoice) ? getVoiceIdByIndex?.(audioProvider, voice.selectedIndex) : selectedVoice;
-  const usableVoice = audioProvider !== 'offline' || !/^\d+$/.test(selectedVoice) || /[_-]/.test(voiceId || '');
-  const audioVoice = (usableVoice && voiceId) || getDefaultTtsVoice(audioProvider, qwenModel);
+  const voiceId = readSelectedVoice(elements.audioVoice, audioProvider);
+  const audioVoice = voiceId || getDefaultTtsVoice(audioProvider, qwenModel);
   const openrouterTtsModel = elements.openrouterTtsModel?.value || DEFAULT_OPENROUTER_TTS_MODEL;
   const openrouterTtsVoice = elements.openrouterTtsVoice?.value || undefined;
   return {
-    model: isProviderModelReady(elements.modelSelect, provider) ? model : '',
-    validModelList: isProviderModelReady(elements.modelSelect, provider),
+    model: validModelList ? model : '',
+    validModelList,
     needsTextModel: requiresTextModel(mode, language, outputFormat, audioProvider),
     provider, mode, language, outputFormat, audioProvider, translateImages, imageTranslationProvider, geminiImageModel, generateAbstract,
-    validVoice: ['google', 'openrouter'].includes(audioProvider) || (validVoiceList && !option?.disabled), audioVoice,
+    validVoice: ['google', 'openrouter'].includes(audioProvider) || Boolean(voiceId), audioVoice,
     openrouterImageModel: readOpenRouterImageModel(elements.openrouterImageModel?.value),
     openrouterTtsModel, openrouterTtsVoice,
     elevenlabsApiKey: readApiKeyDraft(elements.elevenlabsApiKey),
@@ -47,6 +51,11 @@ export function readExportOptions(elements, getProviderFromModel, getVoiceIdByIn
     googleTtsVoice: elements.googleTtsVoice?.value || 'Callirrhoe',
     qwenModel, qwenWorkspaceId: elements.qwenWorkspaceId?.value.trim() || '', qwenRegion: elements.qwenRegion?.value || 'singapore'
   };
+}
+
+export async function getActiveExportTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return resolveLocalPdfTab(tab);
 }
 
 /** @returns {import('../../scripts/types.js').LocalizedMessage|null} */

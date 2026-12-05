@@ -8,10 +8,9 @@ Guarda artículos web como PDF, EPUB, FB2, Markdown o audio.
 
 1. Abre un artículo, un vídeo compatible o un PDF.
 2. Haz clic en ClipAIble en la barra de herramientas de Chrome.
+   Al abrir ClipAIble por primera vez, lee el aviso sobre el tratamiento de datos y selecciona **Aceptar y continuar**.
 3. Selecciona el formato de salida y el modo de extracción.
 4. Haz clic en **Guardar**.
-
-Al abrir ClipAIble por primera vez, lee el aviso sobre el tratamiento de datos y selecciona **Aceptar y continuar**.
 
 El menú contextual de la página también ofrece acciones para guardar. Para los PDF locales, permite el acceso a archivos en la configuración de la extensión en Chrome o selecciona el archivo correspondiente cuando se solicite. Mantén abierto el panel de la extensión si es necesario seleccionar un archivo.
 

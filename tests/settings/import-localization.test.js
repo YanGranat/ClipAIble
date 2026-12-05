@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { handleImportSettings } from '../../scripts/message-handlers/settings.js';
-import { clearUILanguageCache } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { clearUILanguageCache } from '../../scripts/utils/ui-language.js';
 import { tSync } from '../../scripts/locales.js';
 import { withSuccessResponse } from '../../scripts/message-handlers/utils.js';
 

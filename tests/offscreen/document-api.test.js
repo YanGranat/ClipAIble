@@ -1,23 +1,45 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { pcmToWav } from '../../scripts/api/audio-format.js';
 
-const dependencies = vi.hoisted(() => ({ currentRun: 'current', worker: null }));
+const dependencies = vi.hoisted(() => ({ currentRun: 'current', worker: null, controllers: new Map(), downloads: new Map() }));
+const audio = () => pcmToWav(new Uint8Array([1, 2]).buffer, 22050);
+function storeAudio(message, reply) {
+  const { id, processingRunId } = message.data;
+  const bytes = audio();
+  dependencies.downloads.set(id, { processingRunId, kind: 'piper', blob: new Blob([bytes]) });
+  reply({ success: true, id, size: bytes.byteLength });
+}
+vi.mock('../../scripts/api/download-storage.js', () => ({
+  takeDownload: vi.fn(async (id, runId, kind) => {
+    const value = dependencies.downloads.get(id);
+    if (value?.processingRunId !== runId || value.kind !== kind) return undefined;
+    dependencies.downloads.delete(id);
+    return value;
+  }),
+  removeDownload: vi.fn(async id => { dependencies.downloads.delete(id); })
+}));
 vi.mock('../../scripts/utils/logging.js', () => ({
   log: vi.fn(), logError: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), criticalLog: vi.fn()
 }));
 vi.mock('../../scripts/utils/config.js', () => ({ CONFIG: {
-  OFFLINE_TTS_NEXT_TICK_DELAY: 0, OFFLINE_TTS_SETUP_DELAY: 0,
+  OFFLINE_TTS_RETRY_DELAY: 0,
   OFFScreen_TTS_TIMEOUT_BASE: 60000, OFFScreen_TTS_TIMEOUT_MAX: 18000000,
   OFFScreen_TTS_TIMEOUT_PER_CHAR: 100, ABSOLUTE_MAX_OPERATION_TIMEOUT_MS: 86400000,
-  OFFScreen_TTS_HEARTBEAT_EXTENSION: 1800000, OFFScreen_TTS_HEARTBEAT_INTERVAL: 60000,
-  PDF_PARSE_TIMEOUT_MS: 1000, PDF_FIRST_PAGE_RENDER_TIMEOUT_MS: 1000, PDF_RENDER_TIMEOUT_MS: 1000,
-  OFFScreen_TTS_CLEANUP_TIMEOUT_MS: 300000
+  PDF_PARSE_TIMEOUT_MS: 1000, PDF_FIRST_PAGE_RENDER_TIMEOUT_MS: 1000, PDF_RENDER_TIMEOUT_MS: 1000
 } }));
-vi.mock('../../scripts/state/processing.js', () => ({ isCancelled: runId => !!runId && runId !== dependencies.currentRun }));
+vi.mock('../../scripts/state/processing.js', () => ({
+  isCancelled: runId => !!runId && runId !== dependencies.currentRun,
+  getProcessingSignal: runId => {
+    if (!dependencies.controllers.has(runId)) dependencies.controllers.set(runId, new AbortController());
+    return dependencies.controllers.get(runId).signal;
+  }
+}));
 vi.mock('../../scripts/locales.js', () => ({ tSync: key => key }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/processing/pipeline-helpers.js', () => ({ checkCancellation: async () => {} }));
 vi.mock('../../scripts/api/pdf-storage.js', () => ({ savePdfData: vi.fn(async () => {}), removePdfData: vi.fn(async () => {}), validatePdfData: vi.fn() }));
 vi.mock('../../scripts/offscreen/worker/init.js', () => ({ ensureTTSWorker: async () => dependencies.worker }));
+vi.mock('../../scripts/offscreen/worker/lifecycle.js', () => ({ resetWorkerInactivityTimer: vi.fn() }));
 
 describe('Shared offscreen document API', () => {
   let tts;
@@ -30,6 +52,8 @@ describe('Shared offscreen document API', () => {
     vi.resetModules();
     vi.useFakeTimers();
     dependencies.currentRun = 'current';
+    dependencies.controllers.clear();
+    dependencies.downloads.clear();
     exists = true;
     cleanupReply = null;
     onMessage = null;
@@ -41,8 +65,7 @@ describe('Shared offscreen document API', () => {
         getContexts: vi.fn(async () => exists ? [{ documentId: 'offscreen' }] : []),
         sendMessage: vi.fn((message, callback) => {
           if (onMessage && onMessage(message, callback)) return;
-          if (message.type === 'PING') callback({ success: true, ready: true });
-          else if (message.type === 'PIPER_TTS') callback({ success: true, method: 'inline', audioData: [1, 2] });
+          if (message.type === 'PIPER_TTS') storeAudio(message, callback);
           else if (message.type === 'GET_PDF_METADATA') callback({ success: true, numPages: 1, metadata: {} });
           else callback({ success: true, voices: [] });
         })
@@ -66,86 +89,78 @@ describe('Shared offscreen document API', () => {
     expect(chrome.offscreen.createDocument).not.toHaveBeenCalled();
   });
 
-  it('creates one shared document for concurrent PDF and voice requests', async () => {
+  it('creates one shared document for concurrent PDF and speech requests', async () => {
     exists = false;
-    const pending = Promise.all([pdf.getPdfMetadata('https://example.com/document.pdf'), tts.getAvailableVoices()]);
+    const pending = Promise.all([pdf.getPdfMetadata('https://example.com/document.pdf'), tts.textToSpeech('Sample text')]);
     await vi.advanceTimersByTimeAsync(1000);
     await pending;
     expect(chrome.offscreen.createDocument).toHaveBeenCalledOnce();
     expect(chrome.offscreen.closeDocument).not.toHaveBeenCalled();
   });
 
-  it('retries a failed readiness check without duplicating the requested operation', async () => {
-    let pings = 0;
+  it('retries native delivery when Chrome reports that no receiver admitted the message', async () => {
+    let sends = 0;
     onMessage = (message, callback) => {
-      if (message.type !== 'PING' || pings++ !== 0) return false;
+      if (message.type !== 'PIPER_TTS' || sends++ !== 0) return false;
       chrome.runtime.lastError = { message: 'Receiving end does not exist' };
       callback();
       delete chrome.runtime.lastError;
       return true;
     };
-    const pending = tts.getAvailableVoices();
+    const pending = tts.textToSpeech('Sample text');
     await vi.advanceTimersByTimeAsync(1000);
-    await expect(pending).resolves.toEqual([]);
-    expect(chrome.runtime.sendMessage.mock.calls.filter(([message]) => message.type === 'GET_VOICES')).toHaveLength(1);
+    await expect(pending).resolves.toBeInstanceOf(ArrayBuffer);
+    expect(sends).toBe(2);
+    expect(chrome.runtime.sendMessage.mock.calls.map(([message]) => message.type)).toEqual(['PIPER_TTS', 'PIPER_TTS']);
   });
 
-  it('removes transferred audio after copying it from storage', async () => {
-    const key = 'clipaible_audio_sample';
-    onMessage = (message, callback) => {
-      if (message.type !== 'PIPER_TTS') return false;
-      callback({ success: true, method: 'storage', storageKey: key, size: 2 });
-      return true;
-    };
-    chrome.storage.local.get.mockResolvedValue({ [key]: [1, 2] });
+  it('consumes the native Blob without storing large copies in extension preferences', async () => {
     const pending = tts.textToSpeech('Sample text', { processingRunId: 'current' });
     await vi.advanceTimersByTimeAsync(1000);
-    expect((await pending).byteLength).toBe(2);
-    expect(chrome.storage.local.remove).toHaveBeenCalledWith([key, `${key}_meta`]);
+    expect(await pending).toEqual(audio());
+    expect(chrome.storage.local.get).not.toHaveBeenCalled();
+    expect(dependencies.downloads.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('removes a transferred response belonging to a cancelled run', async () => {
-    const key = 'clipaible_audio_sample';
     let finish;
     onMessage = (message, callback) => {
       if (message.type !== 'PIPER_TTS') return false;
-      finish = callback;
+      finish = () => storeAudio(message, callback);
       return true;
     };
     const pending = tts.textToSpeech('Sample text', { processingRunId: 'current' });
-    const rejected = expect(pending).rejects.toThrow('errorOffscreenTtsFailed');
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     await vi.advanceTimersByTimeAsync(1000);
     expect(finish).toBeTypeOf('function');
     dependencies.currentRun = 'replacement';
-    finish({ success: true, method: 'storage', storageKey: key, size: 2 });
+    finish();
     await rejected;
     expect(chrome.storage.local.get).not.toHaveBeenCalled();
-    expect(chrome.storage.local.remove).toHaveBeenCalledWith([key, `${key}_meta`]);
+    expect(dependencies.downloads.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('waits for IndexedDB deletion before closing its connection', async () => {
-    const key = 'clipaible_audio_sample';
+  it('cancels after receiving the reference and while reading the Blob', async () => {
     let finish;
-    const transaction = {
-      objectStore: () => ({ delete: vi.fn(() => { finish = () => transaction.oncomplete(); }) })
-    };
-    const db = { transaction: () => transaction, close: vi.fn() };
-    vi.stubGlobal('indexedDB', { open: () => {
-      const request = { result: db };
-      Promise.resolve().then(() => request.onsuccess());
-      return request;
-    } });
-    const pending = tts.cleanupStoredAudio(key, 'indexeddb');
-    await Promise.resolve();
-    await Promise.resolve();
+    const { takeDownload } = await import('../../scripts/api/download-storage.js');
+    const blob = new Blob([audio()]);
+    vi.spyOn(blob, 'arrayBuffer').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    takeDownload.mockImplementationOnce(async id => {
+      const slot = dependencies.downloads.get(id);
+      dependencies.downloads.delete(id);
+      return { ...slot, blob };
+    });
+    const signal = new AbortController();
+    const pending = tts.textToSpeech('Sample text', { signal: signal.signal }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
     expect(finish).toBeTypeOf('function');
-    expect(db.close).not.toHaveBeenCalled();
-    finish();
-    await pending;
-    expect(db.close).toHaveBeenCalledOnce();
-    expect(chrome.storage.local.remove).not.toHaveBeenCalled();
+    signal.abort(new DOMException('Cancelled', 'AbortError'));
+    expect(await pending).toBe(signal.signal.reason);
+    finish(audio());
+    expect(dependencies.downloads.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('releases the synthesis queue when a cancelled owner receives a cancellation response', async () => {
@@ -166,7 +181,7 @@ describe('Shared offscreen document API', () => {
     const old = tts.textToSpeech('Old text', { processingRunId: 'current' });
     let oldSettled = false;
     old.catch(() => { oldSettled = true; });
-    const rejected = expect(old).rejects.toThrow('errorOffscreenTtsFailed');
+    const rejected = expect(old).rejects.toMatchObject({ name: 'AbortError' });
     await vi.advanceTimersByTimeAsync(1000);
     expect(oldReply).toBeTypeOf('function');
     dependencies.currentRun = 'replacement';
@@ -179,9 +194,45 @@ describe('Shared offscreen document API', () => {
     expect(oldSettled).toBe(true);
     await rejected;
     await vi.advanceTimersByTimeAsync(1000);
-    expect((await replacement).byteLength).toBe(2);
+    expect(await replacement).toEqual(audio());
     const { ttsQueue } = await import('../../scripts/api/tts-queue.js');
     expect(ttsQueue.getStatus()).toEqual({ processing: false, queueLength: 0, activeRequests: 0 });
+  });
+
+  it('admits a replacement after cancellation even if the old native response never arrives', async () => {
+    let oldReply;
+    onMessage = (message, callback) => {
+      if (message.type === 'PIPER_TTS' && message.data.processingRunId === 'current') {
+        oldReply = () => storeAudio(message, callback);
+        return true;
+      }
+      return false;
+    };
+    const old = tts.textToSpeech('First sample', { processingRunId: 'current' }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(oldReply).toBeTypeOf('function');
+    const cancelled = new DOMException('Processing cancelled', 'AbortError');
+    dependencies.controllers.get('current').abort(cancelled);
+    dependencies.currentRun = 'replacement';
+    const replacement = tts.textToSpeech('Second sample', { processingRunId: 'replacement' });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(old).resolves.toBe(cancelled);
+    await expect(replacement).resolves.toBeInstanceOf(ArrayBuffer);
+    expect(chrome.runtime.sendMessage.mock.calls.map(([message]) => message.type)).toEqual(['PIPER_TTS', 'CANCEL_TTS', 'PIPER_TTS']);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const newId = crypto.randomUUID();
+    dependencies.downloads.set(newId, { processingRunId: 'replacement', kind: 'piper', blob: new Blob([audio()]) });
+    oldReply();
+    expect([...dependencies.downloads.keys()]).toEqual([newId]);
+  });
+
+  it('leaves an unacknowledged standalone speech request within its estimated deadline', async () => {
+    onMessage = message => message.type === 'PIPER_TTS';
+    const pending = tts.textToSpeech('Sample text').catch(error => error);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await expect(pending).resolves.toMatchObject({ translationKey: 'errorTimeout' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('admits queued prediction immediately after cancelling an actual worker download', async () => {
@@ -189,7 +240,7 @@ describe('Shared offscreen document API', () => {
     const { downloadWithWorker, predictWithWorker } = await import('../../scripts/offscreen/worker/api.js');
     const posts = [];
     function createWorker() {
-      const listeners = { message: new Set(), error: new Set() };
+      const listeners = { message: new Set(), error: new Set(), messageerror: new Set() };
       return {
         listeners, terminate: vi.fn(),
         addEventListener: (type, listener) => listeners[type].add(listener),
@@ -220,7 +271,7 @@ describe('Shared offscreen document API', () => {
       const operation = message.data.processingRunId === 'current'
         ? downloadWithWorker('en_US-lessac-medium')
         : predictWithWorker('Sample text', 'en_US-lessac-medium');
-      operation.then(() => callback({ success: true, method: 'inline', audioData: [1, 2] }),
+      operation.then(() => storeAudio(message, callback),
         error => callback({ success: false, error: error.message }));
       return true;
     };
@@ -235,10 +286,11 @@ describe('Shared offscreen document API', () => {
     await tts.cancelOfflineTTSRun('current');
     await vi.advanceTimersByTimeAsync(1000);
     expect(posts).toEqual(['DOWNLOAD', 'PREDICT']);
-    await expect(old).rejects.toThrow('errorOffscreenTtsFailed');
-    await expect(next).resolves.toHaveProperty('byteLength', 2);
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(next).resolves.toEqual(audio());
     expect(previous.listeners.message.size).toBe(0);
     expect(previous.listeners.error.size).toBe(0);
+    expect(previous.listeners.messageerror.size).toBe(0);
     expect(previous.terminate).toHaveBeenCalledOnce();
     expect(replacement.terminate).not.toHaveBeenCalled();
     expect(state.getTTSWorker()).toBe(replacement);

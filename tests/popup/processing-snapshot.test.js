@@ -2,10 +2,11 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { initProcessing } from '../../popup/core/processing.js';
+import { getExportSelectionIssue, readExportOptions } from '../../popup/core/export-readiness.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { tSync } from '../../scripts/locales.js';
 
-const page = { html: '<article><p>Independent survey observations.</p></article>', url: 'https://example.test/survey', title: 'Survey' };
+const page = { sourceHtmlLength: 59, html: '<article><p>Independent survey observations.</p></article>', url: 'https://example.test/survey', title: 'Survey' };
 const runId = 'df1b9f52-8b6b-4dc0-80b4-0fefb7b69265';
 let elements, processing, releasePage, decryptApiKey, showToast;
 beforeEach(() => {
@@ -22,14 +23,13 @@ beforeEach(() => {
   elements.apiKey.value = 'synthetic-openai-key'; elements.apiKey.dataset.provider = 'openai';
   elements.audioProvider.value = 'openai';
   elements.audioVoice.replaceChildren(new Option('Example narrator', 'coral'));
-  elements.audioVoice.options[0].dataset.voiceId = 'coral';
   elements.audioVoice.dataset.provider = 'openai';
   elements.audioSpeed.value = '1.25';
   elements.openaiInstructions.value = 'Read calmly.';
   elements.useCache.checked = true;
   chrome.storage.local.get.mockResolvedValue({ openai_api_key: 'synthetic-saved-speech-key' });
   chrome.tabs.query = vi.fn(async () => [{ id: 8, url: page.url, title: page.title }]);
-  chrome.tabs.sendMessage = vi.fn(() => new Promise(resolve => { releasePage = resolve; }));
+  chrome.scripting.executeScript.mockImplementation(() => new Promise(resolve => { releasePage = resolve; }));
   chrome.runtime.sendMessage.mockResolvedValue({ started: true, processingRunId: runId });
   const noop = vi.fn();
   decryptApiKey = vi.fn(async value => value);
@@ -43,7 +43,7 @@ beforeEach(() => {
 async function beginCapture() {
   const operation = processing.handleSavePdf();
   await vi.waitFor(() => expect(releasePage).toBeTypeOf('function'), { timeout: 2000 });
-  return { operation, finish: () => releasePage(page) };
+  return { operation, finish: () => releasePage([{ result: page }]) };
 }
 const packet = () => chrome.runtime.sendMessage.mock.calls.find(([request]) => request.action === 'processArticle')?.[0].data;
 
@@ -77,11 +77,23 @@ it('keeps model, workspace, region and voice from the same Qwen configuration', 
 });
 
 it.each(['disabled', 'foreign owner'])('does not admit an unavailable audio voice: %s', async kind => {
-  chrome.tabs.sendMessage.mockResolvedValue(page);
+  chrome.scripting.executeScript.mockResolvedValue([{ result: page }]);
   if (kind === 'disabled') elements.audioVoice.options[0].disabled = true;
   else elements.audioVoice.dataset.provider = 'elevenlabs';
   await processing.handleSavePdf();
-  expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+  expect(packet()).toBeUndefined();
+});
+
+it('rejects a disabled voice group during readiness and when starting an export', async () => {
+  const unavailable = document.createElement('optgroup');
+  unavailable.disabled = true;
+  unavailable.append(elements.audioVoice.options[0]);
+  elements.audioVoice.append(unavailable);
+  elements.audioVoice.value = 'coral';
+  expect(getExportSelectionIssue(readExportOptions(elements, () => 'openai'))).toEqual({ key: 'selectNarratorVoice' });
+  await processing.handleSavePdf();
+  expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
   expect(packet()).toBeUndefined();
 });
 
@@ -121,9 +133,9 @@ it('selects the source tab before asynchronous credential work', async () => {
   decryptApiKey.mockImplementationOnce(() => new Promise(resolve => { releaseKey = resolve; }));
   let activeTab = { id: 8, url: page.url };
   chrome.tabs.query.mockImplementation(async () => [activeTab]);
-  chrome.tabs.sendMessage.mockImplementation(async id => id === 8 ? page : {
+  chrome.scripting.executeScript.mockImplementation(async ({ target }) => [{ result: target.tabId === 8 ? page : {
     ...page, url: 'https://example.test/other', title: 'Other survey'
-  });
+  } }]);
   const operation = processing.handleSavePdf();
   await vi.waitFor(() => expect(releaseKey).toBeTypeOf('function'));
   activeTab = { id: 9, url: 'https://example.test/other' };
@@ -135,7 +147,7 @@ it('selects the source tab before asynchronous credential work', async () => {
 it('does not export a replacement document that arrives during the initial capture', async () => {
   const operation = processing.handleSavePdf();
   await vi.waitFor(() => expect(releasePage).toBeTypeOf('function'), { timeout: 2000 });
-  releasePage({ ...page, url: 'https://example.test/other', title: 'Other survey' });
+  releasePage([{ result: { ...page, url: 'https://example.test/other', title: 'Other survey' } }]);
   await operation;
   expect(packet()).toBeUndefined();
   expect(showToast).toHaveBeenCalledWith(tSync('errorSourcePageChanged', 'en'), 'error', { key: 'errorSourcePageChanged', params: {} });

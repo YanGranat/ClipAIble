@@ -5,7 +5,7 @@ import { log, logError, logWarn } from '../utils/logging.js';
 import { addToStats, exportStats, replaceStats } from '../stats/index.js';
 import { addToSelectorCache, normalizeCachedSelectors, replaceSelectorCache } from '../cache/selectors.js';
 import { tSync } from '../locales.js';
-import { getUILanguageCached } from '../utils/pipeline-helpers.js';
+import { getUILanguageCached } from '../utils/ui-language.js';
 import { getExtensionVersion } from '../utils/config.js';
 import { DOCUMENT_FONT_FAMILIES, isDocumentColor } from '../utils/styles-validation.js';
 import { GEMINI_IMAGE_MODELS, IMAGE_TRANSLATION_PROVIDERS, OPENROUTER_IMAGE_MODELS } from '../api/image-translation-catalog.js';

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UI_LOCALES, getLocaleTag, getUILanguage, t, tSync } from '../../scripts/locales.js';
+import { UI_LOCALES, getLocaleTag, getUILanguage, setUILanguage, t, tSync } from '../../scripts/locales.js';
 
 beforeEach(() => {
   vi.stubGlobal('chrome', { storage: { local: { get: vi.fn(async () => ({})), set: vi.fn() } }, i18n: { getUILanguage: vi.fn(() => 'en') } });
@@ -83,5 +83,18 @@ describe('UI language selection', () => {
   it('uses English if the browser language API is unavailable', async () => {
     chrome.i18n = {};
     expect(await getUILanguage()).toBe('en');
+  });
+
+  it('normalizes a saved BCP47 locale alias without changing the preference', async () => {
+    chrome.storage.local.get.mockResolvedValue({ ui_language: 'uk-UA' });
+    chrome.i18n.getUILanguage.mockReturnValue('de-DE');
+    await expect(getUILanguage()).resolves.toBe('ua');
+    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed write to its UI caller', async () => {
+    const failure = new Error('Storage unavailable');
+    chrome.storage.local.set.mockRejectedValueOnce(failure);
+    await expect(setUILanguage('de')).rejects.toBe(failure);
   });
 });

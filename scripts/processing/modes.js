@@ -15,10 +15,11 @@ import {
 } from '../extraction/prompts.js';
 import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filterExtractionNoise, trimHtmlForAnalysis, projectArticleHtml, restoreArticleReferences } from '../extraction/html-utils.js';
 import { cleanTitleFromServiceTokens, stripHtml } from '../utils/html.js';
-import { detectLanguageByCharacters } from '../translation/index.js';
+import { detectLocalLanguage } from '../translation/index.js';
 import { extractAutomaticallyInlined } from '../extraction/automatic.js';
 import { getUILanguage, tSync } from '../locales.js';
-import { getUILanguageCached, getProcessingCallbacks, getAIRequestOptions } from '../utils/pipeline-helpers.js';
+import { getProcessingCallbacks, getAIRequestOptions } from '../utils/pipeline-helpers.js';
+import { getUILanguageCached } from '../utils/ui-language.js';
 import { cleanAuthor } from '../utils/author-validator.js';
 import { 
   getCachedSelectors, 
@@ -39,7 +40,7 @@ import {
  * @returns {Promise<Object>} Selectors object
  */
 export async function getSelectorsFromAI(html, url, title, apiKey, model, options = {}, repairFeedback = null) {
-  logDebug('getSelectorsFromAI called', { url, model, htmlLength: html.length });
+  logDebug('Analyzing article structure', { model, htmlLength: html.length });
   
   // SECURITY: Validate HTML size before processing
   const MAX_HTML_SIZE = 50 * 1024 * 1024; // 50MB
@@ -61,31 +62,11 @@ export async function getSelectorsFromAI(html, url, title, apiKey, model, option
   logDebug('Preparing selector request', { model, promptLength: userPrompt.length });
   
   await options.checkCancelled?.();
-  const rawResponse = await callAI(systemPrompt, userPrompt, apiKey, model, true, options);
-
-  if (CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING) {
-    logDebug('=== FULL AI RESPONSE (SELECTORS) ===', {
-      url,
-      title,
-      model,
-      rawResponse: rawResponse, // FULL RESPONSE - NO TRUNCATION
-      rawResponseType: typeof rawResponse,
-      rawResponseLength: rawResponse ? JSON.stringify(rawResponse).length : 0,
-      timestamp: Date.now()
-    });
-  }
-  
-  const parsed = rawResponse;
-  log('Parsed selectors', parsed);
-  
-  return parsed;
+  const selectors = await callAI(systemPrompt, userPrompt, apiKey, model, true, options);
+  logDebug('Selector request completed', { hasResponse: Boolean(selectors) });
+  return selectors;
 }
 
-/**
- * Process content without AI (automatic mode)
- * @param {import('../types.js').ProcessingData} data - Processing data
- * @returns {Promise<Object>} {title, author, content, publishDate, detectedLanguage}
- */
 /**
  * Process content without AI (automatic mode)
  * Reuses cached DOM selectors when they match the current page.
@@ -95,66 +76,8 @@ export async function getSelectorsFromAI(html, url, title, apiKey, model, option
  */
 export async function processWithoutAI(data, extractFromPageInlined) {
   const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
-  log('=== processWithoutAI: ENTRY ===', {
-    hasData: !!data,
-    dataKeys: data ? Object.keys(data) : [],
-    hasExtractFromPageInlined: typeof extractFromPageInlined === 'function',
-    timestamp: Date.now()
-  });
-  
-  // DETAILED LOGGING: All initial conditions and settings
-  log('=== ALL INITIAL CONDITIONS AND SETTINGS ===', {
-    // Basic data
-    url: data.url,
-    title: data.title,
-    tabId: data.tabId,
-    htmlLength: data.html?.length || 0,
-    htmlPreview: data.html ? data.html.substring(0, 500) + '...' : null,
-    
-    // Processing settings
-    mode: data.mode,
-    outputFormat: data.outputFormat,
-    generateToc: data.generateToc,
-    generateAbstract: data.generateAbstract,
-    
-    // AI settings
-    model: data.model,
-    hasApiKey: !!data.apiKey,
-    apiKeyLength: data.apiKey?.length || 0,
-    apiKeyPrefix: data.apiKey ? (data.apiKey.startsWith('sk-') ? 'sk-' : data.apiKey.startsWith('AIza') ? 'AIza' : data.apiKey.startsWith('xai-') ? 'xai-' : 'other') : null,
-    apiProvider: data.apiProvider,
-    
-    // Translation settings
-    targetLanguage: data.targetLanguage,
-    translateImages: data.translateImages,
-    
-    // PDF settings
-    pageMode: data.pageMode,
-    fontFamily: data.fontFamily,
-    fontSize: data.fontSize,
-    bgColor: data.bgColor,
-    textColor: data.textColor,
-    headingColor: data.headingColor,
-    linkColor: data.linkColor,
-    
-    // Audio settings (if applicable)
-    audioProvider: data.audioProvider,
-    audioVoice: data.audioVoice,
-    audioSpeed: data.audioSpeed,
-    audioFormat: data.audioFormat,
-    
-    // Cache settings
-    useCache: data.useCache,
-    
-    // All other settings
-    allDataKeys: Object.keys(data || {}),
-    timestamp: Date.now()
-  });
-  
+  log('Starting Automatic extraction', { sourceHtmlLength: data.sourceHtmlLength ?? data.html?.length ?? 0 });
   const { html, url, title, tabId } = data;
-
-  log('⚡ Automatic mode: Starting content extraction (no AI required)');
-  log('Input data', { url, title, htmlLength: html?.length, tabId: tabId });
 
   const uiLang = await getUILanguage();
   if (!tabId) throw new Error(tSync('errorTabIdRequired', uiLang));
@@ -195,16 +118,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
 
   // If using heuristics, the document itself verifies the saved source URL.
   if (!extractedContent) {
-    log('=== processWithoutAI: Using heuristics (automatic extraction) ===', {
-      tabId: tabId,
-      url: url,
-      hasExtractAutomaticallyInlined: typeof extractAutomaticallyInlined === 'function',
-      timestamp: Date.now()
-    });
-
-    // Performance optimization: only collect debug info if LOG_LEVEL is DEBUG (0)
-    // This significantly reduces memory and CPU usage in production
-    const enableDebugInfo = CONFIG.LOG_LEVEL === 0; // 0 = DEBUG level
+    const enableDebugInfo = CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING;
     const snapshotLength = data.sourceHtmlLength ?? html?.length ?? 0;
     const extractionTimeout = snapshotLength >= 8 * 1024 * 1024
       ? CONFIG.EXTRACTION_AUTOMATIC_TIMEOUT * 4
@@ -212,12 +126,6 @@ export async function processWithoutAI(data, extractFromPageInlined) {
 
     // Execute automatic extraction in page context with timeout
     try {
-      log('=== processWithoutAI: Creating timeout and script promises ===', {
-        enableDebugInfo: enableDebugInfo,
-        logLevel: CONFIG.LOG_LEVEL,
-        timestamp: Date.now()
-      });
-      
       // Add timeout to prevent hanging
       let timeoutId;
       const timeoutPromise = new Promise((_, reject) => {
@@ -231,22 +139,11 @@ export async function processWithoutAI(data, extractFromPageInlined) {
         }, extractionTimeout);
       });
       
-      log('=== processWithoutAI: Calling chrome.scripting.executeScript ===', {
-        tabId: tabId,
-        url: url,
-        enableDebugInfo: enableDebugInfo,
-        timestamp: Date.now()
-      });
-      
       const scriptPromise = chrome.scripting.executeScript({
         target: { tabId: tabId },
         world: 'MAIN',
         func: extractAutomaticallyInlined,
         args: [url, enableDebugInfo] // Pass enableDebugInfo flag
-      });
-      
-      log('=== processWithoutAI: Waiting for Promise.race ===', {
-        timestamp: Date.now()
       });
       
       try {
@@ -282,122 +179,8 @@ export async function processWithoutAI(data, extractFromPageInlined) {
         
         throw error;
       }
-      
-      log('=== processWithoutAI: Promise.race completed ===', {
-        hasResults: !!results,
-        resultsLength: results?.length,
-        timestamp: Date.now()
-      });
-      
-      log('Automatic extraction executed', { resultsLength: results?.length });
-      
-      // DETAILED LOGGING: Log page information from debugInfo
-      if (results && results[0] && results[0].result && results[0].result.debugInfo) {
-        const debugInfo = results[0].result.debugInfo;
-        
-        if (debugInfo.pageInfo) {
-          log('=== PAGE INFORMATION (FROM EXTRACTION) ===', debugInfo.pageInfo);
-        }
-        
-        if (debugInfo.metaTags) {
-          log('=== META TAGS (FROM EXTRACTION) ===', debugInfo.metaTags);
-        }
-        
-        if (debugInfo.documentStructure) {
-          log('=== DOCUMENT STRUCTURE (FROM EXTRACTION) ===', debugInfo.documentStructure);
-        }
-        
-        if (debugInfo.mainContentPreview) {
-          log('=== MAIN CONTENT PREVIEW (FROM EXTRACTION) ===', debugInfo.mainContentPreview);
-        }
-        
-        if (debugInfo.documentHTMLFull) {
-          log('=== DOCUMENT HTML PREVIEW (FROM EXTRACTION) ===', {
-            documentHTMLPreview: debugInfo.documentHTMLFull.substring(0, 500) + '...',
-            documentHTMLLength: debugInfo.documentHTMLFull?.length || 0
-          });
-          
-        }
-        
-        if (debugInfo.bodyHTMLFull) {
-          const bodyHTMLPreview = debugInfo.bodyHTMLFull.length > 1000 ? debugInfo.bodyHTMLFull.substring(0, 1000) + '...' : debugInfo.bodyHTMLFull;
-          log('=== BODY HTML PREVIEW (FROM EXTRACTION) ===', {
-            bodyHTMLPreview,
-            bodyHTMLLength: debugInfo.bodyHTMLFull?.length || 0
-          });
-          
-        }
-        
-        if (debugInfo.googleTranslateState) {
-          log('=== GOOGLE TRANSLATE STATE (FROM EXTRACTION) ===', debugInfo.googleTranslateState);
-        }
-        
-        if (debugInfo.firstParagraphCheck) {
-          log('=== FIRST PARAGRAPH CHECK (FROM EXTRACTION) ===', debugInfo.firstParagraphCheck);
-        }
-        
-        if (debugInfo.firstParagraphAsSeen) {
-          log('=== FIRST PARAGRAPH AS SEEN BY EXTRACTION SCRIPT ===', debugInfo.firstParagraphAsSeen);
-        }
-        
-        
-        // CRITICAL: Compare HTML from popup vs HTML seen by extraction script
-        // This will show if Google Translate modified DOM before extraction
-        if (data.html && debugInfo.documentHTMLFull) {
-          const popupHTMLPreview = data.html.length > 1000 ? data.html.substring(0, 1000) + '...' : data.html;
-          const extractionHTMLPreview = debugInfo.documentHTMLFull.length > 1000 ? debugInfo.documentHTMLFull.substring(0, 1000) + '...' : debugInfo.documentHTMLFull;
-          log('=== HTML COMPARISON: POPUP vs EXTRACTION SCRIPT ===', {
-            popupHTMLLength: data.html.length,
-            extractionHTMLLength: debugInfo.documentHTMLFull.length,
-            lengthsMatch: data.html.length === debugInfo.documentHTMLFull.length,
-            popupHTMLPreview,
-            extractionHTMLPreview,
-            htmlsMatch: data.html === debugInfo.documentHTMLFull,
-            timestamp: Date.now()
-          });
-        }
-      }
-      
-      // DETAILED LOGGING: Log full extraction result
-      if (results && results[0] && results[0].result) {
-        const extractionResult = results[0].result;
-        log('=== EXTRACTION RESULT DETAILED LOG ===', {
-          title: extractionResult.title,
-          author: extractionResult.author,
-          publishDate: extractionResult.publishDate,
-          detectedLanguage: extractionResult.detectedLanguage,
-          contentItemsCount: extractionResult.content?.length || 0,
-          timestamp: Date.now()
-        });
-        
-        // Log content items summary only (no full text to reduce log size)
-        if (extractionResult.content && Array.isArray(extractionResult.content)) {
-          const itemsByType = extractionResult.content.reduce((acc, item) => {
-            acc[item.type] = (acc[item.type] || 0) + 1;
-            return acc;
-          }, {});
-          const totalTextLength = extractionResult.content.reduce((sum, item) => {
-            return sum + ((item.text || item.html || '').length);
-          }, 0);
-          
-          log('=== EXTRACTED CONTENT ITEMS (SUMMARY) ===', {
-            totalItems: extractionResult.content.length,
-            itemsByType,
-            totalTextLength,
-            avgTextLength: Math.round(totalTextLength / extractionResult.content.length),
-            note: 'Full text logging removed to reduce log size'
-          });
-          
-        }
-      }
     } catch (scriptError) {
-    logError('=== processWithoutAI: Script execution FAILED ===', {
-      error: scriptError?.message || String(scriptError),
-      errorStack: scriptError?.stack,
-      errorName: scriptError?.name,
-      timestamp: Date.now()
-    });
-    logError('Automatic extraction script execution failed', scriptError);
+    logError('Automatic extraction script execution failed', { name: scriptError?.name });
     const uiLang = await getUILanguageCached();
     
     // Handle common "tab closed" / "no tab" scenarios with a user-friendly message.
@@ -425,30 +208,15 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     result = extractedContent;
   } else {
     // Use result from heuristics
-    log('=== processWithoutAI: Validating results from heuristics ===', {
-      hasResults: !!results,
-      resultsLength: results?.length,
-      hasFirstResult: !!results?.[0],
-      firstResultKeys: results?.[0] ? Object.keys(results[0]) : [],
-      timestamp: Date.now()
-    });
-
     if (!results || !results[0]) {
-      logError('=== processWithoutAI: Empty results ===', {
-        results: results,
-        timestamp: Date.now()
-      });
+      logError('Automatic extraction returned no script result');
       const uiLang = await getUILanguage();
       throw new Error(tSync('errorExtractionEmptyResults', uiLang));
     }
 
     if (results[0].error) {
       const error = results[0].error;
-      logError('=== processWithoutAI: Result contains error ===', {
-        error: error,
-        timestamp: Date.now()
-      });
-      logError('Automatic extraction error', error);
+      logError('Automatic extraction script returned an error');
       const uiLang = await getUILanguage();
       const errorMsg = error && typeof error === 'object' && 'message' in error ? error.message : String(error);
       throw new Error(tSync('errorExtractionError', uiLang).replace('{error}', errorMsg));
@@ -458,130 +226,19 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     const automaticResult = results[0].result;
     
     if (!automaticResult) {
-      logError('=== processWithoutAI: No result in results[0] ===', {
-        results0Keys: Object.keys(results[0]),
-        timestamp: Date.now()
-      });
+      logError('Automatic extraction script returned no document');
       const uiLang = await getUILanguage();
       throw new Error(tSync('errorExtractionNoResult', uiLang));
     }
-    
-    log('=== processWithoutAI: Results validated successfully ===', {
-      hasResult: !!automaticResult,
-      resultKeys: automaticResult ? Object.keys(automaticResult) : [],
-      timestamp: Date.now()
-    });
-
     result = automaticResult;
   }
-  const imageCount = result.content ? result.content.filter(item => item.type === 'image').length : 0;
-  
-  // Log debug info if available and LOG_LEVEL is DEBUG (0)
-  // Performance optimization: skip debug logging in production (LOG_LEVEL >= 1)
   if (result.debugInfo && CONFIG.LOG_LEVEL === 0) {
-    log('Automatic extraction debug info', {
-      foundElements: result.debugInfo.foundElements,
-      imageCount: result.debugInfo.imageCount,
-      allByType: result.debugInfo.allByType,
-      filteredElements: result.debugInfo.filteredElements,
-      filteredByType: result.debugInfo.filteredByType,
-      excludedByType: result.debugInfo.excludedByType,
-      excludedImageCount: result.debugInfo.excludedImageCount,
-      filteredImageCount: result.debugInfo.filteredImageCount,
-      processedCount: result.debugInfo.processedCount,
-      skippedCount: result.debugInfo.skippedCount,
-      finalImageCount: result.debugInfo.finalImageCount,
-      contentTypes: result.debugInfo.contentTypes,
-      finalContentTypes: result.debugInfo.finalContentTypes,
-      duplicateHeadingsRemoved: result.debugInfo.duplicateHeadingsRemoved
+    const { foundElements, filteredElements, processedCount, skippedCount, contentTypes } = result.debugInfo;
+    logDebug('Automatic extraction diagnostics', {
+      foundElements, filteredElements, processedCount, skippedCount, contentTypes
     });
   }
-
-  // Always log extractionLogs if available (for Wikipedia debugging)
-  if (result.debugInfo?.extractionLogs?.length > 0) {
-    log('Extraction logs', {
-      logCount: result.debugInfo.extractionLogs.length,
-      logs: result.debugInfo.extractionLogs
-    });
-  }
-  
-  const automaticExtractionDetails = {
-    title: result.title,
-    author: result.author || 'N/A',
-    publishDate: result.publishDate || 'N/A',
-    contentItems: result.content?.length || 0,
-    imageCount: imageCount,
-    contentTypes: result.content ? [...new Set(result.content.map(item => item?.type).filter(Boolean))] : [],
-    contentByType: result.content ? result.content.reduce((acc, item) => {
-      const type = item?.type || 'unknown';
-      acc[type] = (acc[type] || 0) + 1;
-      return acc;
-    }, {}) : {},
-    contentPreview: result.content?.slice(0, 10).map((item, idx) => ({
-      index: idx,
-      type: item.type,
-      level: item.level || null,
-      textLength: (item.text || '').replace(/<[^>]+>/g, '').trim().length,
-      textPreview: (item.text || '').replace(/<[^>]+>/g, '').trim().substring(0, 200),
-      hasHtml: !!(item.html && item.html !== item.text),
-      htmlLength: item.html ? item.html.length : 0
-    })) || [],
-    totalTextLength: result.content ? result.content.reduce((sum, item) => {
-      const text = (item.text || '').replace(/<[^>]+>/g, '').trim();
-      return sum + text.length;
-    }, 0) : 0,
-    headingCount: result.content ? result.content.filter(item => item.type === 'heading').length : 0,
-    paragraphCount: result.content ? result.content.filter(item => item.type === 'paragraph').length : 0,
-    listCount: result.content ? result.content.filter(item => item.type === 'list').length : 0,
-    quoteCount: result.content ? result.content.filter(item => item.type === 'quote').length : 0,
-    hasError: !!result.error,
-    error: result.error
-  };
-  
-  log('=== EXTRACTION RESULT (AUTOMATIC MODE) ===', automaticExtractionDetails);
-  
-  // Log full content structure for debugging
-  if (result.content && result.content.length > 0) {
-    log('=== EXTRACTED CONTENT FULL STRUCTURE (AUTOMATIC) ===', {
-      totalItems: result.content.length,
-      items: result.content.map((item, idx) => ({
-        index: idx,
-        type: item.type,
-        level: item.level || null,
-        textLength: (item.text || '').replace(/<[^>]+>/g, '').trim().length,
-        textFull: (item.text || '').replace(/<[^>]+>/g, '').trim(),
-        htmlLength: item.html ? item.html.length : 0,
-        hasImage: item.type === 'image' ? {
-          url: item.url || item.src || 'N/A',
-          alt: item.alt || 'N/A'
-        } : null,
-        listItems: item.type === 'list' && item.items ? {
-          count: item.items.length,
-          ordered: item.ordered || false,
-          itemsPreview: item.items.slice(0, 3).map((li, liIdx) => {
-            let text = '';
-            if (typeof li === 'string') {
-              text = li.substring(0, 100);
-            } else if (typeof li === 'object' && li !== null && 'html' in li) {
-              // Type guard: li is object with html property
-              const liWithHtml = /** @type {{html?: string}} */ (li);
-              text = (liWithHtml.html || '').replace(/<[^>]+>/g, '').trim().substring(0, 100);
-            }
-            return { index: liIdx, text };
-          })
-        } : null
-      }))
-    });
-  }
-  
-  // Log error details if present
-  if (result.error) {
-    logError('Automatic extraction returned error in result', {
-      error: result.error,
-      errorStack: result.errorStack
-    });
-  }
-
+  if (result.error) logError('Automatic extraction could not read the document');
   if (!result.content || result.content.length === 0) {
     // Provide more detailed error message
     const errorMsg = result.error 
@@ -604,18 +261,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     }
     
     if (text.trim()) {
-      // Use character-based detection (no AI needed)
-      log('🔍 LANGUAGE DETECTION: Starting character-based detection (automatic mode)', {
-        textLength: text.length,
-        method: 'detectLanguageByCharacters',
-        source: 'automatic extraction mode'
-      });
-      detectedLanguage = detectLanguageByCharacters(text);
-      log('🌍 LANGUAGE DETECTION: Character-based detection result', { 
-        detectedLanguage,
-        method: 'character analysis',
-        source: 'automatic extraction mode'
-      });
+      detectedLanguage = await detectLocalLanguage(text, getAIRequestOptions(data));
     } else {
       log('⚠️ LANGUAGE DETECTION: No text found for detection, using default', {
         defaultLanguage: 'en',
@@ -623,7 +269,8 @@ export async function processWithoutAI(data, extractFromPageInlined) {
       });
     }
   } catch (error) {
-    logWarn('Language detection failed, using default', error);
+    await checkCancellation('automatic language detection');
+    logWarn('Language detection failed, using default', { name: error?.name });
   }
 
   updateState({ progress: 15 });
@@ -678,8 +325,7 @@ export async function processWithExtractMode(data) {
   const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
   const { html, url, title, apiKey, model } = data;
 
-  log('🤖 AI Extract mode: Starting content extraction with AI');
-  log('Input data', { url, title, htmlLength: html?.length, model });
+  log('Starting AI Extract', { htmlLength: html?.length, model });
 
   const uiLang = await getUILanguage();
   if (!html) throw new Error(tSync('errorNoHtmlContent', uiLang));
@@ -728,7 +374,7 @@ export async function processWithExtractMode(data) {
     if (prepared.titleFragmentIds) result.titleFragmentIds = prepared.titleFragmentIds;
   }
   
-  log(`✅ AI Extract mode complete: ${result.content?.length || 0} content items extracted`, { title: result.title });
+  log('AI Extract completed', { contentItems: result.content?.length || 0 });
 
   if (!result.content || result.content.length === 0) {
     const uiLang = await getUILanguage();
@@ -754,7 +400,7 @@ export async function processWithExtractMode(data) {
  */
 async function processSingleChunk(html, url, title, apiKey, model, data) {
   const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
-  log('processSingleChunk', { url, htmlLength: html.length });
+  logDebug('Processing a single extraction chunk', { htmlLength: html.length });
   
   // Check if processing was cancelled before single chunk processing
   await checkCancellation('single chunk processing');
@@ -769,7 +415,7 @@ async function processSingleChunk(html, url, title, apiKey, model, data) {
   // When jsonResponse=true, callAI returns parsed JSON object (AIResponse), not string
   /** @type {any} */ const resultAny = result;
   
-  log('Single chunk result', { title: resultAny.title, items: resultAny.content?.length });
+  logDebug('Processed a single extraction chunk', { contentItems: resultAny.content?.length });
   
   // Clean title from service data if present
   if (resultAny.title) {
@@ -798,14 +444,13 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
   const maxChunkSize = Math.max(...chunks.map(c => c.length));
   
   log(`🔄 Processing ${totalChunks} chunks with AI`, { 
-    url,
     totalSize: `${(totalSize / 1024).toFixed(1)} KB`,
     avgChunkSize: `${(avgChunkSize / 1024).toFixed(1)} KB`,
     maxChunkSize: `${(maxChunkSize / 1024).toFixed(1)} KB`,
     estimatedTime: `${Math.ceil(totalChunks * 3)}s (rough estimate: ~3s per chunk)`
   });
   
-  const allContent = [];
+  let contentCount = 0;
   const contentByChunk = [];
   let articleTitle = title;
   let publishDate = '';
@@ -819,52 +464,22 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
     
     const isFirst = i === 0;
     
-    log(`📦 Processing chunk ${i + 1}/${chunks.length}`, { chunkLength: chunks[i].length, isFirst });
-    
     const progressBase = 5 + Math.floor((i / chunks.length) * 10);
     const chunkStatus = tSync('statusProcessingChunk', await getUILanguageCached())
       .replace('{current}', String(i + 1))
       .replace('{total}', String(chunks.length));
     updateState({ stage: PROCESSING_STAGES.EXTRACTING.id, status: chunkStatus, progress: progressBase });
 
-    // FULL CHUNK HTML LOGGING
-    log(`=== FULL CHUNK ${i + 1}/${chunks.length} HTML FOR AI EXTRACTION ===`, {
-      chunkIndex: i,
-      totalChunks: chunks.length,
-      url,
-      title,
-      model,
-      chunkLength: chunks[i].length,
-      chunkFull: chunks[i], // FULL CHUNK HTML - NO TRUNCATION
-      chunkPreview: chunks[i].substring(0, 2000) + (chunks[i].length > 2000 ? '...' : ''),
-      chunkEnd: chunks[i].length > 2000 ? chunks[i].substring(chunks[i].length - 2000) : chunks[i],
-      timestamp: Date.now()
-    });
-    
     const systemPrompt = buildChunkSystemPrompt(i, chunks.length, getAIRequestOptions(data));
     const userPrompt = buildChunkUserPrompt(chunks[i], url, title, i, chunks.length);
     const chunkStartTime = Date.now();
-    const promptSize = systemPrompt.length + userPrompt.length;
-
-    log('AI extraction prompt lengths', {
-      chunkIndex: i,
-      totalChunks: chunks.length,
-      url,
-      title,
-      model,
+    logDebug('AI extraction request sizes', {
+      chunkIndex: i + 1,
+      totalChunks,
+      chunkLength: chunks[i].length,
       systemPromptLength: systemPrompt.length,
-      userPromptLength: userPrompt.length,
-      userPromptPreview: userPrompt.substring(0, 2000) + (userPrompt.length > 2000 ? '...' : ''),
-      userPromptEnd: userPrompt.length > 2000 ? userPrompt.substring(userPrompt.length - 2000) : userPrompt,
-      timestamp: Date.now()
+      userPromptLength: userPrompt.length
     });
-
-    log(`📦 Processing chunk ${i + 1}/${chunks.length}`, {
-      chunkSize: `${(chunks[i].length / 1024).toFixed(1)} KB`,
-      promptSize: `${(promptSize / 1024).toFixed(1)} KB`,
-      isFirst: isFirst
-    });
-
     try {
       await checkCancellation('chunk request');
       const result = normalizeHtmlExtractionResponse(await callAI(systemPrompt, userPrompt, apiKey, model, true, getAIRequestOptions(data)));
@@ -881,7 +496,6 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
       log(`✅ Chunk ${i + 1}/${chunks.length} processed`, {
         duration: `${chunkDuration}ms`,
         contentItems: resultAny.content?.length || 0,
-        title: resultAny.title,
         avgDuration: `${Math.round(avgDuration)}ms`,
         estimatedRemaining: `${estimatedRemaining}s`
       });
@@ -896,12 +510,10 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
         detectedLanguage = resultAny.detectedLanguage;
       }
       
-      if (resultAny.content && Array.isArray(resultAny.content)) {
-        allContent.push(...resultAny.content);
-      }
+      if (Array.isArray(resultAny.content)) contentCount += resultAny.content.length;
       contentByChunk.push(Array.isArray(resultAny.content) ? resultAny.content : []);
     } catch (error) {
-      logError(`Failed to process chunk ${i + 1}`, error);
+      logError("AI extraction failed in chunk " + (i + 1), { name: error?.name, code: error?.code });
       throw error;
     }
   }
@@ -915,73 +527,20 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
   
   log(`✅ All ${chunks.length} chunks processed`, {
     totalDuration: `${totalDuration}ms (${(totalDuration / 1000).toFixed(1)}s)`,
-    contentItems: allContent.length,
+    contentItems: contentCount,
     avgChunkDuration: `${avgChunkDuration}ms`,
     minChunkDuration: `${minChunkDuration}ms`,
     maxChunkDuration: `${maxChunkDuration}ms`,
-    throughput: `${(chunks.length / (totalDuration / 1000)).toFixed(2)} chunks/sec`,
-    url
+    throughput: totalDuration ? chunks.length * 1000 / totalDuration : null
   });
   
   const dedupStartTime = Date.now();
-  if (CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING) {
-    logDebug('=== FULL ALL CONTENT BEFORE DEDUPLICATION (MULTIPLE CHUNKS) ===', {
-      url,
-      title,
-      model,
-      totalChunks: chunks.length,
-      allContentItemsCount: allContent.length,
-      allContentFull: JSON.stringify(allContent, null, 2), // FULL CONTENT - NO TRUNCATION
-      allContentPreview: allContent.slice(0, 10).map((item, idx) => ({
-        index: idx,
-        type: item.type,
-        text: item.text ? item.text.replace(/<[^>]+>/g, '').trim().substring(0, 300) : null,
-        textLength: item.text ? item.text.replace(/<[^>]+>/g, '').trim().length : 0
-      })),
-      allContentEnd: allContent.slice(-10).map((item, idx) => ({
-        index: allContent.length - 10 + idx,
-        type: item.type,
-        text: item.text ? item.text.replace(/<[^>]+>/g, '').trim().substring(0, 300) : null,
-        textLength: item.text ? item.text.replace(/<[^>]+>/g, '').trim().length : 0
-      })),
-      timestamp: Date.now()
-    });
-  }
-  
   const deduplicated = mergeChunkContent(contentByChunk, chunks, { sourceUrl: url });
-  
-  if (CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING) {
-    logDebug('=== FULL DEDUPLICATED CONTENT (MULTIPLE CHUNKS) ===', {
-      url,
-      title,
-      model,
-      totalChunks: chunks.length,
-      deduplicatedItemsCount: deduplicated.length,
-      removedItems: allContent.length - deduplicated.length,
-      deduplicatedContentFull: JSON.stringify(deduplicated, null, 2), // FULL CONTENT - NO TRUNCATION
-      deduplicatedContentPreview: deduplicated.slice(0, 10).map((item, idx) => ({
-        index: idx,
-        type: item.type,
-        text: item.text ? item.text.replace(/<[^>]+>/g, '').trim().substring(0, 300) : null,
-        textLength: item.text ? item.text.replace(/<[^>]+>/g, '').trim().length : 0
-      })),
-      deduplicatedContentEnd: deduplicated.slice(-10).map((item, idx) => ({
-        index: deduplicated.length - 10 + idx,
-        type: item.type,
-        text: item.text ? item.text.replace(/<[^>]+>/g, '').trim().substring(0, 300) : null,
-        textLength: item.text ? item.text.replace(/<[^>]+>/g, '').trim().length : 0
-      })),
-      timestamp: Date.now()
-    });
-  }
   const dedupDuration = Date.now() - dedupStartTime;
-  const duplicatesRemoved = allContent.length - deduplicated.length;
-  
-  log(`✅ Deduplication complete`, {
+  logDebug('Merged extraction chunks', {
     uniqueItems: deduplicated.length,
-    duplicatesRemoved: duplicatesRemoved,
-    dedupDuration: `${dedupDuration}ms`,
-    duplicateRate: `${Math.round((duplicatesRemoved / allContent.length) * 100)}%`
+    duplicatesRemoved: contentCount - deduplicated.length,
+    dedupDuration
   });
 
   return {
@@ -1002,7 +561,7 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
  * @returns {Promise<import('../types.js').InjectionResult>} Extracted content result
  */
 export async function extractContentWithSelectors(tabId, selectors, baseUrl, extractFromPageInlined) {
-  log('extractContentWithSelectors', { tabId, selectors, baseUrl });
+  logDebug('Applying article selectors', { tabId });
   
   const uiLang = await getUILanguage();
   if (!tabId) {
@@ -1052,15 +611,8 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
       func: extractFromPageInlined,
       args: [baseUrl, enableDebugInfo, selectors]
     });
-    log('Script executed', { 
-      resultsLength: results?.length,
-      firstResult: results?.[0],
-      firstResultKeys: results?.[0] ? Object.keys(results[0]) : [],
-      hasResult: !!(results?.[0] && 'result' in results[0]),
-      resultValue: results?.[0]?.result
-    });
   } catch (scriptError) {
-    logError('Script execution failed', scriptError);
+    logError('Selector extraction script failed', { name: scriptError?.name });
     
     // Check if error is due to tab being closed
     if (chrome.runtime.lastError) {
@@ -1084,40 +636,17 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
   }
 
   if (!results || !results[0]) {
-    logError('Script execution returned no results', {
-      hasResults: !!results,
-      resultsLength: results?.length,
-      firstResult: results?.[0],
-      tabId
-    });
+    logError('Selector extraction returned no script result', { tabId });
     const uiLang = await getUILanguage();
     throw new Error(tSync('errorScriptEmptyResults', uiLang));
   }
   
-  // Log what we received from script execution
-  log('Script execution result structure', {
-    resultsLength: results.length,
-    firstResultKeys: results[0] ? Object.keys(results[0]) : [],
-    hasResult: !!(results[0] && 'result' in results[0]),
-    resultType: results[0]?.result ? typeof results[0].result : 'undefined',
-    resultKeys: results[0]?.result ? Object.keys(results[0].result) : []
-  });
-  
   /** @type {import('../types.js').InjectionResult} */
   const injectionResult = results[0].result;
   
-  // Additional check: if result is undefined, log full structure
-  if (!injectionResult) {
-    logError('injectionResult is null/undefined after extraction', {
-      resultsStructure: results,
-      firstResult: results[0],
-      tabId
-    });
-  }
-  
   if (injectionResult && 'error' in injectionResult && injectionResult.error) {
     const error = injectionResult.error;
-    logError('Script execution error', error);
+    logError('Selector extraction script returned an error');
     let errorMsg = '';
     if (typeof error === 'string') {
       errorMsg = error;
@@ -1165,8 +694,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
   const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
   const { html, url, title, apiKey, model, tabId } = data;
   
-  log('🎯 AI Selector mode: Starting content extraction');
-  log('Input data', { url, title, htmlLength: html?.length, tabId });
+  log('Starting AI Selector', { htmlLength: html?.length, model, tabId });
 
   await checkCancellation('selector extraction');
   
@@ -1190,7 +718,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
     if (cachedEntry) {
       selectors = cachedEntry.selectors;
       await updateProgress(PROCESSING_STAGES.ANALYZING, 'statusUsingCachedSelectors', 3);
-      log(`💾 Using cached selectors (${cachedEntry.successCount || 0} previous successes)`, { url });
+      logDebug('Using cached selectors', { previousSuccesses: cachedEntry.successCount || 0 });
     } else {
       log('No cached selectors for this domain; requesting selectors from AI');
     }
@@ -1298,11 +826,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
     });
   }
   
-  log(`✅ AI Selector mode complete: ${extractedContent.content.length} content items extracted`, { 
-    title: finalTitle, 
-    author: finalAuthor,
-    detectedLanguage: detectedLanguage || 'not detected'
-  });
+  log('AI Selector completed', { contentItems: extractedContent.content.length });
   
   return {
     title: finalTitle,

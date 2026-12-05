@@ -1,12 +1,13 @@
 // @ts-check
 // Key theses management module (mirrors summary.js)
 
-import { isProviderModelReady, resolveProviderApiKey } from '../utils/settings-helpers.js';
-import { createGenerationErrorPresenter, createGenerationResponseError, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
+import { startPanelGeneration } from './generation-request.js';
+import { downloadResultMarkdown, getResultMarkdown, setResultExpanded } from '../utils/generation-result.js';
+import { createGenerationErrorPresenter, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
 
 /**
  * Initialize key theses module
- * @param {Object} deps - Dependencies (same shape as summary: elements, STORAGE_KEYS, t, getUILanguage, logError, log, logWarn, showToast, decryptApiKey, getProviderFromModel, detectVideoPlatform, markdownToHtmlFn, sanitizeMarkdownHtml, CONFIG)
+ * @param {Object} deps - Dependencies (same shape as summary: elements, STORAGE_KEYS, t, getUILanguage, logError, log, logWarn, showToast, decryptApiKey, getProviderFromModel, markdownToHtmlFn, sanitizeMarkdownHtml, CONFIG)
  * @returns {Object} Key theses functions
  */
 export function initKeyTheses(deps) {
@@ -14,14 +15,10 @@ export function initKeyTheses(deps) {
     elements,
     STORAGE_KEYS,
     t,
-    getUILanguage,
     logError,
     log,
     logWarn,
     showToast,
-    decryptApiKey,
-    getProviderFromModel,
-    detectVideoPlatform,
     markdownToHtmlFn,
     sanitizeMarkdownHtml
   } = deps;
@@ -90,8 +87,8 @@ export function initKeyTheses(deps) {
     }
   }
 
-  async function awaitAttempt(operation, attempt) {
-    const result = await operation;
+  async function sendGeneration(message, attempt) {
+    const result = await chrome.runtime.sendMessage(message);
     if (result?.generationId && (result.started || result.extracting)) {
       if (attempt !== currentAttempt) {
         await chrome.runtime.sendMessage({ action: 'cancelKeyThesesGeneration', data: { generationId: result.generationId } });
@@ -99,21 +96,11 @@ export function initKeyTheses(deps) {
         activeGenerationId = result.generationId;
       }
     }
-    if (attempt !== currentAttempt) throw new Error('Key theses preparation cancelled');
     return result;
   }
 
   function toggleKeyTheses() {
-    if (!elements.keyThesesContent || !elements.keyThesesToggle) return;
-    const isExpanded = elements.keyThesesContent.classList.contains('expanded');
-    const toggleIcon = elements.keyThesesToggle.querySelector('.summary-toggle-icon');
-    if (isExpanded) {
-      elements.keyThesesContent.classList.remove('expanded');
-      if (toggleIcon) toggleIcon.textContent = '▶';
-    } else {
-      elements.keyThesesContent.classList.add('expanded');
-      if (toggleIcon) toggleIcon.textContent = '▼';
-    }
+    setResultExpanded(elements.keyThesesContent, elements.keyThesesToggle);
   }
 
   async function closeKeyTheses() {
@@ -125,7 +112,7 @@ export function initKeyTheses(deps) {
         elements.keyThesesText.innerHTML = '';
         elements.keyThesesText.dataset.originalMarkdown = '';
       }
-      await resultGuard.clear([STORAGE_KEYS.KEY_THESES_TEXT, 'key_theses_saved_timestamp']);
+      await resultGuard.clear([STORAGE_KEYS.KEY_THESES_TEXT, 'key_theses_saved_timestamp', 'key_theses_article_title']);
       log('Key theses closed and cleared');
     } catch (error) {
       logError('Failed to close key theses', error);
@@ -134,7 +121,7 @@ export function initKeyTheses(deps) {
 
   async function copyKeyTheses() {
     if (!elements.keyThesesText) return;
-    const text = elements.keyThesesText.dataset.originalMarkdown || elements.keyThesesText.textContent || elements.keyThesesText.innerText;
+    const text = getResultMarkdown(elements.keyThesesText);
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -146,25 +133,12 @@ export function initKeyTheses(deps) {
     }
   }
 
-  function sanitizeFilename(s) {
-    if (!s || typeof s !== 'string') return '';
-    const sanitized = s.replace(/[/\\:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
-    return sanitized.slice(0, 120) || '';
-  }
-
   async function downloadKeyTheses() {
     if (!elements.keyThesesText) return;
-    const text = elements.keyThesesText.dataset.originalMarkdown || elements.keyThesesText.textContent || elements.keyThesesText.innerText;
+    const text = getResultMarkdown(elements.keyThesesText);
     if (!text) return;
     try {
-      const stored = await chrome.storage.local.get(['key_theses_article_title']);
-      const state = await chrome.runtime.sendMessage({ action: 'getState' });
-      const rawTitle = stored.key_theses_article_title || state?.result?.title || '';
-      const baseName = sanitizeFilename(rawTitle);
-      const a = document.createElement('a');
-      a.href = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(text);
-      a.download = baseName ? `${baseName}, key-theses.md` : 'key-theses.md';
-      a.click();
+      await downloadResultMarkdown(text, 'key_theses', 'key-claims');
       showToast((await t('downloadStarted')) || 'Download started', 'success', { key: 'downloadStarted' });
     } catch (error) {
       logError('Failed to download key theses', error);
@@ -221,11 +195,7 @@ export function initKeyTheses(deps) {
           elements.keyThesesText.innerHTML = sanitizeMarkdownHtml(markdownToHtmlFn(keyThesesStr));
           elements.keyThesesContainer.classList.remove('hidden');
           elements.keyThesesContainer.style.display = 'block';
-          if (containerWasHidden || currentMarkdown !== keyThesesStr) {
-            elements.keyThesesContent?.classList.remove('expanded');
-            const icon = elements.keyThesesToggle?.querySelector('.summary-toggle-icon');
-            if (icon) icon.textContent = '▶';
-          }
+          setResultExpanded(elements.keyThesesContent, elements.keyThesesToggle, false);
         }
       } else if (!isGenerating && elements.generateKeyThesesBtn) {
         const doubleCheck = await chrome.storage.local.get([STORAGE_KEYS.KEY_THESES_GENERATING]);
@@ -253,203 +223,36 @@ export function initKeyTheses(deps) {
       return;
     }
 
-    const required = ['modelSelect', 'apiKey', 'modeSelect', 'useCache'];
-    const missing = required.filter(k => !elements[k]);
-    if (missing.length > 0) {
-      logError('Required UI elements not found', { missing });
-      showToast((await t('uiElementsNotFound')) || 'Required UI elements not found.', 'error', { key: 'uiElementsNotFound' });
-      return;
-    }
-
-    let apiKey = null;
-    const model = elements.modelSelect.value;
-    const provider = elements.apiProviderSelect?.value || getProviderFromModel(model);
-    if (!isProviderModelReady(elements.modelSelect, provider)) {
-      showToast(await t('errorProviderModelsLoading'), 'error', { key: 'errorProviderModelsLoading' });
-      return;
-    }
-    const currentProvider = () => !elements.apiProviderSelect || elements.apiProviderSelect.value === provider;
-
     const attempt = ++currentAttempt;
+    const isCurrent = () => attempt === currentAttempt;
     isPreparing = true;
     try {
-      apiKey = await awaitAttempt(resolveProviderApiKey(elements.apiKey, provider, decryptApiKey, t), attempt);
-      if (!currentProvider()) return;
-
-      if (elements.keyThesesContainer) {
-        elements.keyThesesContainer.classList.add('hidden');
-        elements.keyThesesContainer.style.display = 'none';
-      }
-      if (elements.keyThesesText) {
-        elements.keyThesesText.innerHTML = '';
-        elements.keyThesesText.dataset.originalMarkdown = '';
-      }
-      await awaitAttempt(setGeneratingView(true, attempt), attempt);
-
-      const [tab] = await awaitAttempt(chrome.tabs.query({ active: true, currentWindow: true }), attempt);
-      if (!tab) {
-
-        showToast((await awaitAttempt(t('noTabAvailable'), attempt)) || 'No active tab found.', 'error', { key: 'noTabAvailable' });
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        return;
-      }
-      if (!tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://') || tab.url.startsWith('about:')) {
-
-        showToast((await awaitAttempt(t('pageNotAccessible'), attempt)) || 'This page is not accessible.', 'error', { key: 'pageNotAccessible' });
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        return;
-      }
-
-      const currentUrl = tab.url;
-      let contentItems = null;
-      const videoInfo = detectVideoPlatform(tab.url);
-
-      if (videoInfo && videoInfo.platform === 'youtube') {
-        try {
-          const extractResponse = await awaitAttempt(chrome.runtime.sendMessage({
-            action: 'extractYouTubeSubtitlesForSummary',
-            data: { tabId: tab.id }
-          }), attempt);
-          if (!extractResponse || extractResponse.error || extractResponse.success === false) {
-            throw createGenerationResponseError(extractResponse, 'errorSubtitleProcessingFailed');
-          }
-          const subtitlesData = extractResponse?.result;
-          if (!subtitlesData?.subtitles?.length) {
-
-            showToast((await awaitAttempt(t('errorNoSubtitles'), attempt)) || 'No subtitles found.', 'error', { key: 'errorNoSubtitles' });
-            await awaitAttempt(setGeneratingView(false, attempt), attempt);
-            return;
-          }
-          contentItems = subtitlesData.subtitles.map(s => ({ type: 'paragraph', text: s.text || s }));
-        } catch (err) {
-          if (attempt !== currentAttempt) return;
-          logError('YouTube key theses extraction failed', err);
-
-          const translation = describeGenerationError(err, 'errorSubtitleProcessingFailed');
-          const message = await awaitAttempt(t(translation.key, undefined, translation.params), attempt);
-          showToast(message, 'error', translation);
-          await awaitAttempt(setGeneratingView(false, attempt), attempt);
-          return;
-        }
-        if (!apiKey) {
-          const name = provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : provider === 'grok' ? 'Grok' : provider === 'openrouter' ? 'OpenRouter' : provider === 'deepseek' ? 'DeepSeek' : 'AI';
-          showToast((await awaitAttempt(t(`pleaseEnter${name === 'OpenAI' ? 'OpenAi' : name}ApiKey`), attempt)) || `Please enter ${name} API key`, 'error', { key: `pleaseEnter${name === 'OpenAI' ? 'OpenAi' : name}ApiKey` });
-          await awaitAttempt(setGeneratingView(false, attempt), attempt);
-          return;
-        }
-        const targetLanguage = elements.languageSelect?.value || 'auto';
-        const uiLanguage = await awaitAttempt(getUILanguage(), attempt);
-        const thesesLanguage = targetLanguage !== 'auto' ? targetLanguage : uiLanguage;
-
-
-        const articleTitle = tab?.title || '';
-        if (!currentProvider()) return;
-        const response = await awaitAttempt(chrome.runtime.sendMessage({
-          action: 'generateKeyTheses',
-          data: { contentItems, apiKey, model, provider, url: currentUrl, language: thesesLanguage, title: articleTitle }
-        }), attempt);
-        if (response?.error || !response?.started) throw createGenerationResponseError(response, 'keyThesesGenerationError');
-
-        return;
-      }
-
-      // Regular page: extract content then send generateKeyTheses
-      const htmlResult = await awaitAttempt(chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => {
-          let pageTitle = document.title;
-          const h1 = document.querySelector('h1');
-          if (h1) {
-            const main = h1.querySelector('.mw-page-title-main');
-            pageTitle = main ? main.textContent.trim() : (() => {
-              const clone = /** @type {Element} */ (h1.cloneNode(true));
-              clone.querySelectorAll('.mw-editsection, [class*="edit-section"], [class*="editsection"]').forEach(el => el.remove());
-              const t = clone.textContent.trim();
-              return (t && !/^\d+$/.test(t)) ? t : pageTitle;
-            })();
-          }
-          return {
-            html: document.documentElement.outerHTML,
-            sourceContentType: document.contentType,
-            url: window.location.href,
-            title: pageTitle
-          };
-        }
-      }), attempt);
-      if (!htmlResult?.[0]?.result) {
-
-        showToast((await awaitAttempt(t('noContentAvailable'), attempt)) || 'No content available.', 'error', { key: 'noContentAvailable' });
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        return;
-      }
-      const pageData = htmlResult[0].result;
-      if (!apiKey) {
-        const name = provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : provider === 'grok' ? 'Grok' : provider === 'openrouter' ? 'OpenRouter' : provider === 'deepseek' ? 'DeepSeek' : 'AI';
-        showToast((await awaitAttempt(t(`pleaseEnter${name === 'OpenAI' ? 'OpenAi' : name}ApiKey`), attempt)) || `Please enter ${name} API key`, 'error', { key: `pleaseEnter${name === 'OpenAI' ? 'OpenAi' : name}ApiKey` });
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        return;
-      }
-      const targetLanguage = elements.languageSelect?.value || 'auto';
-      const uiLanguage = await awaitAttempt(getUILanguage(), attempt);
-      const thesesLanguage = targetLanguage !== 'auto' ? targetLanguage : uiLanguage;
-      if (!currentProvider()) return;
-      const extractResponse = await awaitAttempt(chrome.runtime.sendMessage({
-        action: 'extractContentOnly',
-        data: {
-          html: pageData.html,
-          sourceContentType: pageData.sourceContentType,
-          url: pageData.url,
-          title: pageData.title || tab.title,
-          apiKey,
-          provider,
-          model,
-          mode: elements.modeSelect.value,
-          ...(elements.modeSelect.value === 'ocr' ? { ocrLanguage: elements.pdfOcrLanguage?.value } : {}),
-          useCache: elements.useCache.checked,
-          tabId: tab.id,
-          autoGenerateKeyTheses: true,
-          language: thesesLanguage
-        }
-      }), attempt);
-      if (chrome.runtime.lastError) throw createGenerationResponseError({ error: chrome.runtime.lastError.message }, 'errorNoResponseFromBackground');
-      if (!extractResponse) throw createGenerationResponseError(null, 'errorNoResponseFromBackground');
-      if (extractResponse.cancelled) {
-
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        showToast(await awaitAttempt(t('processingCancelled'), attempt) || 'Cancelled', 'success', { key: 'processingCancelled' });
-        return;
-      }
-      if (extractResponse.error || extractResponse.success === false) {
-        throw createGenerationResponseError(extractResponse, 'errorContentExtractionFailed');
-      }
-      if (extractResponse.success && extractResponse.extracting === true) {
-
-        return;
-      }
-      contentItems = extractResponse?.result?.content;
-      if (!contentItems || !Array.isArray(contentItems) || contentItems.length === 0) {
-
-        showToast((await awaitAttempt(t('noContentAvailable'), attempt)) || 'Failed to extract content.', 'error', { key: 'noContentAvailable' });
-        await awaitAttempt(setGeneratingView(false, attempt), attempt);
-        return;
-      }
-
-      const articleTitle = extractResponse?.result?.title || tab?.title || '';
-      if (!currentProvider()) return;
-      const response = await awaitAttempt(chrome.runtime.sendMessage({
+      const result = await startPanelGeneration(deps, {
         action: 'generateKeyTheses',
-        data: { contentItems, apiKey, model, provider, url: currentUrl, language: thesesLanguage, title: articleTitle }
-      }), attempt);
-      if (response?.error || !response?.started) throw createGenerationResponseError(response, 'keyThesesGenerationError');
-
+        extractFlag: 'autoGenerateKeyTheses',
+        errorKey: 'keyThesesGenerationError',
+        isCurrent,
+        send: message => sendGeneration(message, attempt),
+        prepare() {
+          elements.keyThesesContainer.classList.add('hidden');
+          elements.keyThesesContainer.style.display = 'none';
+          if (elements.keyThesesText) {
+            elements.keyThesesText.innerHTML = '';
+            elements.keyThesesText.dataset.originalMarkdown = '';
+          }
+          return setGeneratingView(true, attempt, () => isPreparing && isCurrent());
+        }
+      });
+      if (result?.cancelled) {
+        const message = await t('processingCancelled') || 'Cancelled';
+        if (isCurrent()) showToast(message, 'success', { key: 'processingCancelled' });
+      }
     } catch (error) {
-      if (attempt !== currentAttempt) return;
+      if (!isCurrent()) return;
       logError('Error generating key theses', error);
-
       const translation = describeGenerationError(error, 'keyThesesGenerationError');
-      const message = await awaitAttempt(t(translation.key, undefined, translation.params), attempt);
-      showToast(message, 'error', translation);
-      await awaitAttempt(setGeneratingView(false, attempt), attempt);
+      const message = await t(translation.key, undefined, translation.params);
+      if (isCurrent()) showToast(message, 'error', translation);
     } finally {
       if (attempt === currentAttempt) {
         isPreparing = false;

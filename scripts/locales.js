@@ -192,6 +192,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Please enter an API key',
     apiKeySaved: 'API key saved!',
     failedToSave: 'Failed to save API key. Please try again.',
+    errorUILanguageSave: 'Could not save the interface language. Try again.',
     keyCorrupted: 'Key was corrupted, please re-enter',
     keyAlreadySaved: 'API key already saved. To change it, clear the field and enter a new key.',
     invalidKeyFormat: 'The API key contains unsupported characters. Copy the complete key from your provider.',
@@ -948,6 +949,7 @@ export const UI_LOCALES = {
     pleaseEnterDeepSeekApiKey: 'Пожалуйста, введите API-ключ DeepSeek для моделей DeepSeek',
     apiKeySaved: 'API-ключ сохранён!',
     failedToSave: 'Не удалось сохранить API-ключ. Попробуйте снова.',
+    errorUILanguageSave: 'Не удалось сохранить язык интерфейса. Повторите попытку.',
     keyCorrupted: 'Ключ повреждён, пожалуйста, введите заново',
     keyAlreadySaved: 'API-ключ уже сохранён. Чтобы изменить, очистите поле и введите новый ключ.',
     invalidKeyFormat: 'API-ключ содержит недопустимые символы. Скопируйте ключ целиком у провайдера.',
@@ -1700,6 +1702,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Будь ласка, введіть API-ключ',
     apiKeySaved: 'API-ключ збережено!',
     failedToSave: 'Не вдалося зберегти API-ключ. Спробуйте знову.',
+    errorUILanguageSave: 'Не вдалося зберегти мову інтерфейсу. Спробуйте ще раз.',
     keyCorrupted: 'Ключ пошкоджено, будь ласка, введіть заново',
     keyAlreadySaved: 'API-ключ вже збережено. Щоб змінити, очистіть поле та введіть новий ключ.',
     invalidKeyFormat: 'API-ключ містить неприпустимі символи. Скопіюйте ключ повністю в провайдера.',
@@ -2454,6 +2457,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Bitte geben Sie einen API-Schlüssel ein',
     apiKeySaved: 'API-Schlüssel gespeichert!',
     failedToSave: 'API-Schlüssel konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.',
+    errorUILanguageSave: 'Die Sprache konnte nicht gespeichert werden. Versuchen Sie es erneut.',
     keyCorrupted: 'Schlüssel wurde beschädigt, bitte erneut eingeben',
     keyAlreadySaved: 'API-Schlüssel bereits gespeichert. Zum Ändern leeren Sie das Feld und geben Sie einen neuen Schlüssel ein.',
     invalidKeyFormat: 'Der API-Schlüssel enthält unzulässige Zeichen. Kopieren Sie den vollständigen Schlüssel bei Ihrem Anbieter.',
@@ -3207,6 +3211,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Veuillez entrer une clé API',
     apiKeySaved: 'Clé API enregistrée!',
     failedToSave: 'Échec de l\'enregistrement de la clé API. Veuillez réessayer.',
+    errorUILanguageSave: 'Impossible d’enregistrer la langue de l’interface. Réessayez.',
     keyCorrupted: 'Clé corrompue, veuillez la saisir à nouveau',
     keyAlreadySaved: 'Clé API déjà enregistrée. Pour la modifier, videz le champ et entrez une nouvelle clé.',
     invalidKeyFormat: 'La clé API contient des caractères non pris en charge. Copiez la clé complète depuis votre fournisseur.',
@@ -3973,6 +3978,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Por favor ingrese una clave API',
     apiKeySaved: '¡Clave API guardada!',
     failedToSave: 'Error al guardar la clave API. Por favor intente de nuevo.',
+    errorUILanguageSave: 'No se pudo guardar el idioma de la interfaz. Vuelve a intentarlo.',
     keyCorrupted: 'Clave corrupta, por favor ingrésela de nuevo',
     keyAlreadySaved: 'Clave API ya guardada. Para cambiarla, limpie el campo e ingrese una nueva clave.',
     invalidKeyFormat: 'La clave API contiene caracteres no admitidos. Copie la clave completa de su proveedor.',
@@ -4218,7 +4224,7 @@ export const UI_LOCALES = {
     errorNoApiKey: 'Se requiere una clave API. Agregue su clave API en la configuración.',
     errorInvalidFormat: 'Formato de exportación inválido seleccionado. Elija un formato válido.',
     errorPageNotReady: 'La página no está lista. Espere a que la página se cargue completamente e intente nuevamente.',
-    errorSourcePageChanged: 'La página cambió. Abra la página que quiere guardar y vuelva a intentarlo.',
+    errorSourcePageChanged: 'La página cambió. Abre la página que quieres guardar y vuelve a intentarlo.',
     pageNotAccessible: 'No se puede extraer contenido de esta página. Abra una página web normal.',
     errorSourcePageUnavailable: "La página no está disponible en esta pestaña. Ábrela, inicia sesión o completa la verificación si es necesario y vuelve a intentarlo.",
     noContentInApiResponse: 'No hay contenido en la respuesta de la API',
@@ -4740,6 +4746,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Inserisci una chiave API',
     apiKeySaved: 'Chiave API salvata!',
     failedToSave: 'Impossibile salvare la chiave API. Riprova.',
+    errorUILanguageSave: 'Impossibile salvare la lingua dell’interfaccia. Riprova.',
     keyCorrupted: 'Chiave corrotta, inseriscila di nuovo',
     keyAlreadySaved: 'Chiave API già salvata. Per cambiarla, svuota il campo e inserisci una nuova chiave.',
     invalidKeyFormat: 'La chiave API contiene caratteri non supportati. Copia la chiave completa dal provider.',
@@ -5417,7 +5424,7 @@ export const UI_LOCALES = {
     multiPage: 'Multi-página A4',
     targetLanguage: 'Idioma alvo',
     translateImages: 'Traduzir imagens',
-    stylePreset: 'Predefinição de estilo',
+    stylePreset: 'Estilo predefinido',
     dark: 'Escuro',
     darkDefault: 'Escuro (padrão)',
     light: 'Claro',
@@ -5506,6 +5513,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'Por favor insira uma chave API',
     apiKeySaved: 'Chave API salva!',
     failedToSave: 'Falha ao salvar a chave API. Tente novamente.',
+    errorUILanguageSave: 'Não foi possível salvar o idioma da interface. Tente novamente.',
     keyCorrupted: 'Chave corrompida, insira novamente',
     keyAlreadySaved: 'Chave API já salva. Para alterá-la, limpe o campo e insira uma nova chave.',
     invalidKeyFormat: 'A chave API contém caracteres não aceitos. Copie a chave completa do provedor.',
@@ -5570,7 +5578,7 @@ export const UI_LOCALES = {
     keepOriginalOrTranslate: 'Manter original ou traduzir para o idioma selecionado',
     translateImagesHint: 'Usa Google Gemini AI para traduzir texto em imagens',
     translateImagesRequiresGoogleKey: 'Chave API do Google necessária para tradução de imagens',
-    quickStylePresets: 'Predefinições de estilo rápidas para PDF',
+    quickStylePresets: 'Estilos rápidos para PDF',
     pdfFont: 'Fonte PDF',
     pdfFontSize: 'Tamanho da fonte PDF',
     pdfBackgroundColor: 'Cor de fundo PDF',
@@ -5588,10 +5596,10 @@ export const UI_LOCALES = {
     backupDataReplace: 'Substituir os dados selecionados',
     backupImportConfirm: 'Importar',
     backupReplaceConfirm: 'Substituir',
-    backupDataAddStatsHint: 'Adiciona as entradas recentes em falta. Os totais das duas cópias não são somados.',
+    backupDataAddStatsHint: 'Adiciona os registros recentes que faltam. Os totais dos dois backups não são somados.',
     backupDataAddCacheHint: 'Adiciona novos sites. As regras dos sites existentes não mudam.',
-    backupDataAddBothHint: 'Adiciona entradas recentes em falta e novos sites. Mantém as regras existentes e não soma os totais.',
-    backupDataReplaceHint: 'Os dados atuais das secções assinaladas serão substituídos pelos do ficheiro.',
+    backupDataAddBothHint: 'Adiciona os registros recentes que faltam e os novos sites. Mantém as regras existentes e não soma os totais.',
+    backupDataReplaceHint: 'Os dados atuais das seções selecionadas serão substituídos pelos dados do arquivo.',
     includeSelectorCacheInImport: 'Importar o cache de seletores',
     exportStatsHint: 'Incluir estatísticas de uso e histórico',
     exportCacheHint: 'Incluir seletores de conteúdo salvos',
@@ -5604,12 +5612,12 @@ export const UI_LOCALES = {
     exporting: 'Exportando...',
     importing: 'Importando...',
     settingsExportedSuccessfully: 'Configurações exportadas com sucesso',
-    backupExportPartial: 'A cópia de segurança está incompleta. As definições foram incluídas.',
+    backupExportPartial: 'O backup está incompleto. As configurações foram incluídas.',
     backupExportStatisticsIncluded: 'As estatísticas e o histórico foram incluídos.',
-    backupExportCacheIncluded: 'A cache de seletores foi incluída.',
+    backupExportCacheIncluded: 'O cache de seletores foi incluído.',
     backupExportStatisticsUnreadable: 'Não foi possível ler as estatísticas e o histórico.',
-    backupExportCacheUnreadable: 'Não foi possível ler a cache de seletores.',
-    backupExportCacheLimit: 'A cache de seletores excede o limite da cópia.',
+    backupExportCacheUnreadable: 'Não foi possível ler o cache de seletores.',
+    backupExportCacheLimit: 'O cache de seletores excede o limite do backup.',
     exportFailed: 'Falha ao exportar',
     importFailed: 'Falha ao importar',
     statisticsCleared: 'Estatísticas limpas',
@@ -5698,8 +5706,8 @@ export const UI_LOCALES = {
     errorMessageTooLarge: 'A solicitação é muito grande. Selecione menos conteúdo e tente novamente.',
     errorProcessingNotStarted: 'O processamento não começou. Aguarde o fim da tarefa atual ou tente novamente.',
     errorProviderModelsLoading: 'A lista de modelos do provedor selecionado ainda está carregando. Tente novamente em instantes.',
-    statusCheckingExport: 'A verificar as definições de exportação…',
-    errorExportModelRequired: 'Selecione um modelo para o fornecedor de IA.',
+    statusCheckingExport: 'Verificando as configurações de exportação…',
+    errorExportModelRequired: 'Selecione um modelo para o provedor de IA.',
     errorBackgroundInitializationFailed: "Não foi possível inicializar a extensão. Tente a operação novamente.",
     errorImageTooLarge: "A imagem excede o limite de {maxMiB} MiB.",
     errorImageUrlBlocked: "Este URL de imagem não é permitido.",
@@ -6272,6 +6280,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: '请输入API密钥',
     apiKeySaved: 'API密钥已保存！',
     failedToSave: '保存API密钥失败。请重试。',
+    errorUILanguageSave: '无法保存界面语言。请重试。',
     keyCorrupted: '密钥已损坏，请重新输入',
     keyAlreadySaved: 'API密钥已保存。要更改，请清空字段并输入新密钥。',
     invalidKeyFormat: 'API 密钥包含不支持的字符。请从服务提供商处复制完整密钥。',
@@ -7029,6 +7038,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'APIキーを入力してください',
     apiKeySaved: 'APIキーを保存しました！',
     failedToSave: 'APIキーの保存に失敗しました。再試行してください。',
+    errorUILanguageSave: '表示言語を保存できませんでした。もう一度お試しください。',
     keyCorrupted: 'キーが破損しています。再入力してください。',
     keyAlreadySaved: 'APIキーは既に保存されています。変更するには、フィールドをクリアして新しいキーを入力してください。',
     invalidKeyFormat: 'API キーに使用できない文字が含まれています。プロバイダーからキー全体をコピーしてください。',
@@ -7103,8 +7113,8 @@ export const UI_LOCALES = {
     choosePopupTheme: 'ポップアップのテーマを選択',
     resetAllToDefault: 'スタイルを既定に戻す',
     importExportSettings: '設定のインポート/エクスポート',
-    exportSettings: '設定をエクスポート',
-    importSettings: '設定をインポート',
+    exportSettings: '設定を書き出す',
+    importSettings: '設定を取り込む',
     includeStatisticsInImport: '統計と履歴をインポートする',
     backupDataMode: '選択したデータの取り込み方法',
     backupDataAdd: '現在のデータに追加',
@@ -7574,8 +7584,8 @@ export const UI_LOCALES = {
     warningImportObject: '{setting} をスキップしました。オブジェクトが必要です。',
     warningImportBoolean: '{setting} をスキップしました。true または false が必要です。',
     warningImportLength: '{setting} をスキップしました。テキストが長すぎます（{length}、上限 {max}）。',
-    errorSettingsExportFailed: '設定をエクスポートできませんでした。',
-    errorSettingsImportFailed: '設定をインポートできませんでした。',
+    errorSettingsExportFailed: '設定を書き出せませんでした。',
+    errorSettingsImportFailed: '設定を取り込めませんでした。',
     modelTextOnly: '{model}（テキストのみ）',
     voiceStyleEasyGoing: '自然体',
     voiceStyleBright: '明るい',
@@ -7790,6 +7800,7 @@ export const UI_LOCALES = {
     pleaseEnterApiKey: 'API 키를 입력하세요',
     apiKeySaved: 'API 키가 저장되었습니다!',
     failedToSave: 'API 키 저장에 실패했습니다. 다시 시도하세요.',
+    errorUILanguageSave: '인터페이스 언어를 저장하지 못했습니다. 다시 시도하세요.',
     keyCorrupted: '키가 손상되었습니다. 다시 입력하세요.',
     keyAlreadySaved: 'API 키가 이미 저장되었습니다. 변경하려면 필드를 지우고 새 키를 입력하세요.',
     invalidKeyFormat: 'API 키에 지원되지 않는 문자가 포함되어 있습니다. 제공업체에서 전체 키를 복사하세요.',
@@ -8390,13 +8401,11 @@ export const UI_LOCALES = {
 export async function getUILanguage() {
   try {
     const result = await chrome.storage.local.get(['ui_language']);
-    if (typeof result.ui_language === 'string' && Object.hasOwn(UI_LOCALES, result.ui_language)) return result.ui_language;
+    const saved = getLocaleCode(result.ui_language);
+    if (saved) return saved;
   } catch {}
   try {
-    const browserLanguage = chrome.i18n?.getUILanguage?.() || 'en';
-    const base = browserLanguage.toLowerCase().split(/[-_]/)[0];
-    const language = base === 'uk' ? 'ua' : base;
-    return Object.hasOwn(UI_LOCALES, language) ? language : 'en';
+    return getLocaleCode(chrome.i18n?.getUILanguage?.()) || 'en';
   } catch { return 'en'; }
 }
 
@@ -8405,13 +8414,9 @@ export async function getUILanguage() {
  * @param {string} langCode - Language code
  */
 export async function setUILanguage(langCode) {
-  try {
-    await chrome.storage.local.set({ ui_language: langCode });
-  } catch (error) {
-    // Use console.error here as this is a utility module that may be imported before logging is initialized
-    // In practice, this error is rare and logging is acceptable
-    console.error('Failed to set UI language:', error);
-  }
+  const language = getLocaleCode(langCode);
+  if (!language) throw new TypeError('Unsupported UI language');
+  await chrome.storage.local.set({ ui_language: language });
 }
 
 /**
@@ -8463,14 +8468,15 @@ export function getExportFormatLabelKey(format) {
 
 /** Map stored UI language codes to language tags used by HTML and Intl. */
 export function getLocaleTag(langCode) {
-  const code = getLocaleCode(langCode);
+  const code = getLocaleCode(langCode) || 'en';
   return code === 'ua' ? 'uk' : code;
 }
 
 function getLocaleCode(langCode) {
-  const base = typeof langCode === 'string' ? langCode.toLowerCase().split(/[-_]/)[0] : 'en';
+  if (typeof langCode !== 'string') return null;
+  const base = langCode.toLowerCase().split(/[-_]/)[0];
   const code = base === 'uk' ? 'ua' : base;
-  return Object.hasOwn(UI_LOCALES, code) ? code : 'en';
+  return Object.hasOwn(UI_LOCALES, code) ? code : null;
 }
 
 /**
@@ -8480,7 +8486,7 @@ function getLocaleCode(langCode) {
  * @param {Record<string, unknown>} [params]
  */
 export function formatMessage(key, langCode, params = {}) {
-  const localeCode = getLocaleCode(langCode);
+  const localeCode = getLocaleCode(langCode) || 'en';
   const locale = UI_LOCALES[localeCode];
   const values = params && typeof params === 'object' ? params : {};
   const plural = Object.hasOwn(values, 'count') && typeof values.count === 'number' && Number.isFinite(values.count)

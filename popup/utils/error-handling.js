@@ -11,10 +11,10 @@ import { logError as originalLogError } from '../../scripts/utils/logging.js';
  * @param {Record<string, any>} [context={}] - Additional context
  * @returns {Promise<void>}
  */
-export async function sendErrorToServiceWorker(message, error, context = {}) {
+async function sendErrorToServiceWorker(message, error, context) {
   try {
     // Import sanitizeErrorForLogging for stack trace sanitization
-    const { sanitizeErrorForLogging } = await import('../../scripts/utils/security.js');
+    const { sanitizeErrorForLogging } = await import('../../scripts/utils/security/log-redaction.js');
     
     // Sanitize error before sending (removes sensitive information from stack traces)
     const sanitizedError = error ? sanitizeErrorForLogging(error) : null;
@@ -65,16 +65,15 @@ export async function sendErrorToServiceWorker(message, error, context = {}) {
 /**
  * Enhanced logError that also sends to service worker
  * @param {string} message - Error message
- * @param {Error|null} error - Error object
+ * @param {Error|null} [error] - Error object
+ * @param {Record<string, any>} [context] - Diagnostic origin and source location
  */
-export function enhancedLogError(message, error = null) {
+export function enhancedLogError(message, error = null, context = { source: 'popup.logError' }) {
   // Call original logError
   originalLogError(message, error);
   
   // Also send to service worker
-  sendErrorToServiceWorker(message, error, {
-    source: 'popup.logError'
-  });
+  void sendErrorToServiceWorker(message, error, context);
 }
 
 /**
@@ -88,24 +87,14 @@ export function initGlobalErrorHandlers() {
     const errorMessage = `Global error handler caught error: ${event.message || 'Unknown error'}`;
     
     try {
-      // Use enhancedLogError (defined in this module)
-      enhancedLogError(errorMessage, event.error);
-      if (event.filename || event.lineno) {
-        enhancedLogError('Error location', new Error(`File: ${event.filename || 'unknown'}, Line: ${event.lineno || 'unknown'}, Col: ${event.colno || 'unknown'}`));
-      }
+      enhancedLogError(errorMessage, event.error, {
+        source: 'popup.globalError', filename: event.filename, lineno: event.lineno, colno: event.colno
+      });
     } catch (loggingError) {
       // Ultimate fallback if even error logging fails
       console.error('[ClipAIble] popup.js:', errorMessage, event.error, event.filename, event.lineno);
       console.error('[ClipAIble] Failed to log error:', loggingError);
     }
-    
-    // Always try to send to service worker for centralized logging
-    sendErrorToServiceWorker(errorMessage, event.error, {
-      source: 'popup.globalError',
-      filename: event.filename,
-      lineno: event.lineno,
-      colno: event.colno
-    });
   });
 
   // Global error handler for unhandled promise rejections
@@ -117,18 +106,12 @@ export function initGlobalErrorHandlers() {
       : new Error(String(event.reason));
     
     try {
-      // Use enhancedLogError (defined in this module)
-      enhancedLogError(errorMessage, error);
+      enhancedLogError(errorMessage, error, { source: 'popup.unhandledRejection' });
     } catch (loggingError) {
       // Ultimate fallback if even error logging fails
       console.error('[ClipAIble] popup.js:', errorMessage, event.reason);
       console.error('[ClipAIble] Failed to log rejection:', loggingError);
     }
-    
-    // Always try to send to service worker for centralized logging
-    sendErrorToServiceWorker(errorMessage, error, {
-      source: 'popup.unhandledRejection'
-    });
   });
 }
 

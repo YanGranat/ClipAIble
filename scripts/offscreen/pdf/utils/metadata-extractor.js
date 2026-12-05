@@ -4,15 +4,14 @@
 import { log, logWarn } from '../../../utils/logging.js';
 import { shouldIgnoreMetadataTitle } from './title-extractor.js';
 import { parsePdfDate } from './date-parser.js';
-import { isAnonymousAuthor, cleanAuthor } from '../../../utils/author-validator.js';
+import { cleanAuthor } from '../../../utils/author-validator.js';
 
 /**
  * Extract metadata from PDF document
  * @param {{getMetadata: function(): Promise<{info?: {Title?: string, Author?: string, CreationDate?: string, ModDate?: string}}>}} pdf - PDF.js document object
  * @param {{signal?: AbortSignal}} [options] - Owned cancellation
  * @returns {Promise<{title: string, author: string, publishDate: string}>} Extracted metadata
- * @throws {Error} If metadata extraction timeout (10s)
- * @throws {Error} If PDF metadata retrieval fails
+ * @throws If the request was canceled.
  */
 export async function extractPdfMetadata(pdf, { signal } = {}) {
   let title = '';
@@ -63,11 +62,7 @@ export async function extractPdfMetadata(pdf, { signal } = {}) {
         }
       }
       
-      if (metadata.info.CreationDate) {
-        publishDate = parsePdfDate(metadata.info.CreationDate);
-      } else if (metadata.info.ModDate) {
-        publishDate = parsePdfDate(metadata.info.ModDate);
-      }
+      publishDate = parsePdfDate(metadata.info.CreationDate) || parsePdfDate(metadata.info.ModDate);
     }
     
     log('[PDF v3] Metadata extracted', { title, author, publishDate });

@@ -1,58 +1,16 @@
 // @ts-check
 // Popup script for ClipAIble extension
 //
-/**
- * @typedef {Window & {
- *   uiModule?: Object;
- *   statsModule?: Object;
- *   settingsModule?: Object;
- *   coreModule?: Object;
- *   handlersModule?: Object;
- *   themeChangeListener?: (e: MediaQueryListEvent) => void;
- * }} WindowWithModules
- */
-//
-// UI VISIBILITY MANAGEMENT STRUCTURE:
-// ====================================
-// 1. updateOutputFormatUI() - MASTER FUNCTION
-//    - Called when output format changes (PDF/EPUB/FB2/Markdown/Audio)
-//    - Handles format-specific visibility (PDF style, audio fields, TOC/abstract)
-//    - Calls updateAudioProviderUI() if format is 'audio'
-//    - Calls updateTranslationVisibility() for translation settings
-//
-// 2. updateAudioProviderUI() - AUDIO PROVIDER FUNCTION
-//    - Called when audio provider changes OR when format changes to 'audio'
-//    - Shows/hides provider-specific fields (API keys, models, voices, etc.)
-//    - Safety check: hides all audio fields if format is not 'audio'
-//
-// 3. hideAllAudioFields() - CENTRALIZED HIDING FUNCTION
-//    - Hides ALL audio-related fields (provider selector, API keys, settings)
-//    - Used when format is not 'audio' (PDF/EPUB/FB2/Markdown)
-//    - Ensures consistency - no audio fields visible for non-audio formats
-//
-// 4. updateTranslationVisibility() - TRANSLATION FUNCTION
-//    - Shows/hides translation-related UI (image translation, Google API key)
-//    - Hides image translation for audio format
-//
-// IMPORTANT RULES:
-// - updateOutputFormatUI() must be called LAST in loadSettings() (it's the master function)
-// - updateAudioProviderUI() should NOT be called directly in loadSettings() (called by updateOutputFormatUI)
-// - hideAllAudioFields() is called as final safety check after updateOutputFormatUI()
-// - All audio fields must be hidden when format is not 'audio' (no exceptions)
-
-log('[ClipAIble Popup] Starting imports', { timestamp: Date.now() });
-
-import { encryptApiKey, decryptApiKey, maskApiKey, isEncrypted, isMaskedKey } from '../scripts/utils/encryption.js';
-import { t, tSync, getUILanguage, setUILanguage, UI_LOCALES } from '../scripts/locales.js';
+import { encryptApiKey, decryptApiKey, maskApiKey } from '../scripts/utils/encryption.js';
+import { t, getUILanguage, setUILanguage, UI_LOCALES } from '../scripts/locales.js';
 import { hasPrivacyConsent } from '../scripts/privacy-consent.js';
 import { showPrivacyConsent } from './utils/privacy-consent.js';
 import { log, logWarn, logDebug } from '../scripts/utils/logging.js';
 import { enhancedLogError, initGlobalErrorHandlers } from './utils/error-handling.js';
 import { initPdfFileSelectionHandler } from './utils/pdf-dialog.js';
 import { CONFIG } from '../scripts/utils/config.js';
-import { getProviderFromModel } from '../scripts/api/index.js';
-import { detectVideoPlatform } from '../scripts/utils/video.js';
-import { sanitizeMarkdownHtml } from '../scripts/utils/html.js';
+import { getModelProvider as getProviderFromModel } from '../scripts/utils/model-catalog.js';
+import { markdownToHtml, sanitizeMarkdownHtml } from '../scripts/utils/html.js';
 import { initUI } from './ui.js';
 import { initCustomSelect } from './utils/custom-select.js';
 import { initStats } from './stats.js';
@@ -60,11 +18,10 @@ import { initSettings } from './settings.js';
 import { initCore } from './core.js';
 import { initHandlers } from './handlers.js';
 import { initializeDOMElements, initializeModules, finalizeInitialization } from './utils/init-helpers.js';
-import { groupDependencies } from './utils/dependencies.js';
 import { STORAGE_KEYS, DEFAULT_STYLES, STYLE_PRESETS, ELEMENT_IDS } from './constants.js';
-import { getElement, setElementDisplay, setElementGroupDisplay, setDisplayForIds } from './utils/dom-helpers.js';
-import { markdownToHtml, formatTime, escapeHtml } from './utils/format-helpers.js';
-import { debouncedSaveSettings, saveAudioVoice } from './utils/settings-helpers.js';
+import { getElement, setElementDisplay, setElementGroupDisplay, setDisplayForIds, renderFontSelection } from './utils/dom-helpers.js';
+import { formatTime } from './utils/format-helpers.js';
+import { debouncedSaveSettings } from './utils/settings-helpers.js';
 
 import { startTimerDisplay, stopTimerDisplay } from './utils/timer-helpers.js';
 
@@ -117,7 +74,6 @@ function connectPopupOpenPort() {
 // Module references (replaces window.*Module pattern)
 let uiModuleRef = null;
 let statsModuleRef = null;
-let settingsModuleRef = null;
 
 // Use enhanced logError that also sends to service worker
 // Must be defined before initGlobalErrorHandlers() which uses it
@@ -131,139 +87,8 @@ initPdfFileSelectionHandler();
 
 
 // DOM Elements
-const elements = {
-  apiProviderSelect: null,
-  apiKey: null,
-  apiKeyLabel: null,
-  apiKeyInputGroup: null,
-  toggleApiKey: null,
-  claudeApiKey: null,
-  toggleClaudeApiKey: null,
-  geminiApiKey: null,
-  toggleGeminiApiKey: null,
-  googleApiKey: null,
-  toggleGoogleApiKey: null,
-  googleApiGroup: null,
-  saveGoogleApiKey: null,
-  saveApiKey: null,
-  savePdfBtn: null,
-  saveIcon: null,
-  saveText: null,
-  mainFormatSelect: null,
-  cancelBtn: null,
-  generateSummaryBtn: null,
-  summaryContainer: null,
-  summaryToggle: null,
-  summaryContent: null,
-  summaryText: null,
-  summaryCopyBtn: null,
-  summaryDownloadBtn: null,
-  summaryCloseBtn: null,
-  generateKeyThesesBtn: null,
-  keyThesesContainer: null,
-  keyThesesToggle: null,
-  keyThesesContent: null,
-  keyThesesText: null,
-  keyThesesCopyBtn: null,
-  keyThesesDownloadBtn: null,
-  keyThesesCloseBtn: null,
-  toggleSettings: null,
-  settingsPanel: null,
-  toggleStats: null,
-  statsPanel: null,
-  modeSelect: null,
-  pdfOcrLanguage: null,
-  pdfOcrLanguageGroup: null,
-  modeHint: null,
-  useCache: null,
-  useCacheGroup: null,
-  modelSelect: null,
-  addModelBtn: null,
-  customModelDropdown: null,
-  customModelOptions: null,
-  addModelDialog: null,
-  addModelInput: null,
-  addModelConfirm: null,
-  addModelCancel: null,
-  outputFormat: null,
-  generateToc: null,
-  generateAbstract: null,
-  pageMode: null,
-  pageModeGroup: null,
-  languageSelect: null,
-  translateImages: null,
-  translateImagesGroup: null,
-  stylePreset: null,
-  fontFamily: null,
-  fontFamilyContainer: null,
-  fontFamilyTrigger: null,
-  fontFamilyValue: null,
-  fontFamilyOptions: null,
-  fontSize: null,
-  bgColor: null,
-  bgColorText: null,
-  textColor: null,
-  textColorText: null,
-  headingColor: null,
-  headingColorText: null,
-  linkColor: null,
-  linkColorText: null,
-  resetStylesBtn: null,
-  clearStatsBtn: null,
-  clearCacheBtn: null,
-  enableCache: null,
-  enableStats: null,
-  exportSettingsBtn: null,
-  importSettingsBtn: null,
-  importFileInput: null,
-  statusDot: null,
-  statusText: null,
-  progressContainer: null,
-  progressBar: null,
-  progressText: null,
-  themeSelect: null,
-  uiLanguageSelect: null,
-  audioProvider: null,
-  audioProviderGroup: null,
-  elevenlabsApiKey: null,
-  toggleElevenlabsApiKey: null,
-  saveElevenlabsApiKey: null,
-  elevenlabsApiKeyGroup: null,
-  elevenlabsModel: null,
-  elevenlabsModelGroup: null,
-  elevenlabsFormat: null,
-  elevenlabsFormatGroup: null,
-  qwenApiKey: null,
-  qwenModel: null,
-  qwenModelGroup: null,
-  qwenWorkspaceId: null,
-  qwenWorkspaceGroup: null,
-  qwenRegion: null,
-  qwenRegionGroup: null,
-  toggleQwenApiKey: null,
-  saveQwenApiKey: null,
-  qwenApiKeyGroup: null,
-  respeecherApiKey: null,
-  toggleRespeecherApiKey: null,
-  saveRespeecherApiKey: null,
-  respeecherApiKeyGroup: null,
-  respeecherAdvancedGroup: null,
-  respeecherTemperature: null,
-  respeecherTemperatureValue: null,
-  respeecherRepetitionPenalty: null,
-  respeecherRepetitionPenaltyValue: null,
-  respeecherTopP: null,
-  respeecherTopPValue: null,
-  googleTtsApiKey: null,
-  toggleGoogleTtsApiKey: null,
-  saveGoogleTtsApiKey: null,
-  googleTtsApiKeyGroup: null,
-  audioVoice: null,
-  audioVoiceGroup: null,
-  audioSpeed: null,
-  audioSpeedGroup: null,
-  audioSpeedValue: null
-};
+/** @type {Record<string, HTMLElement | null>} */
+const elements = {};
 
 // State polling timeout
 const statePollingTimeoutRef = { current: null };
@@ -273,7 +98,7 @@ const timerIntervalRef = { current: null };
 
 // Current start time from background (persists across popup reopens)
 const currentStartTimeRef = { current: null };
-let audioVoiceMap = {};
+const audioVoiceMap = {};
 
 // State references for core module
 const stateRefs = {
@@ -306,10 +131,6 @@ function stopTimerDisplayLocal() {
 }
 
 
-function saveAudioVoiceLocal(provider, voice) {
-  return saveAudioVoice(provider, voice, audioVoiceMap);
-}
-
 function applyLocalization() {
   return uiModuleRef.applyLocalization();
 }
@@ -341,8 +162,7 @@ async function initPopup() {
       });
     });
     
-    // Group dependencies for cleaner module initialization
-    const groupedDeps = groupDependencies({
+    const modules = initializeModules({
       elements,
       formatTime,
       startTimerDisplay: startTimerDisplayLocal,
@@ -357,11 +177,9 @@ async function initPopup() {
       DEFAULT_STYLES,
       STYLE_PRESETS,
       debouncedSaveSettings,
-      saveAudioVoice: saveAudioVoiceLocal,
       setCustomSelectValue,
       applyTheme,
       markdownToHtml,
-      escapeHtml,
       audioVoiceMap,
       t,
       getUILanguage,
@@ -380,7 +198,6 @@ async function initPopup() {
       maskApiKey,
       encryptApiKey,
       getProviderFromModel,
-      detectVideoPlatform,
       sanitizeMarkdownHtml,
       CONFIG,
       stateRefs,
@@ -391,106 +208,40 @@ async function initPopup() {
       initHandlers
     });
     
-    // Initialize all modules with grouped dependencies
-    const modules = /** @type {any} */ (initializeModules)(groupedDeps);
-    
     // Publish delegates before loading settings or installing their consumers.
     uiModuleRef = modules.uiModule;
     statsModuleRef = modules.statsModule;
-    settingsModuleRef = modules.settingsModule;
     await finalizeInitialization(modules, initAllCustomSelects, setCustomSelectValue);
     
     log('popup.js: init() completed successfully');
   } catch (error) {
-    // Use logError for centralized logging (console.error is redundant here)
-    logError('CRITICAL: init() failed completely', error);
-    // Show error to user
-    const statusText = document.getElementById(ELEMENT_IDS.STATUS_TEXT);
-    if (statusText) {
-      const errorText = await t('errorCheckConsole');
-      statusText.textContent = errorText;
-    }
+    await showInitializationError(error);
+  }
+}
+
+async function showInitializationError(error) {
+  logError('Popup initialization failed', error);
+  const status = document.getElementById(ELEMENT_IDS.STATUS_TEXT);
+  const message = await t('errorCheckConsole');
+  if (status) {
+    status.removeAttribute('data-i18n');
+    status.textContent = message;
+  }
+  document.querySelector('.status-dot')?.classList.add('error');
+  for (const button of document.querySelectorAll('#savePdfBtn, #generateSummaryBtn, #generateKeyThesesBtn')) {
+    if (button instanceof HTMLButtonElement) button.disabled = true;
   }
 }
 
 
-// Set custom font select value programmatically
 function setCustomSelectValue(value) {
-  if (!elements.fontFamilyOptions || !elements.fontFamilyValue) {
-    logWarn('setCustomSelectValue: elements not initialized', { 
-      hasOptions: !!elements.fontFamilyOptions, 
-      hasValue: !!elements.fontFamilyValue 
-    });
-    return;
-  }
-  
-  const options = elements.fontFamilyOptions.querySelectorAll('.custom-select-option');
-  let found = false;
-  const compareValue = (value || '').trim();
-  
-  logDebug('setCustomSelectValue: setting font family', { 
-    value, 
-    compareValue, 
-    optionsCount: options.length,
-    availableValues: Array.from(options).map(o => ({ value: o.dataset.value || '', text: o.textContent }))
-  });
-  
-  options.forEach(opt => {
-    opt.classList.remove('selected');
-    // Match by exact value or empty string for default
-    const optValue = (opt.dataset.value || '').trim();
-    if (optValue === compareValue) {
-      opt.classList.add('selected');
-      const optionText = opt.textContent || '';
-      elements.fontFamilyValue.textContent = optionText;
-      logDebug('setCustomSelectValue: found matching option', { 
-        optValue, 
-        optionText,
-        hasFontClass: opt.classList.length > 1
-      });
-      
-      // Apply font family style if option has font class
-      if (opt.classList.contains('font-segoe-ui')) {
-        elements.fontFamilyValue.style.fontFamily = 'Segoe UI, sans-serif';
-      } else if (opt.classList.contains('font-arial')) {
-        elements.fontFamilyValue.style.fontFamily = 'Arial, sans-serif';
-      } else if (opt.classList.contains('font-georgia')) {
-        elements.fontFamilyValue.style.fontFamily = 'Georgia, serif';
-      } else if (opt.classList.contains('font-times-new-roman')) {
-        elements.fontFamilyValue.style.fontFamily = 'Times New Roman, serif';
-      } else if (opt.classList.contains('font-verdana')) {
-        elements.fontFamilyValue.style.fontFamily = 'Verdana, sans-serif';
-      } else if (opt.classList.contains('font-tahoma')) {
-        elements.fontFamilyValue.style.fontFamily = 'Tahoma, sans-serif';
-      } else if (opt.classList.contains('font-trebuchet-ms')) {
-        elements.fontFamilyValue.style.fontFamily = 'Trebuchet MS, sans-serif';
-      } else {
-        elements.fontFamilyValue.style.fontFamily = opt.style.fontFamily || '';
-      }
-      found = true;
-    }
-  });
-  
-  // If value not found, reset to default
-  if (!found && value) {
-    logWarn('setCustomSelectValue: font family value not found', { 
-      value, 
-      compareValue,
-      availableValues: Array.from(options).map(o => ({ value: o.dataset.value || '', text: o.textContent }))
-    });
-    // Reset to default
-    setCustomSelectValue('');
-  } else if (!found && !value) {
-    // Empty value is default - this is OK
-    logDebug('setCustomSelectValue: setting to default (empty value)');
-  }
+  renderFontSelection(elements, value);
 }
 
 // Universal function to convert native select to custom-select
 // Initialize all custom selects
 function initAllCustomSelects() {
   // List of select IDs to convert (excluding modelSelect which has its own custom dropdown)
-  // outputFormat is hidden (moved to main screen as mainFormatSelect)
   const selectIds = [
     'apiProviderSelect',
     'modeSelect',
@@ -542,19 +293,14 @@ function showToast(message, type = 'success', translation = null) {
   return uiModuleRef.showToast(message, type, translation);
 }
 
-// Best-effort: explicitly disconnect popup port on close.
 window.addEventListener('beforeunload', () => {
   try {
     popupOpenPort?.disconnect();
   } catch {
-    // Ignore errors on unload.
+    // Chrome may already have closed the port.
   } finally {
     popupOpenPort = null;
   }
-});
-
-// Cleanup timers on popup close
-window.addEventListener('beforeunload', () => {
   if (statePollingTimeoutRef.current) {
     clearTimeout(statePollingTimeoutRef.current);
     statePollingTimeoutRef.current = null;
@@ -569,41 +315,12 @@ function loadAndDisplayStats() {
   return statsModuleRef.loadAndDisplayStats();
 }
 
-// Initialize when DOM is ready
-// For ES modules, DOM might already be loaded when script executes
+function startPopup() {
+  void init().catch(showInitializationError);
+}
+
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => {
-    init().catch(error => {
-      // Use logError for centralized logging with fallback
-      try {
-        if (typeof logError === 'function') {
-          logError('init() failed after DOMContentLoaded', error);
-        } else {
-          // Fallback if logError is not yet available
-          console.error('[ClipAIble] popup.js: init() failed after DOMContentLoaded', error);
-        }
-      } catch (loggingError) {
-        // Ultimate fallback if even error logging fails
-        console.error('[ClipAIble] popup.js: init() failed after DOMContentLoaded', error);
-        console.error('[ClipAIble] Failed to log init error:', loggingError);
-      }
-    });
-  });
+  document.addEventListener('DOMContentLoaded', startPopup, { once: true });
 } else {
-  // DOM is already loaded, call init immediately
-  init().catch(error => {
-    // Use logError for centralized logging with fallback
-    try {
-      if (typeof logError === 'function') {
-        logError('init() failed immediately', error);
-      } else {
-        // Fallback if logError is not yet available
-        console.error('[ClipAIble] popup.js: init() failed immediately', error);
-      }
-    } catch (loggingError) {
-      // Ultimate fallback if even error logging fails
-      console.error('[ClipAIble] popup.js: init() failed immediately', error);
-      console.error('[ClipAIble] Failed to log init error:', loggingError);
-    }
-  });
+  startPopup();
 }

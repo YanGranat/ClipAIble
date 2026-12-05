@@ -19,7 +19,7 @@ vi.mock('../../scripts/api/pdf-operation-storage.js', () => ({
 }));
 
 import { parsePdfDocument } from '../../scripts/offscreen/pdf/utils/pdf-parser.js';
-import { handleGetVoices, handleGetStoredVoices, handleRenderAllPdfPages, handleGetPdfMetadata } from '../../scripts/offscreen/message-handlers.js';
+import { handleRenderAllPdfPages, handleGetPdfMetadata } from '../../scripts/offscreen/message-handlers.js';
 import { loadPdfDocument, destroyPdfDocument } from '../../scripts/offscreen/pdf/core/pdf-loader.js';
 
 describe('PDF loading options', () => {
@@ -103,32 +103,4 @@ describe('PDF loading options', () => {
         translationKey: 'errorPdfRenderFailed', translationParams: {} }] });
       expect(destroyPdfDocument).toHaveBeenCalledExactlyOnceWith(pdf);
     });
-});
-
-describe('Voice metadata requests', () => {
-  it.each([handleGetVoices, handleGetStoredVoices])('uses the worker returned by initialization', async handler => {
-    const worker = {};
-    const init = vi.fn(async () => worker);
-    const get = vi.fn(async () => []);
-    const reply = vi.fn();
-    await expect(handler('request', init, get, null, reply)).resolves.toBeUndefined();
-    expect(init).toHaveBeenCalledOnce();
-    expect(get).toHaveBeenCalledWith(worker);
-    expect(reply).toHaveBeenCalledWith({ success: true, voices: [] });
-  });
-
-  it.each([handleGetVoices, handleGetStoredVoices])('reuses an existing worker', async handler => {
-    const worker = {};
-    const init = vi.fn();
-    const get = vi.fn(async () => []);
-    await handler('request', init, get, worker, vi.fn());
-    expect(init).not.toHaveBeenCalled();
-    expect(get).toHaveBeenCalledWith(worker);
-  });
-
-  it.each([handleGetVoices, handleGetStoredVoices])('rejects unavailable worker initialization', async handler => {
-    const get = vi.fn();
-    await expect(handler('request', async () => null, get, null, vi.fn())).rejects.toThrow('TTS Worker is not available');
-    expect(get).not.toHaveBeenCalled();
-  });
 });

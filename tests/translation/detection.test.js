@@ -11,17 +11,6 @@ vi.mock('../../scripts/utils/logging.js', () => ({
   logDebug: vi.fn()
 }));
 
-vi.mock('../../scripts/api/index.js', () => ({
-  resolveAIProvider: vi.fn((model, provider) => provider === undefined ? (model.includes('claude') ? 'claude' : model.includes('gemini') ? 'gemini' : 'openai') : provider),
-  getProviderFromModel: vi.fn((model) => {
-    if (model.includes('gpt') || model.includes('o1')) return 'openai';
-    if (model.includes('claude')) return 'claude';
-    if (model.includes('gemini')) return 'gemini';
-    return 'openai';
-  }),
-  parseModelConfig: vi.fn((model) => ({ modelName: model }))
-}));
-
 vi.mock('../../scripts/utils/encryption.js', () => ({
   getDecryptedKeyCached: vi.fn(async (key, provider) => key)
 }));
@@ -36,6 +25,7 @@ global.fetch = vi.fn();
 describe('translation/detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    chrome.i18n = { ...chrome.i18n, detectLanguage: vi.fn() };
   });
 
   describe('detectContentLanguage', () => {
@@ -53,6 +43,28 @@ describe('translation/detection', () => {
       
       // Should use character-based detection (offline)
       expect(result).toBe('ru');
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('uses a reliable browser classification and normalizes legacy language tags', async () => {
+      chrome.i18n.detectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'iw', percentage: 100 }] });
+      const content = [{ type: 'paragraph', text: 'A locally detected sample.' }];
+      await expect(detectContentLanguage(content, '', 'gpt-4')).resolves.toBe('he');
+      expect(chrome.i18n.detectLanguage).toHaveBeenCalledWith('A locally detected sample.');
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([[false, 'de'], [true, 'und']])('keeps the fallback for browser result %s, %s', async (isReliable, language) => {
+      chrome.i18n.detectLanguage.mockResolvedValue({ isReliable, languages: [{ language, percentage: 100 }] });
+      await expect(detectContentLanguage([{ text: 'The sample is written in English.' }], '', 'gpt-4')).resolves.toBe('en');
+    });
+
+    it('checks the asynchronous owner before any local or paid language detection', async () => {
+      const owner = new AbortController();
+      const reason = new DOMException('Cancelled', 'AbortError');
+      const checkCancelled = async () => { await Promise.resolve(); owner.abort(reason); };
+      await expect(detectContentLanguage([{ text: 'A sample.' }], '', 'gpt-4', { signal: owner.signal, checkCancelled })).rejects.toBe(reason);
+      expect(chrome.i18n.detectLanguage).not.toHaveBeenCalled();
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
@@ -153,7 +165,7 @@ describe('translation/detection', () => {
         { type: 'paragraph', text: 'Привет мир '.repeat(20) }
       ];
 
-      global.fetch.mockRejectedValueOnce(new Error('Network error'));
+      global.fetch.mockResolvedValueOnce(new Response('Unavailable', { status: 403 }));
 
       const result = await detectContentLanguage(content, 'test-key', 'gpt-4');
       

@@ -11,12 +11,20 @@ function inlineMarkdown(text, sourceUrl, depth = 0) {
       output += escapeText(text[index + 1]); index += 2; continue;
     }
     if (char === '`') {
-      const delimiter = text.slice(index).match(/^`+/)[0];
-      const close = text.indexOf(delimiter, index + delimiter.length);
-      if (close >= 0) {
-        output += `<code>${escapeText(text.slice(index + delimiter.length, close))}</code>`;
-        index = close + delimiter.length; continue;
+      const runs = /`+/g;
+      runs.lastIndex = index;
+      const opening = runs.exec(text)[0];
+      const contentStart = runs.lastIndex;
+      let closing = runs.exec(text);
+      while (closing && closing[0].length !== opening.length) closing = runs.exec(text);
+      if (closing) {
+        const value = text.slice(contentStart, closing.index);
+        const code = value.startsWith(' ') && value.endsWith(' ') && /[^ ]/.test(value) ? value.slice(1, -1) : value;
+        output += `<code>${escapeText(code)}</code>`;
+        index = runs.lastIndex; continue;
       }
+      output += opening;
+      index = contentStart; continue;
     }
     if (char === '[') {
       const closeLabel = text.indexOf('](', index + 1);
@@ -124,23 +132,25 @@ function boundaryCharacter(value, last = false) {
   return Array.from(value).at(last ? -1 : 0) || '';
 }
 
-function formattingAtEdge(node, last = false) {
+function formatAtEdge(node, last = false) {
   let current = node;
   const value = flattenedText(node, true);
-  if (!value || /\s/u.test(boundaryCharacter(value, last))) return false;
   while (typeof current !== 'string') {
-    if (['strong', 'b', 'em', 'i', 's', 'del'].includes(current.name)) return true;
-    if (['a', 'code', 'br'].includes(current.name)) return false;
+    if (current.name === 'code') return 'code';
+    if (['strong', 'b', 'em', 'i', 's', 'del'].includes(current.name)) {
+      return value && !/\s/u.test(boundaryCharacter(value, last)) ? 'emphasis' : '';
+    }
+    if (['a', 'br'].includes(current.name)) return '';
     const children = last ? [...current.children].reverse() : current.children;
     current = children.find(child => flattenedText(child, true));
-    if (current === undefined) return false;
+    if (current === undefined) return '';
   }
-  return false;
+  return '';
 }
 
-function inlineContexts(children, outer = { before: '', after: '', beforeFormatting: false, afterFormatting: false }) {
+function inlineContexts(children, outer = { before: '', after: '', beforeFormatting: '', afterFormatting: '' }) {
   const texts = children.map(child => flattenedText(child, true));
-  const contexts = texts.map(() => ({ before: '', after: '', beforeFormatting: false, afterFormatting: false }));
+  const contexts = texts.map(() => ({ before: '', after: '', beforeFormatting: '', afterFormatting: '' }));
   let previous = outer.before;
   let previousFormatting = outer.beforeFormatting;
   for (let index = 0; index < texts.length; index++) {
@@ -148,7 +158,7 @@ function inlineContexts(children, outer = { before: '', after: '', beforeFormatt
     contexts[index].beforeFormatting = previousFormatting;
     if (texts[index]) {
       previous = boundaryCharacter(texts[index], true);
-      previousFormatting = formattingAtEdge(children[index], true);
+      previousFormatting = formatAtEdge(children[index], true);
     }
   }
   let next = outer.after;
@@ -158,7 +168,7 @@ function inlineContexts(children, outer = { before: '', after: '', beforeFormatt
     contexts[index].afterFormatting = nextFormatting;
     if (texts[index]) {
       next = boundaryCharacter(texts[index]);
-      nextFormatting = formattingAtEdge(children[index]);
+      nextFormatting = formatAtEdge(children[index]);
     }
   }
   return contexts;
@@ -214,10 +224,24 @@ export function richMarkdown(value, sourceUrl = '') {
     }
     return output.join('\n');
   };
-  const renderContent = (node, depth = 0, context = { before: '', after: '', beforeFormatting: false, afterFormatting: false }) => {
+  const renderContent = (node, depth = 0, context = { before: '', after: '', beforeFormatting: '', afterFormatting: '' }) => {
     if (typeof node === 'string') return markdownText(node);
     if (depth > 64) return flattenedText(node);
     if (node.name === 'ul' || node.name === 'ol') return '\n\n' + renderList(node, '', depth) + '\n\n';
+    if (node.name === 'code') {
+      const code = flattenedText(node, true).replace(/\r\n?|\n/g, ' ');
+      if (!code) return '';
+      // Adjacent code spans would merge their Markdown delimiters into one run.
+      if (context.beforeFormatting === 'code' || context.afterFormatting === 'code') {
+        return `<code>${escapeText(code)}</code>`;
+      }
+      let delimiterLength = 1;
+      for (const run of code.matchAll(/`+/g)) delimiterLength = Math.max(delimiterLength, run[0].length + 1);
+      const marker = '`'.repeat(delimiterLength);
+      const padded = code.startsWith('`') || code.endsWith('`') ||
+        (code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code));
+      return padded ? `${marker} ${code} ${marker}` : `${marker}${code}${marker}`;
+    }
     const block = ['p', 'blockquote', 'tr', 'li', 'pre'].includes(node.name) || /^h[1-6]$/.test(node.name);
     const contexts = inlineContexts(node.children, block ? undefined : context);
     const inner = node.children.map((child, index) => render(child, depth + 1, contexts[index])).join('');
@@ -234,16 +258,11 @@ export function richMarkdown(value, sourceUrl = '') {
       const canOpen = !punctuation(boundaryCharacter(value)) || whitespace(left) || punctuation(left);
       const canClose = !punctuation(boundaryCharacter(value, true)) || whitespace(right) || punctuation(right);
       const nestedDelimiter = value.startsWith(marker[0]) || value.endsWith(marker[0]);
-      const joinedDelimiter = (!leading && context.beforeFormatting) || (!trailing && context.afterFormatting);
+      const joinedDelimiter = (!leading && context.beforeFormatting === 'emphasis') ||
+        (!trailing && context.afterFormatting === 'emphasis');
       const tag = marker === '**' ? 'strong' : marker === '*' ? 'em' : 's';
       const formatted = canOpen && canClose && !nestedDelimiter && !joinedDelimiter ? `${marker}${value}${marker}` : `<${tag}>${value}</${tag}>`;
       return leading + formatted + trailing;
-    }
-    if (node.name === 'code') {
-      const code = node.children.map(child => typeof child === 'string' ? decodeEntities(child) : render(child, depth)).join('');
-      const runs = code.match(/`+/g) || [];
-      const marker = '`'.repeat(Math.max(1, ...runs.map(run => run.length + 1)));
-      return `${marker}${code}${marker}`;
     }
     if (node.name === 'pre') return '\n\n' + inner + '\n\n';
     if (node.name === 'sup' || node.name === 'sub') return `<${node.name}>${inner}</${node.name}>`;
@@ -264,7 +283,7 @@ export function richMarkdown(value, sourceUrl = '') {
     if (['p', 'blockquote', 'tr'].includes(node.name)) return '\n' + inner + '\n';
     return inner;
   };
-  const render = (node, depth = 0, context = { before: '', after: '', beforeFormatting: false, afterFormatting: false }) =>
+  const render = (node, depth = 0, context = { before: '', after: '', beforeFormatting: '', afterFormatting: '' }) =>
     typeof node === 'string' ? markdownText(node) : renderAnchor(node) + renderContent(node, depth, context);
   return render(root).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }

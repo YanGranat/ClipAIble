@@ -8,10 +8,9 @@ Enregistrez des articles web au format PDF, EPUB, FB2, Markdown ou audio.
 
 1. Ouvrez un article, une vidéo prise en charge ou un PDF.
 2. Cliquez sur ClipAIble dans la barre d’outils de Chrome.
+   À la première ouverture, lisez l’avis sur le traitement des données et sélectionnez **Accepter et continuer**.
 3. Choisissez le format de sortie et le mode d’extraction.
 4. Cliquez sur **Enregistrer**.
-
-À la première ouverture, lisez l’avis sur le traitement des données et sélectionnez **Accepter et continuer**.
 
 Le menu contextuel de la page propose aussi des actions d’enregistrement. Pour les PDF locaux, autorisez l’accès aux fichiers dans les paramètres de l’extension Chrome ou sélectionnez le fichier correspondant lorsque cela vous est demandé. Gardez le panneau de l’extension ouvert si une sélection de fichier est nécessaire.
 

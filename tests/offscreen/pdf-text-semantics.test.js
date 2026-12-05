@@ -5,7 +5,7 @@ import { findRunningMargins, isRunningMargin } from '../../scripts/offscreen/pdf
 import { joinPdfText } from '../../scripts/offscreen/pdf/utils/text-join.js';
 import { shouldMergeParagraphs, mergeCrossPageParagraphs } from '../../scripts/offscreen/pdf/processors/cross-page.js';
 import { CROSS_PAGE_BREAK_MARKER } from '../../scripts/offscreen/pdf/constants.js';
-vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn(), logToServiceWorker: vi.fn() }));
+vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn() }));
 
 it('does not infer bold from the length of a regular text run', () => {
   const items = transformTextItems([...Array.from({ length: 30 }, () => ({ str: 'Body', width: 24, fontName: 'body', transform: [12, 0, 0, 12, 50, 100] })),

@@ -2,8 +2,9 @@
 // Summary management module
 // Handles summary generation, display, and user interactions
 
-import { isProviderModelReady, resolveProviderApiKey } from '../utils/settings-helpers.js';
-import { createGenerationErrorPresenter, createGenerationResponseError, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
+import { startPanelGeneration } from './generation-request.js';
+import { downloadResultMarkdown, getResultMarkdown, setResultExpanded } from '../utils/generation-result.js';
+import { createGenerationErrorPresenter, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
 
 /**
  * Initialize summary module
@@ -18,10 +19,8 @@ import { createGenerationErrorPresenter, createGenerationResponseError, createGe
  * @param {Function} deps.showToast - Show toast notification function
  * @param {Function} deps.decryptApiKey - Decrypt API key function
  * @param {Function} deps.getProviderFromModel - Get provider from model function
- * @param {Function} deps.detectVideoPlatform - Detect video platform function
  * @param {Function} deps.markdownToHtmlFn - Markdown to HTML converter
  * @param {Function} deps.sanitizeMarkdownHtml - Sanitize markdown HTML function
- * @param {Object} deps.CONFIG - Configuration object
  * @returns {Object} Summary functions
  */
 export function initSummary(deps) {
@@ -29,17 +28,12 @@ export function initSummary(deps) {
     elements,
     STORAGE_KEYS,
     t,
-    getUILanguage,
     logError,
     log,
     logWarn,
     showToast,
-    decryptApiKey,
-    getProviderFromModel,
-    detectVideoPlatform,
     markdownToHtmlFn,
-    sanitizeMarkdownHtml,
-    CONFIG
+    sanitizeMarkdownHtml
   } = deps;
 
   let isPreparing = false;
@@ -47,20 +41,8 @@ export function initSummary(deps) {
   const presentGenerationError = createGenerationErrorPresenter('summary', showToast, logWarn);
   const resultGuard = createGenerationResultGuard();
 
-  // Toggle summary expand/collapse
   function toggleSummary() {
-    if (!elements.summaryContent || !elements.summaryToggle) return;
-    
-    const isExpanded = elements.summaryContent.classList.contains('expanded');
-    const toggleIcon = elements.summaryToggle.querySelector('.summary-toggle-icon');
-    
-    if (isExpanded) {
-      elements.summaryContent.classList.remove('expanded');
-      if (toggleIcon) toggleIcon.textContent = '▶';
-    } else {
-      elements.summaryContent.classList.add('expanded');
-      if (toggleIcon) toggleIcon.textContent = '▼';
-    }
+    setResultExpanded(elements.summaryContent, elements.summaryToggle);
   }
 
   // Close summary
@@ -80,7 +62,7 @@ export function initSummary(deps) {
       }
       
       // Clear summary from storage completely
-      await resultGuard.clear([STORAGE_KEYS.SUMMARY_TEXT, 'summary_saved_timestamp']);
+      await resultGuard.clear([STORAGE_KEYS.SUMMARY_TEXT, 'summary_saved_timestamp', 'summary_article_title']);
       
       log('Summary closed and cleared completely');
     } catch (error) {
@@ -92,10 +74,7 @@ export function initSummary(deps) {
   async function copySummary() {
     if (!elements.summaryText) return;
     
-    // Get original markdown text from data attribute, fallback to textContent
-    const text = elements.summaryText.dataset.originalMarkdown || 
-                 elements.summaryText.textContent || 
-                 elements.summaryText.innerText;
+    const text = getResultMarkdown(elements.summaryText);
     if (!text) return;
     
     try {
@@ -113,31 +92,10 @@ export function initSummary(deps) {
   async function downloadSummary() {
     if (!elements.summaryText) return;
     
-    // Get original markdown text from data attribute, fallback to textContent
-    const text = elements.summaryText.dataset.originalMarkdown || 
-                 elements.summaryText.textContent || 
-                 elements.summaryText.innerText;
+    const text = getResultMarkdown(elements.summaryText);
     if (!text) return;
-    
     try {
-      // Get title from state or use default
-      const state = await chrome.runtime.sendMessage({ action: 'getState' });
-      const title = (state && state.result && state.result.title) ? 
-        state.result.title.replace(/[^\w\s-]/g, '').trim() : 'summary';
-      
-      const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      try {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${title}-summary.md`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-      
+      await downloadResultMarkdown(text, 'summary', 'summary');
       const downloadedText = await t('downloaded') || 'Downloaded';
       showToast(downloadedText, 'success', { key: 'downloaded' });
     } catch (error) {
@@ -254,20 +212,8 @@ export function initSummary(deps) {
             hasHiddenClass: elements.summaryContainer.classList.contains('hidden')
           });
           
-          // Preserve expanded state if content is the same
-          const wasExpanded = elements.summaryContent.classList.contains('expanded');
-          if (containerWasHidden || !currentMarkdown) {
-            // New summary or container was hidden - collapse
-            elements.summaryContent.classList.remove('expanded');
-            const toggleIcon = elements.summaryToggle?.querySelector('.summary-toggle-icon');
-            if (toggleIcon) toggleIcon.textContent = '▶';
-          } else if (wasExpanded && currentMarkdown === savedSummary) {
-            // Same content - restore expanded state
-            elements.summaryContent.classList.add('expanded');
-            const toggleIcon = elements.summaryToggle?.querySelector('.summary-toggle-icon');
-            if (toggleIcon) toggleIcon.textContent = '▼';
-          }
-          
+          if (containerWasHidden || !currentMarkdown) setResultExpanded(elements.summaryContent, elements.summaryToggle, false);
+
           const summaryLength = typeof savedSummary === 'string' ? savedSummary.length : 0;
           log('checkSummaryStatus: Summary displayed', { summaryLength });
         } else {
@@ -320,519 +266,38 @@ export function initSummary(deps) {
     }
   }
 
-  // Handle Generate Summary button click
-  // This is a large function (630+ lines) that handles summary generation
   async function handleGenerateSummary() {
-    if (isPreparing) return;
-    if (!elements.generateSummaryBtn || !elements.summaryContainer) {
-      logWarn('Summary elements not found');
-      return;
-    }
-    
-    // CRITICAL: Check all required UI elements before proceeding
-    const requiredElements = [
-      'modelSelect',
-      'apiKey',
-      'modeSelect',
-      'useCache'
-    ];
-    
-    const missingElements = requiredElements.filter(key => !elements[key]);
-    if (missingElements.length > 0) {
-      logError('Required UI elements not found', { missingElements });
-      const errorText = await t('uiElementsNotFound') || 'Required UI elements not found. Please refresh the page.';
-      showToast(errorText, 'error', { key: 'uiElementsNotFound' });
-      return;
-    }
-    
-    // Variables for API key and model (used for both extraction and summary generation)
-    let apiKey = null;
-    const model = elements.modelSelect.value;
-    const provider = elements.apiProviderSelect?.value || getProviderFromModel(model);
-    if (!isProviderModelReady(elements.modelSelect, provider)) {
-      showToast(await t('errorProviderModelsLoading'), 'error', { key: 'errorProviderModelsLoading' });
-      return;
-    }
-    const currentProvider = () => !elements.apiProviderSelect || elements.apiProviderSelect.value === provider;
+    if (isPreparing || !elements.generateSummaryBtn || !elements.summaryContainer) return;
 
-    latestStatusRead++;
+    const button = elements.generateSummaryBtn;
+    const attempt = ++latestStatusRead;
     isPreparing = true;
+    const isCurrent = () => isPreparing && attempt === latestStatusRead;
     try {
-      apiKey = await resolveProviderApiKey(elements.apiKey, provider, decryptApiKey, t);
-      if (!currentProvider()) return;
-      // CRITICAL: Clear old summary from UI
-      // Hide summary container and clear content
-      if (elements.summaryContainer) {
-        elements.summaryContainer.classList.add('hidden');
-        elements.summaryContainer.style.display = 'none';
-      }
-      if (elements.summaryText) {
-        elements.summaryText.innerHTML = '';
-        elements.summaryText.dataset.originalMarkdown = '';
-      }
-      
-      log('Old summary cleared from the popup before starting new generation');
-      
-      // CRITICAL: Disable button immediately and show status
-      elements.generateSummaryBtn.disabled = true;
-      const generatingText = await t('generatingSummary') || 'Generating summary...';
-      elements.generateSummaryBtn.textContent = generatingText;
-        elements.generateSummaryBtn.dataset.i18n = 'generatingSummary';
-      log('Generate summary button clicked - flag set, button disabled and status updated', { text: generatingText });
-      
-      // Get current tab URL first - needed for validation
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      log('Tab query result', { 
-        hasTab: !!tab, 
-        tabId: tab?.id, 
-        tabUrl: tab?.url,
-        tabUrlType: typeof tab?.url,
-        tabUrlLength: tab?.url?.length
+      await startPanelGeneration(deps, {
+        action: 'generateSummary',
+        extractFlag: 'autoGenerateSummary',
+        errorKey: 'errorSummaryGenerationFailed',
+        isCurrent,
+        send: message => chrome.runtime.sendMessage(message),
+        async prepare() {
+          elements.summaryContainer.classList.add('hidden');
+          elements.summaryContainer.style.display = 'none';
+          if (elements.summaryText) {
+            elements.summaryText.innerHTML = '';
+            elements.summaryText.dataset.originalMarkdown = '';
+          }
+          button.disabled = true;
+          const label = await t('generatingSummary') || 'Generating summary...';
+          if (!isCurrent()) return;
+          button.textContent = label;
+          button.dataset.i18n = 'generatingSummary';
+        }
       });
-      
-      if (!tab) {
-
-        logError('No tab found when generating summary');
-        const noTabText = await t('noTabAvailable') || 'No active tab found. Please open a web page.';
-        showToast(noTabText, 'error', { key: 'noTabAvailable' });
-        elements.generateSummaryBtn.disabled = false;
-        const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-        elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-        return;
-      }
-      
-      // Check if URL is accessible (not chrome://, about:, etc.)
-      if (!tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://') || tab.url.startsWith('about:')) {
-
-        logError('Tab URL is not accessible for content extraction', { url: tab.url, tabId: tab.id });
-        const inaccessibleText = await t('pageNotAccessible') || 'This page is not accessible for content extraction. Please open a regular web page.';
-        showToast(inaccessibleText, 'error', { key: 'pageNotAccessible' });
-        elements.generateSummaryBtn.disabled = false;
-        const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-        elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-        return;
-      }
-      
-      const currentUrl = tab.url; // CRITICAL: Store URL for use in generateSummary
-      
-      // Normalize URLs for comparison (remove trailing slashes, fragments, etc.)
-      function normalizeUrl(url) {
-        if (!url) return '';
-        try {
-          const urlObj = new URL(url);
-          // Remove fragment, normalize path
-          urlObj.hash = '';
-          let path = urlObj.pathname;
-          if (path.endsWith('/') && path.length > 1) {
-            path = path.slice(0, -1);
-          }
-          urlObj.pathname = path;
-          return urlObj.toString();
-        } catch {
-          return url;
-        }
-      }
-      
-      // CRITICAL: Always extract content first (never use cached content from state/storage)
-      // Flow: User clicks "Generate Summary" -> Extract content (with cache if enabled) -> Generate summary
-      // If cached selectors exist and useCache is enabled, they will be used for faster extraction
-      // But content is always extracted fresh for summary generation
-      let contentItems = null;
-      
-      // Check if it's YouTube or regular page
-      {
-        // Check if it's YouTube
-        const videoInfo = detectVideoPlatform(tab.url);
-        
-        if (videoInfo && videoInfo.platform === 'youtube') {
-          // Extract and process YouTube subtitles
-          // CRITICAL: Keep button disabled and status unchanged - no intermediate status updates
-          elements.generateSummaryBtn.disabled = true;
-          
-          // CRITICAL: Ensure content script is loaded before extracting subtitles
-          // Content script should be loaded via manifest.json, but give it time
-          // Try sending a test message to content script to verify it's loaded
-          let contentScriptLoaded = false;
-          try {
-            const pingResponse = await chrome.tabs.sendMessage(tab.id, { action: 'ping' });
-            if (pingResponse && pingResponse.success) {
-              contentScriptLoaded = true;
-              log('Content script is loaded and responding', { timestamp: pingResponse.timestamp });
-            }
-          } catch (pingError) {
-            // Content script may not respond to ping - this is normal
-            // Just give it some time to load
-            logWarn('Content script ping failed or not responding (may be normal)', pingError);
-          }
-          
-          // Small delay to ensure content script is loaded (if not already loaded)
-          if (!contentScriptLoaded) {
-            log('Waiting for content script to load...');
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          }
-          
-          try {
-            // CRITICAL: Call subtitle extraction through background script
-            // This ensures correct context and access to content script
-            // (same approach as PDF creation)
-            const extractResponse = await chrome.runtime.sendMessage({
-              action: 'extractYouTubeSubtitlesForSummary',
-              data: { tabId: tab.id }
-            });
-            
-            if (!extractResponse || extractResponse.error || extractResponse.success === false) {
-              throw createGenerationResponseError(extractResponse, 'errorSubtitleProcessingFailed');
-            }
-            
-            const subtitlesData = extractResponse.result;
-            if (!subtitlesData || !subtitlesData.subtitles || subtitlesData.subtitles.length === 0) {
-
-              const noSubtitlesText = await t('errorNoSubtitles') || 'No subtitles found.';
-              showToast(noSubtitlesText, 'error', { key: 'errorNoSubtitles' });
-              elements.generateSummaryBtn.disabled = false;
-              const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-              elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-              return;
-            }
-            
-            // CRITICAL: For YouTube, just convert subtitles to contentItems format
-            // No selectors needed - subtitles are already extracted text
-            // Then send generateSummary message directly
-            contentItems = subtitlesData.subtitles.map(subtitle => ({
-              type: 'paragraph',
-              text: subtitle.text || subtitle
-            }));
-            
-            // Get API key and model for summary generation
-            if (!apiKey) {
-
-              const providerName = provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : provider === 'grok' ? 'Grok' : provider === 'openrouter' ? 'OpenRouter' : provider === 'deepseek' ? 'DeepSeek' : 'AI';
-              const pleaseEnterKeyText = await t(`pleaseEnter${providerName === 'OpenAI' ? 'OpenAi' : providerName}ApiKey`) || `Please enter ${providerName} API key`;
-              showToast(pleaseEnterKeyText, 'error', { key: `pleaseEnter${providerName === 'OpenAI' ? 'OpenAi' : providerName}ApiKey` });
-              elements.generateSummaryBtn.disabled = false;
-              const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-              elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-              return;
-            }
-            
-            // CRITICAL: For YouTube, send generateSummary message directly with subtitles
-            // No need for extractContentOnly - subtitles are already extracted text
-            // Generation will continue in background
-            const targetLanguage = elements.languageSelect?.value || 'auto';
-            const uiLanguage = await getUILanguage();
-            const summaryLanguage = targetLanguage !== 'auto' ? targetLanguage : uiLanguage;
-            
-            log('Sending generateSummary for YouTube subtitles', {
-              contentItemsCount: contentItems?.length || 0,
-              model: model,
-              provider: provider,
-              url: currentUrl,
-              language: summaryLanguage
-            });
-            
-            try {
-              if (!currentProvider()) return;
-              const response = await chrome.runtime.sendMessage({
-                action: 'generateSummary',
-                data: {
-                  contentItems: contentItems,
-                  apiKey: apiKey,
-                  model: model,
-                  provider: provider,
-                  url: currentUrl,
-                  language: summaryLanguage
-                }
-              });
-              
-              log('generateSummary message sent for YouTube, received immediate response', { 
-                started: response?.started,
-                error: response?.error 
-              });
-              
-              if (response?.error || !response?.started) {
-                throw createGenerationResponseError(response, 'errorSummaryGenerationFailed');
-              }
-              
-              // CRITICAL: Generation started in background - exit and let checkSummaryStatus handle completion
-              log('Summary generation started in background for YouTube, exiting - checkSummaryStatus will handle completion');
-
-              return; // Exit - checkSummaryStatus will poll and handle completion
-            } catch (sendError) {
-              logError('Failed to send generateSummary message for YouTube', sendError);
-
-              const translation = describeGenerationError(sendError, 'summaryGenerationError');
-              showToast(await t(translation.key, undefined, translation.params), 'error', translation);
-              elements.generateSummaryBtn.disabled = false;
-              const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-              elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-              return;
-            }
-          } catch (error) {
-            logError('Failed to extract/process YouTube subtitles', error);
-
-            const translation = describeGenerationError(error, 'errorSubtitleProcessingFailed');
-            showToast(await t(translation.key, undefined, translation.params), 'error', translation);
-            elements.generateSummaryBtn.disabled = false;
-            const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-            elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-            return;
-          }
-        } else {
-          // Regular page - extract content first
-          log('Regular page detected, starting content extraction for summary', {
-            url: tab.url,
-            tabId: tab.id
-          });
-          
-          // CRITICAL: Keep button disabled and status unchanged - no intermediate status updates
-          elements.generateSummaryBtn.disabled = true;
-          
-          // Get page data
-          log('About to execute script to get page HTML...');
-          const htmlResult = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: () => {
-              // Get clean title - prefer h1 over document.title, but avoid numeric-only h1
-              let pageTitle = document.title;
-              const h1 = document.querySelector('h1');
-              if (h1) {
-                const titleMain = h1.querySelector('.mw-page-title-main');
-                if (titleMain) {
-                  pageTitle = titleMain.textContent.trim();
-                } else {
-                  const clone = /** @type {Element} */ (h1.cloneNode(true));
-                  clone.querySelectorAll('.mw-editsection, [class*="edit-section"], [class*="editsection"]').forEach(el => el.remove());
-                  const cleanTitle = clone.textContent.trim();
-                  // Only use h1 if it's not just numbers (avoid counters/views on some sites)
-                  if (cleanTitle && !/^\d+$/.test(cleanTitle.trim())) {
-                    pageTitle = cleanTitle;
-                  }
-                }
-              }
-              return {
-                html: document.documentElement.outerHTML,
-                sourceContentType: document.contentType,
-                url: window.location.href,
-                title: pageTitle
-              };
-            }
-          });
-          
-          if (!htmlResult || !htmlResult[0] || !htmlResult[0].result) {
-            const noContentText = await t('noContentAvailable') || 'No content available.';
-            showToast(noContentText, 'error', { key: 'noContentAvailable' });
-            elements.generateSummaryBtn.disabled = false;
-            const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-            elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-            return;
-          }
-          
-          log('HTML extraction script executed', {
-            hasResult: !!htmlResult,
-            hasFirstResult: !!htmlResult?.[0],
-            hasResultData: !!htmlResult?.[0]?.result
-          });
-          
-          const pageData = htmlResult[0].result;
-          
-          log('Page data extracted', {
-            hasHtml: !!pageData?.html,
-            htmlLength: pageData?.html?.length || 0,
-            url: pageData?.url,
-            title: pageData?.title
-          });
-          
-          // Get API key and model (will be used for both extraction and summary generation)
-          if (!apiKey) {
-            const providerName = provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : provider === 'grok' ? 'Grok' : provider === 'openrouter' ? 'OpenRouter' : provider === 'deepseek' ? 'DeepSeek' : 'AI';
-            const pleaseEnterKeyText = await t(`pleaseEnter${providerName === 'OpenAI' ? 'OpenAi' : providerName}ApiKey`) || `Please enter ${providerName} API key`;
-            showToast(pleaseEnterKeyText, 'error', { key: `pleaseEnter${providerName === 'OpenAI' ? 'OpenAi' : providerName}ApiKey` });
-            elements.generateSummaryBtn.disabled = false;
-            const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-            elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-            return;
-          }
-          
-          // Start extraction process (content only, no file generation)
-          // CRITICAL: Keep button disabled and status unchanged - no intermediate status updates
-          elements.generateSummaryBtn.disabled = true;
-          
-          log('About to send extractContentOnly request', {
-            hasHtml: !!pageData.html,
-            htmlLength: pageData.html?.length || 0,
-            url: pageData.url,
-            title: pageData.title,
-            hasApiKey: !!apiKey,
-            hasModel: !!model,
-            mode: elements.modeSelect.value,
-            tabId: tab.id
-          });
-          
-          // Send extraction request (content only, no file generation)
-          let extractResponse;
-          try {
-            log('Calling chrome.runtime.sendMessage for extractContentOnly...');
-            // CRITICAL: Request auto-generate summary after extraction
-            // This allows popup to close and summary will generate in background
-            const targetLanguage = elements.languageSelect?.value || 'auto';
-            const uiLanguage = await getUILanguage();
-            const summaryLanguage = targetLanguage !== 'auto' ? targetLanguage : uiLanguage;
-            
-            if (!currentProvider()) return;
-            extractResponse = await chrome.runtime.sendMessage({
-              action: 'extractContentOnly',
-              data: {
-                html: pageData.html,
-                sourceContentType: pageData.sourceContentType,
-                url: pageData.url,
-                title: pageData.title || tab.title,
-                apiKey: apiKey,
-                provider: provider,
-                model: model,
-                mode: elements.modeSelect.value,
-                ...(elements.modeSelect.value === 'ocr' ? { ocrLanguage: elements.pdfOcrLanguage?.value } : {}),
-                useCache: elements.useCache.checked,
-                tabId: tab.id,
-                autoGenerateSummary: true, // CRITICAL: Auto-generate summary after extraction
-                language: summaryLanguage
-              }
-            });
-            
-            // Check for chrome.runtime.lastError
-            if (chrome.runtime.lastError) {
-              logError('extractContentOnly sendMessage error', chrome.runtime.lastError);
-              throw createGenerationResponseError({ error: chrome.runtime.lastError.message }, 'errorNoResponseFromBackground');
-            }
-            
-            log('extractContentOnly response received', {
-              hasResponse: !!extractResponse,
-              hasError: !!extractResponse?.error,
-              hasResult: !!extractResponse?.result,
-              hasContent: !!extractResponse?.result?.content,
-              contentLength: extractResponse?.result?.content?.length || 0,
-              responseType: typeof extractResponse,
-              responseKeys: extractResponse ? Object.keys(extractResponse) : []
-            });
-          } catch (sendError) {
-            logError('extractContentOnly sendMessage failed', sendError);
-            logError('sendError details', {
-              message: sendError.message,
-              stack: sendError.stack,
-              name: sendError.name,
-              lastError: chrome.runtime.lastError?.message
-            });
-            throw sendError;
-          }
-          
-          log('After extractContentOnly try-catch block', {
-            hasExtractResponse: !!extractResponse,
-            extractResponseType: typeof extractResponse,
-            isNull: extractResponse === null,
-            isUndefined: extractResponse === undefined,
-            lastError: chrome.runtime.lastError?.message
-          });
-          
-          // Check for chrome.runtime.lastError AFTER await (it might be set after async operation)
-          if (chrome.runtime.lastError) {
-            logError('extractContentOnly chrome.runtime.lastError after await', chrome.runtime.lastError);
-            throw createGenerationResponseError({ error: chrome.runtime.lastError.message }, 'errorNoResponseFromBackground');
-          }
-          
-          if (!extractResponse) {
-            logError('extractContentOnly returned null/undefined response', {
-              lastError: chrome.runtime.lastError?.message,
-              responseType: typeof extractResponse
-            });
-            throw createGenerationResponseError(null, 'errorNoResponseFromBackground');
-          }
-          
-          if (extractResponse.error || extractResponse.success === false) {
-            logError('extractContentOnly returned error', extractResponse.error);
-            throw createGenerationResponseError(extractResponse, 'errorContentExtractionFailed');
-          }
-          
-          // CRITICAL: If extracting: true, background is handling extraction asynchronously
-          // Don't check result - just exit and let checkSummaryStatus poll for completion
-          if (extractResponse.extracting === true) {
-            log('extractContentOnly started async extraction - background will handle summary generation', {
-              success: extractResponse.success,
-              extracting: extractResponse.extracting,
-              timestamp: Date.now()
-            });
-            
-            // CRITICAL: Exit here - background will handle extraction and summary generation
-            // extractContentOnly with autoGenerateSummary: true automatically starts summary generation
-            // checkSummaryStatus will poll and show result when ready
-
-            return;
-          }
-          
-          // If not async extraction, check result synchronously
-          if (!extractResponse.result || !extractResponse.result.content || !Array.isArray(extractResponse.result.content) || extractResponse.result.content.length === 0) {
-            logWarn('extractContentOnly returned empty or invalid content', {
-              hasResult: !!extractResponse?.result,
-              hasContent: !!extractResponse?.result?.content,
-              isArray: Array.isArray(extractResponse?.result?.content),
-              length: extractResponse?.result?.content?.length || 0
-            });
-            const noContentText = await t('noContentAvailable') || 'Failed to extract content.';
-            showToast(noContentText, 'error', { key: 'noContentAvailable' });
-            elements.generateSummaryBtn.disabled = false;
-            const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-            elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-            return;
-          }
-          
-          contentItems = extractResponse.result.content;
-          log('Content extracted successfully for summary', { 
-            contentItemsCount: contentItems?.length || 0,
-            hasApiKey: !!apiKey,
-            hasModel: !!model,
-            contentItemsType: typeof contentItems,
-            isArray: Array.isArray(contentItems),
-            apiKeyValue: apiKey ? 'present' : 'missing',
-            modelValue: model || 'missing',
-            autoGenerateSummary: true // Background will auto-generate summary
-          });
-          
-          // CRITICAL: Summary generation is handled automatically by background
-          // Background received autoGenerateSummary: true flag and will start generation
-          // Popup can close now - summary will generate in background
-          log('extractContentOnly completed with autoGenerateSummary flag - background will handle summary generation', {
-            contentItemsCount: contentItems?.length || 0,
-            timestamp: Date.now()
-          });
-          
-          // CRITICAL: Exit here - background will handle summary generation
-          // extractContentOnly with autoGenerateSummary: true automatically starts summary generation
-          // checkSummaryStatus will poll and show result when ready
-
-          return;
-        }
-      }
-      
     } catch (error) {
       logError('Error generating summary', error);
-
       const translation = describeGenerationError(error, 'summaryGenerationError');
       showToast(await t(translation.key, undefined, translation.params), 'error', translation);
-      
-      // Restore button
-      if (elements.generateSummaryBtn) {
-        elements.generateSummaryBtn.disabled = false;
-        const generateSummaryText = await t('generateSummary') || 'Generate Summary';
-        elements.generateSummaryBtn.textContent = generateSummaryText;
-        elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
-      }
     } finally {
       isPreparing = false;
       await checkSummaryStatus();

@@ -9,5 +9,5 @@
 // Re-export all functions from sub-modules
 export { translateText, translateBatch, translateContent, translateMetadata } from './text.js';
 export { detectImageText, translateImages } from './images.js';
-export { detectSourceLanguage, detectLanguageByCharacters, detectContentLanguage } from './detection.js';
+export { detectSourceLanguage, detectLanguageByCharacters, detectLocalLanguage, detectContentLanguage } from './detection.js';
 export { generateAbstract, generateSummary, generateKeyTheses } from './generation.js';

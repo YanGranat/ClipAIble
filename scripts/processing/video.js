@@ -5,12 +5,14 @@
 
 import { log, logError, logWarn } from '../utils/logging.js';
 import { checkCancellation, updateProgress, getAIRequestOptions } from '../utils/pipeline-helpers.js';
-import { ERROR_CODES, PROCESSING_STAGES, getScopedUpdateState } from '../state/processing.js';
+import { ERROR_CODES } from '../utils/error-codes.js';
+import { PROCESSING_STAGES, getScopedUpdateState } from '../state/processing.js';
 import { normalizeError } from '../utils/error-handler.js';
 import { getUserFriendlyErrorDescriptor } from '../utils/error-messages.js';
 import { extractYouTubeSubtitles, extractVimeoSubtitles } from '../extraction/video-subtitles.js';
 import { processSubtitlesWithAI } from '../extraction/video-processor.js';
 import { detectSourceLanguage, detectContentLanguage } from '../translation/detection.js';
+import { checkVideoSource } from '../utils/video.js';
 
 /**
  * Process video page (YouTube/Vimeo) - extract subtitles, process with AI
@@ -25,6 +27,13 @@ export async function processVideoPage(data, videoInfo) {
   const updateState = getScopedUpdateState(data.processingRunId);
   const { platform, videoId } = videoInfo;
   const { url, tabId, apiKey, model } = data;
+  const requestOptions = getAIRequestOptions(data);
+  const checkCurrentVideo = async stage => {
+    const tab = await chrome.tabs.get(tabId);
+    requestOptions.signal?.throwIfAborted();
+    await checkCancellation(stage, data.processingRunId);
+    checkVideoSource(videoInfo, tab.url);
+  };
   
   log(`🎥 Processing ${platform} video: ${videoId}`, { url });
   
@@ -40,6 +49,7 @@ export async function processVideoPage(data, videoInfo) {
 
   // Only YouTube uses the detected source language to choose a caption track.
   if (platform === 'youtube') {
+    await checkCurrentVideo('video metadata capture');
     try {
       const metadataResults = await chrome.scripting.executeScript({
         target: { tabId },
@@ -62,30 +72,34 @@ export async function processVideoPage(data, videoInfo) {
           ]);
           // Subtitles own their readiness and deadlines. A poster or another
           // pending page resource must not hold this metadata snapshot open.
-          return { title: [title, document.title, capturedTitle].find(value => value && value !== 'YouTube') || '', description };
+          return { title: [title, document.title, capturedTitle].find(value => value && value !== 'YouTube') || '', description,
+            sourceUrl: window.location.href };
         }
       });
       const videoMetadata = metadataResults?.[0]?.result;
+      if (videoMetadata) checkVideoSource(videoInfo, videoMetadata.sourceUrl);
       if (videoMetadata?.title) {
+        await checkCurrentVideo('video language detection');
         const contentForAI = [{ type: 'text', text: `${videoMetadata.title}\n${videoMetadata.description || ''}` }];
-        detectedVideoLanguage = await detectContentLanguage(contentForAI, apiKey, model, getAIRequestOptions(data));
+        detectedVideoLanguage = await detectContentLanguage(contentForAI, apiKey, model, requestOptions);
         log('Video source language detected', { detectedVideoLanguage });
       }
     } catch (error) {
+      requestOptions.signal?.throwIfAborted();
+      if (error.translationKey === 'errorSourcePageChanged') throw error;
       logWarn('Could not detect the language of the video metadata', error);
     }
   }
 
-  await checkCancellation('subtitle extraction', data.processingRunId);
+  await checkCurrentVideo('subtitle extraction');
   const targetLanguage = data.language === 'ua' ? 'uk' : (data.language || 'auto');
   const captionSourceLanguage = detectedVideoLanguage === 'ua' ? 'uk' : detectedVideoLanguage;
-  const requestOptions = getAIRequestOptions(data);
   log('Extracting subtitles', { platform, tabId, targetLanguage, detectedVideoLanguage: captionSourceLanguage });
   try {
     const subtitlesData = platform === 'youtube'
       ? await extractYouTubeSubtitles(tabId, targetLanguage, captionSourceLanguage)
       : await extractVimeoSubtitles(tabId, targetLanguage, requestOptions.signal);
-    await checkCancellation('subtitle extraction result', data.processingRunId);
+    await checkCurrentVideo('subtitle extraction result');
 
     subtitles = subtitlesData.subtitles;
     metadata = subtitlesData.metadata;
@@ -95,6 +109,7 @@ export async function processVideoPage(data, videoInfo) {
   } catch (error) {
     requestOptions.signal?.throwIfAborted();
     await checkCancellation('subtitle extraction result', data.processingRunId);
+    if (error.translationKey === 'errorSourcePageChanged') throw error;
     logError('Failed to extract subtitles', error);
     throw Object.assign(new Error('No subtitles found.', { cause: error }), {
       code: ERROR_CODES.VALIDATION_ERROR,

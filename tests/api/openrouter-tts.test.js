@@ -8,8 +8,9 @@ import { readWav } from '../../scripts/utils/wav.js';
 import { CONFIG } from '../../scripts/utils/config.js';
 
 const { checkCancelled } = vi.hoisted(() => ({ checkCancelled: vi.fn(async () => {}) }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', async original => ({ ...await original(),
-  getUILanguageCached: async () => 'en', checkCancellation: (...args) => checkCancelled(...args) }));
+  checkCancellation: (...args) => checkCancelled(...args) }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(), logError: vi.fn() }));
 
 const key = 'synthetic-router-key';
@@ -194,7 +195,7 @@ it('retries a temporary provider failure with the same speech request', async ()
 
 it('localizes an exhausted network failure and releases the retry timers', async () => {
   vi.useFakeTimers();
-  fetch.mockRejectedValue(new TypeError('Network channel closed'));
+  fetch.mockRejectedValue(new TypeError('Failed to fetch'));
   const result = textToSpeech('Article.', key).catch(error => error);
   await vi.advanceTimersByTimeAsync(CONFIG.RETRY_TIMEOUT_MS + 1);
   expect(await result).toMatchObject({ translationKey: 'errorNetwork', retryable: false });

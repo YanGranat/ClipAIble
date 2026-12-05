@@ -24,16 +24,15 @@ describe('DI Validation Integration', () => {
   it('should prevent runtime errors from wrong types', () => {
     // Test with wrong types - should throw validation error
     const wrongTypeDeps = {
-      log: "not a function", // Should be function
       logError: () => {},
-      logWarn: () => {},
+      logWarn: "not a function",
       CONFIG: { CHUNK_SIZE: 50000 },
       getProcessingState: () => null,
       saveStateToStorageImmediate: () => Promise.resolve()
     };
 
     expect(() => initKeepAlive(wrongTypeDeps)).toThrow(
-      'Invalid property types:\n  - log: expected function, got string'
+      'Invalid property types:\n  - logWarn: expected function, got string'
     );
   });
 
@@ -60,7 +59,6 @@ describe('DI Validation Integration', () => {
       getProcessingState: () => ({}),
       setError: () => {},
       updateState: () => {},
-      ERROR_CODES: { SOME_ERROR: 'error' },
       PROCESSING_STAGES: { STAGE1: 'stage1' },
       validateAndInitializeProcessing: () => Promise.resolve(true),
       handlePdfPageProcessing: () => Promise.resolve(true),

@@ -24,84 +24,11 @@
  * @typedef {Object} DebugInfo
  * @property {number} foundElements - Number of elements found
  * @property {number} filteredElements - Number of elements after filtering
- * @property {number} imageCount - Number of images found
  * @property {number} excludedImageCount - Number of excluded images
  * @property {number} processedCount - Number of processed elements
  * @property {number} skippedCount - Number of skipped elements
  * @property {Object<string, number>} contentTypes - Count of each content type
- * @property {Array<{type: string, data?: any, message?: string}>} extractionLogs - Extraction logs
- * @property {PageInfo} pageInfo - Page information
- * @property {Object<string, string>} metaTags - Meta tags
- * @property {DocumentStructure} documentStructure - Document structure info
- * @property {MainContentPreview} mainContentPreview - Main content preview
- * @property {string|null} documentHTMLFull - Full document HTML
- * @property {string|null} bodyHTMLFull - Full body HTML
- * @property {GoogleTranslateState|null} googleTranslateState - Google Translate state
- * @property {FirstParagraphCheck|null} firstParagraphCheck - First paragraph check
- */
-
-/**
- * @typedef {Object} PageInfo
- * @property {string} url - Page URL
- * @property {string} title - Page title
- * @property {string} baseUrl - Base URL
- * @property {string} documentLang - Document language
- * @property {string|null} documentXmlLang - Document XML language
- * @property {string} bodyClasses - Body class names
- * @property {string} bodyLang - Body language
- * @property {boolean} hasGoogleTranslate - Whether page has Google Translate widget
- * @property {boolean} isTranslated - Whether page is translated
- * @property {number} timestamp - Timestamp
- */
-
-/**
- * @typedef {Object} DocumentStructure
- * @property {boolean} hasArticle - Whether page has article element
- * @property {boolean} hasMain - Whether page has main element
- * @property {boolean} hasHeader - Whether page has header element
- * @property {boolean} hasFooter - Whether page has footer element
- * @property {boolean} hasNav - Whether page has nav element
- * @property {boolean} hasAside - Whether page has aside element
- * @property {number} allParagraphsCount - Total paragraph count
- * @property {number} allHeadingsCount - Total heading count
- * @property {number} allImagesCount - Total image count
- */
-
-/**
- * @typedef {Object} MainContentPreview
- * @property {boolean} hasMain - Whether main content was found
- * @property {string|undefined} mainTagName - Main element tag name
- * @property {string|undefined} mainClassName - Main element class name
- * @property {string|undefined} mainId - Main element ID
- * @property {number} mainTextLength - Main content text length
- * @property {string|null} mainTextFull - Full main content text
- * @property {string|null} mainHTMLFull - Full main content HTML
- * @property {number} childCount - Main element child count
- */
-
-/**
- * @typedef {Object} GoogleTranslateState
- * @property {boolean} hasGoogleTranslateWidget - Whether Google Translate widget exists
- * @property {boolean} isTranslated - Whether page is translated
- * @property {boolean} hasOriginalTextAttrs - Whether page has data-original-text attributes
- * @property {boolean} hasGtOrigAttrs - Whether page has data-gt-orig-display attributes
- * @property {number} originalTextAttrsCount - Count of data-original-text attributes
- * @property {number} gtOrigAttrsCount - Count of data-gt-orig-display attributes
- * @property {string} bodyClasses - Body class names
- * @property {number} timestamp - Timestamp
- * @property {string} [error] - Error message if check failed
- */
-
-/**
- * @typedef {Object} FirstParagraphCheck
- * @property {boolean} hasOriginalTextAttr - Whether first paragraph has data-original-text
- * @property {boolean} hasGtOrigAttr - Whether first paragraph has data-gt-orig-display
- * @property {string|null} originalTextFull - Original text (full)
- * @property {string|null} currentTextFull - Current text (full)
- * @property {string|null} elementHTMLFull - Element HTML (full)
- * @property {boolean} textsMatch - Whether original and current text match
- * @property {number} timestamp - Timestamp
- */
+ * @property {boolean} [waitForContentFailed] - Whether waiting for page content failed
 
 /**
  * @typedef {Object} ExtractionContext

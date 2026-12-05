@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { extractPaintedTables } from '../../scripts/offscreen/pdf/utils/grid-cells.js';
+import { groupConsecutiveTables } from '../../scripts/offscreen/pdf/processors/table-grouper.js';
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn() }));
 const item = (str, x, y, width = 30, fontSize = 10) => ({ str, x, y, width, fontSize });
 const line = items => ({ x: items[0].x, y: items[0].y, pageNum: 1, text: items.map(x => x.str).join(' '), items });
@@ -67,4 +68,42 @@ it.each([0, 80, 500])('keeps disjoint same-width ruled tables separate from inte
   const result = extractPaintedTables([...first, ...(width ? [prose] : []), ...second], { lines: [10, 35, 80, 130, 155, 200].map(y => rule(y)) }, 10);
   expect(result.tables.map(table => table.rows)).toEqual([rows, rows]);
   expect(result.remainingLines).toEqual(width ? [prose] : []);
+});
+
+const header = ['Record', 'Value'];
+function tableFragment(pageNum, rows, top, bottom, columns = [50, 220, 420]) {
+  return {
+    type: 'table', pageNum, rows, hasHeaders: true, rowCount: rows.length, columnCount: columns.length - 1,
+    columnEdges: columns, paintedBounds: { left: columns[0], right: columns.at(-1), top, bottom },
+    lines: [{ y: top + 15, items: [{ viewportHeight: 800 }] }]
+  };
+}
+
+it('joins consecutive pages of the same painted table and preserves the next independent table', () => {
+  const first = tableFragment(1, [header, ['First', '18']], 684, 772);
+  const second = tableFragment(2, [header, ['Second', '27']], 24, 768, [51, 221, 420]);
+  const third = tableFragment(3, [header, ['Third', '34']], 24, 110);
+  const separate = tableFragment(4, [['Month', 'Amount'], ['March', '92']], 24, 110);
+  const inputs = [first, second, third, separate];
+  const snapshot = structuredClone(inputs);
+
+  expect(groupConsecutiveTables(inputs, { baseFontSize: 10 })).toMatchObject([
+    { pageNum: 1, rows: [header, ['First', '18'], ['Second', '27'], ['Third', '34']], rowCount: 4 },
+    separate
+  ]);
+  expect(inputs).toEqual(snapshot);
+});
+
+it.each([
+  ['different header', tableFragment(2, [['Month', 'Amount'], ['March', '92']], 24, 110)],
+  ['different column boundary', tableFragment(2, [header, ['Second', '27']], 24, 110, [50, 272, 420])],
+  ['outside the next page margin', tableFragment(2, [header, ['Second', '27']], 140, 210)],
+  ['intervening page', tableFragment(3, [header, ['Second', '27']], 24, 110)],
+  ['missing header', { ...tableFragment(2, [['Second', '27'], ['Third', '33']], 24, 110), hasHeaders: false }],
+  ['disjoint on the same page', { ...tableFragment(1, [header, ['Second', '27']], 272, 345), minY: 281 }]
+])('keeps independent table fragments with %s', (_description, second) => {
+  const first = second.pageNum === 1
+    ? { ...tableFragment(1, [header, ['First', '18']], 190, 264), maxY: 254 }
+    : tableFragment(1, [header, ['First', '18']], 684, 772);
+  expect(groupConsecutiveTables([first, second], { baseFontSize: 10 })).toEqual([first, second]);
 });

@@ -3,8 +3,12 @@
 Each runtime ZIP is paired with a source ZIP whose name ends in `-sources.zip`.
 The source ZIP contains the extension source, vendored libraries, package lock,
 build scripts and the source kits below. Extract the source ZIP into an empty
-directory to rebuild the extension. Both archives contain the same license
-notices.
+directory to rebuild the extension. Both archives include the project's license
+and `THIRD_PARTY_NOTICES.txt`. The source ZIP also includes notices for the
+source kits.
+
+Both Piper build recipes use `install_artifacts.py` in this directory. Keep it
+alongside the two source-kit directories when building from source.
 
 The Piper/eSpeak phonemizer source kit contains the source archives, local
 patch, CMake target and pinned build inputs for `lib/piper-wasm`. Its

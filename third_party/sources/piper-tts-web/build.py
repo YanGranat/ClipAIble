@@ -1,7 +1,6 @@
 """Build the pinned Piper TTS Web SDK from its TypeScript source."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,8 +10,10 @@ import sys
 import tarfile
 
 
-def checksum(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+KIT = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(KIT.parent))
+from install_artifacts import digest, install_verified_artifacts, verify_artifacts
 
 
 def unpack(archive, destination):
@@ -31,8 +32,7 @@ def unpack(archive, destination):
 def main():
     if sys.version_info < (3, 12):
         raise SystemExit("Python 3.12 or newer is required")
-    kit = Path(__file__).resolve().parent
-    project = kit.parents[2]
+    project = KIT.parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path,
                         default=project / "temporary_files/piper-sdk-source-build")
@@ -45,17 +45,17 @@ def main():
     major = int(subprocess.check_output([node, "--version"], text=True).strip().lstrip("v").split(".")[0])
     if major < 20:
         raise SystemExit("Node.js 20 or newer is required")
-    pins = json.loads((kit / "sources.json").read_text(encoding="utf-8"))
+    pins = json.loads((KIT / "sources.json").read_text(encoding="utf-8"))
     for item in pins["archives"]:
-        if checksum(kit / item["file"]) != item["sha256"]:
+        if digest(KIT / item["file"]) != item["sha256"]:
             raise SystemExit("Source archive checksum mismatch: " + item["file"])
     work = options.work_dir.resolve()
     if work.exists() and any(work.iterdir()):
         raise SystemExit("The work directory must be empty")
     work.mkdir(parents=True, exist_ok=True)
     source = work / "sdk"
-    unpack(kit / "piper-tts-web-source.tar.gz", source)
-    unpack(kit / "yarn-1.22.22.tgz", work / "yarn")
+    unpack(KIT / "piper-tts-web-source.tar.gz", source)
+    unpack(KIT / "yarn-1.22.22.tgz", work / "yarn")
     config_path = source / "tsconfig.json"
     config = config_path.read_text(encoding="utf-8")
     old = '"lib": ["ES2020", "DOM", "DOM.Iterable","WebWorker"]'
@@ -75,18 +75,14 @@ def main():
     ]
     for command in commands:
         subprocess.run(command, cwd=source, env=environment, check=True)
-    expected = json.loads((kit / "artifacts.json").read_text(encoding="utf-8"))
-    actual = sorted(file.name for file in (source / "dist").iterdir() if file.is_file())
+    expected = json.loads((KIT / "artifacts.json").read_text(encoding="utf-8"))
+    dist = source / "dist"
+    actual = sorted(file.name for file in dist.iterdir() if file.is_file())
     if actual != sorted(item["file"] for item in expected):
         raise SystemExit("Unexpected SDK output file set")
-    for item in expected:
-        path = source / "dist" / item["file"]
-        if checksum(path) != item["sha256"]:
-            raise SystemExit("SDK output checksum mismatch: " + item["file"])
+    verified = verify_artifacts(dist, expected)
     if options.output_dir:
-        options.output_dir.mkdir(parents=True, exist_ok=True)
-        for item in expected:
-            shutil.copyfile(source / "dist" / item["file"], options.output_dir / item["file"])
+        install_verified_artifacts(verified, options.output_dir)
     print("Verified all SDK outputs against artifacts.json")
 
 

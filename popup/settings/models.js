@@ -2,7 +2,7 @@
 // Models management module
 // Handles model list updates, custom models, hidden models
 
-import { t, tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
+import { tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
 import { getModelCatalog, getModelMetadata, resolveHiddenModel, resolveSavedModel, resolveStoredModelSelection, normalizeModelSelection, parseModelSelection } from '../../scripts/utils/model-catalog.js';
 
 /**
@@ -172,21 +172,17 @@ export function initModels(deps) {
     
     const provider = elements.apiProviderSelect.value;
     const revision = ++dropdownRevision;
-    const storageResult = await chrome.storage.local.get(settingsKeys);
-    if (revision !== dropdownRevision || elements.apiProviderSelect.value !== provider) return;
-    const visible = visibleModels(storageResult, provider, elements.modelSelect?.value);
-    const providerCustomModels = providerValues(storageResult[STORAGE_KEYS.CUSTOM_MODELS], provider);
-    const visibleIds = visible.map(entry => entry.value);
-    const [deleteModelText, hideModelText, language] = await Promise.all([t('deleteModel'), t('hideModel'), getUILanguage()]);
+    const language = await getUILanguage();
     if (revision !== dropdownRevision || elements.apiProviderSelect.value !== provider) return;
 
-    // Get currently selected model
-    const currentModel = elements.modelSelect ? elements.modelSelect.value : null;
-    
-    // Add models to dropdown
-    for (const modelValue of visibleIds) {
-      const isCustom = providerCustomModels.includes(modelValue);
-      const isSelected = modelValue === currentModel;
+    const currentLanguage = presentationLanguage || language;
+    const deleteModelText = tSync('deleteModel', currentLanguage);
+    const hideModelText = tSync('hideModel', currentLanguage);
+    const rows = document.createDocumentFragment();
+    for (const option of elements.modelSelect.options) {
+      const modelValue = option.value;
+      const isCustom = option.dataset.isCustom === 'true';
+      const isSelected = option.selected;
       const optionDiv = document.createElement('div');
       optionDiv.className = 'custom-model-option' + (isSelected ? ' selected' : '');
       optionDiv.dataset.modelValue = modelValue;
@@ -195,7 +191,7 @@ export function initModels(deps) {
       
       const labelSpan = document.createElement('span');
       labelSpan.className = 'custom-model-label';
-      labelSpan.textContent = modelLabel(visible.find(entry => entry.value === modelValue), provider, language);
+      labelSpan.textContent = option.textContent;
       labelSpan.title = labelSpan.textContent;
       labelSpan.setAttribute('role', 'gridcell');
       labelSpan.id = `modelLabel-${encodeURIComponent(provider)}-${encodeURIComponent(modelValue)}`;
@@ -245,8 +241,9 @@ export function initModels(deps) {
         elements.modelSelect.dispatchEvent(new Event('change'));
       });
       
-      elements.customModelOptions.appendChild(optionDiv);
+      rows.appendChild(optionDiv);
     }
+    elements.customModelOptions.replaceChildren(rows);
     elements.customModelOptions.setAttribute('aria-busy', 'false');
   }
 

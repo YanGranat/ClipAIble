@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { createZip, isRuntimeFile, isSourceFile, ORT_RUNTIME_FILES } from '../../create-production-archive.js';
+import { createArchivePair, createZip, isRuntimeFile, isSourceFile, ORT_RUNTIME_FILES } from '../../create-production-archive.js';
 
 const temporaryRoot = path.resolve('temporary_files');
 const owned = [];
@@ -57,7 +57,7 @@ it('packages only the supported ONNX WASM runtime while preserving vendored sour
     expect(isRuntimeFile('lib/' + filename)).toBe(false);
     expect(isSourceFile('lib/' + filename)).toBe(true);
   }
-  expect(isRuntimeFile('lib/jszip-wrapper.js')).toBe(true);
+  expect(isRuntimeFile('lib/zip-writer.js')).toBe(true);
   expect(isRuntimeFile('lib/piper-wasm/piper_phonemize.wasm')).toBe(true);
 });
 
@@ -100,4 +100,24 @@ it('creates deterministic compressed ZIP bytes through the portable Node entry p
     offset = start + size;
   }
   expect(decoded).toEqual({ 'first.txt': 'First entry', 'nested/example.txt': content });
+});
+
+it('preserves the existing package when preparing the matching source archive fails', async () => {
+  await fs.mkdir(temporaryRoot, { recursive: true });
+  const directory = await fs.mkdtemp(path.join(temporaryRoot, 'zip-test-'));
+  owned.push(directory);
+  const runtime = path.join(directory, 'runtime');
+  const runtimeZip = path.join(directory, 'extension.zip');
+  const sourceZip = path.join(directory, 'extension-sources.zip');
+  await fs.mkdir(runtime);
+  await fs.writeFile(path.join(runtime, 'manifest.json'), '{}');
+  await createZip(runtime, runtimeZip);
+  await createZip(runtime, sourceZip);
+  const previousArchive = await fs.readFile(runtimeZip);
+  await fs.writeFile(path.join(runtime, 'manifest.json'), '{"name":"Example"}');
+
+  await expect(createArchivePair(runtime, path.join(directory, 'missing'), runtimeZip)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(runtimeZip)).toEqual(previousArchive);
+  expect(await fs.readFile(sourceZip)).toEqual(previousArchive);
+  expect((await fs.readdir(directory)).sort()).toEqual(['extension-sources.zip', 'extension.zip', 'runtime']);
 });

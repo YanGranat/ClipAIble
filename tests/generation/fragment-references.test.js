@@ -216,6 +216,28 @@ describe.each(['pdf', 'markdown', 'epub', 'fb2'])('%s document fragment referenc
     expect(content).toEqual(original);
   });
 
+  it('keeps styled and empty source targets at their original reading positions', async () => {
+    const source = await generateExtractAutomaticallyInlined();
+    const page = new JSDOM('<!doctype html><article><h1>Reading guide</h1><p>See <a href="#Gauge%25A">Gauge ref</a>, <a href="#collection">Collection ref</a> and <a href="#hidden-sample">Hidden ref</a>.</p><p>The complete recorded reading shows <span id="Gauge%A" style="font-style:italic;font-weight:650">the measured temperature</span>. <span id="collection"></span>Collection details follow each sample. <span id="hidden-sample" hidden>Discarded sidebar.</span></p></article>', { url: sourceUrl, runScripts: 'outside-only' });
+    try {
+      page.window.eval(source.replace('export async function', 'async function') + '\nwindow.extract = extractAutomaticallyInlined;');
+      const result = await page.window.extract(sourceUrl, false, { content: 'article', title: 'h1' });
+      expect(result.error).toBeUndefined();
+      expect(result.content[1].html).toContain('<span id="Gauge%A"><strong><em>the measured temperature</em></strong></span>');
+      expect(result.content[1].html).toContain('id="collection"');
+      expect(result.content[1].html).not.toContain('Discarded sidebar.');
+      const output = await render(format, result.content);
+      expect(hrefFor(output, 'Hidden ref')).toBe(sourceUrl + '#hidden-sample');
+      if (format === 'fb2') {
+        expect(hrefFor(output, 'Gauge ref')).toBe(sourceUrl + '#Gauge%25A');
+        expect(hrefFor(output, 'Collection ref')).toBe(sourceUrl + '#collection');
+      } else {
+        assertTarget(output, 'Gauge ref', 'Gauge%A', 'the measured temperature');
+        assertTarget(output, 'Collection ref', 'collection', '');
+      }
+    } finally { page.window.close(); }
+  });
+
   it('retains nested-only list targets and decodes list attribute entities once', async () => {
     const content = [
       { type: 'paragraph', html: '<a href="#parent">Parent ref</a> <a href="#x%26y%22%CE%B1">Quoted ref</a> <a href="#x%2526y">Percent ref</a>' },

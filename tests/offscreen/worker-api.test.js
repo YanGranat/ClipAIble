@@ -24,7 +24,7 @@ describe('TTS worker requests', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     state.reset();
-    listeners = { message: new Set(), error: new Set() };
+    listeners = { message: new Set(), error: new Set(), messageerror: new Set() };
     dependencies.worker = {
       addEventListener: (type, listener) => listeners[type].add(listener),
       removeEventListener: (type, listener) => listeners[type].delete(listener),
@@ -42,7 +42,7 @@ describe('TTS worker requests', () => {
   async function startRequest() {
     const result = predictWithWorker('A short sentence.', 'en_US-lessac-medium');
     await Promise.resolve();
-    expect(state.getActivePredictCalls()).toBe(1);
+    expect(state.hasActiveWorkerRequests()).toBe(true);
     expect(request.type).toBe('PREDICT');
     return { result };
   }
@@ -52,9 +52,10 @@ describe('TTS worker requests', () => {
   }
 
   function expectReleased() {
-    expect(state.getActivePredictCalls()).toBe(0);
+    expect(state.hasActiveWorkerRequests()).toBe(false);
     expect(listeners.message.size).toBe(0);
     expect(listeners.error.size).toBe(0);
+    expect(listeners.messageerror.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     expect(state.workerRequests.size).toBe(0);
   }
@@ -78,6 +79,13 @@ describe('TTS worker requests', () => {
     expect(state.getTTSWorker()).toBe(null);
   });
 
+  it('keeps the internal cached model repair code across the worker boundary', async () => {
+    const { result } = await startRequest();
+    emit('message', { data: { id: request.id, type: 'ERROR', error: 'Invalid model', code: 'PIPER_MODEL_CACHE_INVALID' } });
+    await expect(result).rejects.toMatchObject({ code: 'PIPER_MODEL_CACHE_INVALID' });
+    expectReleased();
+  });
+
   it('releases both listeners after a worker error', async () => {
     const { result } = await startRequest();
     const rejected = expect(result).rejects.toThrow('Worker error during predict');
@@ -94,6 +102,29 @@ describe('TTS worker requests', () => {
     expectReleased();
   });
 
+  it('settles a response with the correct request id and an unexpected type', async () => {
+    const { result } = await startRequest();
+    const rejected = expect(result).rejects.toThrow('Unexpected speech worker response');
+    emit('message', { data: { id: request.id, type: 'STORED_SUCCESS', data: [] } });
+    await rejected;
+    expectReleased();
+  });
+
+  it('cleans up a synchronous post failure before any replacement runs', async () => {
+    dependencies.worker.postMessage = () => { throw new Error('Worker post failed'); };
+    await expect(getStoredWithWorker()).rejects.toThrow('Worker post failed');
+    expectReleased();
+  });
+
+  it('requires a download acknowledgement for the requested voice', async () => {
+    const result = downloadWithWorker('en_US-lessac-medium');
+    const rejected = expect(result).rejects.toThrow('Unexpected speech worker response');
+    await Promise.resolve();
+    emit('message', { data: { id: request.id, type: 'DOWNLOAD_SUCCESS', data: { voiceId: 'en_US-sample-medium' } } });
+    await rejected;
+    expectReleased();
+  });
+
   it('rejects pending synthesis immediately when its owner releases resources', async () => {
     const { result } = await startRequest();
     const rejected = expect(result).rejects.toThrow('TTS processing cancelled');
@@ -106,8 +137,8 @@ describe('TTS worker requests', () => {
   const phases = [
     ['VOICES', getVoicesWithWorker, [], 10000],
     ['STORED', getStoredWithWorker, [], 10000],
-    ['DOWNLOAD', downloadWithWorker, {}, 300000],
-    ['REMOVE', removeWithWorker, {}, 30000]
+    ['DOWNLOAD', downloadWithWorker, { voiceId: 'en_US-lessac-medium' }, 300000],
+    ['REMOVE', removeWithWorker, { voiceId: 'en_US-lessac-medium' }, 30000]
   ];
 
   it.each(phases)('cancels pending %s without affecting a replacement worker', async (_type, acquire) => {

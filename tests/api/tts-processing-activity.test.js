@@ -12,8 +12,8 @@ vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: (operation, opti
 vi.mock('../../scripts/locales.js', () => ({ getUILanguage: async () => 'en', tSync: key => key }));
 vi.mock('../../scripts/background/notifications.js', () => ({ createNotification: vi.fn() }));
 vi.mock('../../scripts/background/popup-connection.js', () => ({ isPopupOpen: () => false }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
-  getUILanguageCached: async () => 'en',
   checkCancellation: async (_context, runId) => { if (getProcessingSignal(runId).aborted) throw getProcessingSignal(runId).reason; }
 }));
 vi.mock('../../scripts/generation/audio-prep.js', () => ({ AUDIO_CONFIG: { DEFAULT_VOICE: 'synthetic-voice', DEFAULT_SPEED: 1, TTS_MAX_INPUT: 6000 } }));

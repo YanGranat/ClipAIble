@@ -5,7 +5,7 @@
 ClipAIble is a Manifest V3 Chrome extension with native ES modules and a background service worker. Its manifest sets Chrome 116 as the minimum version.
 
 - `scripts/background.js` coordinates requests, processing state, and downloads.
-- `popup/` contains the toolbar interface and settings.
+- `popup/` contains the toolbar interface and settings. The production package bundles the popup entry point for Chrome 116.
 - `scripts/content.js` receives subtitle requests on YouTube pages. Article extraction is injected into the selected page through `chrome.scripting`.
 - `offscreen.html` loads `dist/offscreen-bundle.js` for PDF.js, image decoding and conversion, local speech synthesis, and Blob download preparation.
 - `src/tts-worker-entry.js` builds into `dist/tts-worker-bundle.js`. Piper phonemization and ONNX Runtime inference run in this worker with the WebAssembly execution provider.
@@ -24,11 +24,11 @@ For web articles:
 - **AI Selector** uses cached CSS selectors when available and enabled. Otherwise, it asks the selected AI provider for selectors. ClipAIble extracts the matching content locally.
 - **AI Extract** asks the provider to produce structured content from page HTML, using chunks for large inputs.
 
-For PDFs, Automatic parses the text layer and layout with PDF.js. OCR renders every page with PDF.js and recognizes text on the device with a bundled Tesseract worker. **Source Language** selects the bundled recognition model or the default combined model set. **Target Language** controls optional translation of the recognized text. AI modes render pages with PDF.js and send them to an image-capable AI model. To open a local PDF, ClipAIble tries direct file access if Chrome allows it, then tries to read the PDF from the active tab before requesting the matching file in the popup. See the [PDF module](../scripts/offscreen/pdf/README.md).
+For PDFs, Automatic parses the text layer and layout with PDF.js. OCR renders every page with PDF.js and recognizes text on the device with a bundled Tesseract worker. **Source Language** selects the bundled recognition model or the default combined model set. **Target Language** controls optional translation of the recognized text. AI modes render pages with PDF.js and send them to an image-capable AI model. To open a local PDF, ClipAIble uses direct file access if Chrome allows it. Otherwise, the popup asks you to choose the matching PDF. See the [PDF module](../scripts/offscreen/pdf/README.md).
 
 YouTube and Vimeo exports use the selected article AI provider to turn available subtitles into an article, regardless of the extraction mode. The output generators create PDF, EPUB, FB2, Markdown, or audio.
 
-The PDF generator measures the rendered document in the print tab. **Single long page** scales the page proportionally if needed and verifies that the PDF contains one page before download. **Multiple pages (A4)** keeps the page background behind the repeated content spacing.
+The PDF generator measures the rendered document in the print tab and reads the generated file in chunks. **Single long page** scales the page proportionally if needed and verifies that the PDF contains one page before download. **Multiple pages (A4)** keeps the page background behind the repeated content spacing.
 
 `scripts/state/processing.js` owns document progress, cancellation, and terminal state. Each document operation has a `processingRunId`; asynchronous updates must still belong to that operation. After a service worker restart, startup restores progress, reconciles interrupted work, and cleans owned temporary resources. Summary and key-claim generation have separate job owners.
 
@@ -46,9 +46,9 @@ PDF.js text items also retain line and font information used by native PDF extra
 
 ## Services
 
-The text AI adapters support OpenAI, Anthropic, Google Gemini, xAI Grok, OpenRouter, and DeepSeek. `scripts/utils/model-catalog.js` holds model IDs, labels, capabilities, defaults, and saved-model migrations. Request adapters apply provider-specific parameters and validate responses.
+The text AI adapters support OpenAI, Anthropic, Google Gemini, xAI Grok, OpenRouter, and DeepSeek. `scripts/utils/model-catalog.js` holds model IDs, labels, capabilities, defaults, and saved-model migrations. OpenAI-compatible chat adapters use a shared transport and response parser. Provider adapters apply the parameters and error handling required by each service.
 
-Image translation is available for PDF, EPUB, and FB2 when a target language is selected. With Google Gemini, the selected article model detects text in images and the chosen **Image model** edits them with a Google AI API key. With OpenAI, dedicated OpenAI models handle both steps with the OpenAI API key. With OpenRouter, an image-capable detection model checks for text and the selected editor receives eligible images through the OpenRouter Images API. Model bindings and supported output formats are defined in `scripts/api/image-translation-catalog.js`.
+Image translation is available for PDF, EPUB, and FB2 when a target language and Automatic, AI Selector, or AI Extract are selected. With Google Gemini, the selected article model detects text in images and the chosen **Image model** edits them with a Google AI API key. With OpenAI, dedicated OpenAI models handle both steps with the OpenAI API key. With OpenRouter, an image-capable detection model checks for text and the selected editor receives eligible images through the OpenRouter Images API. Model bindings and supported output formats are defined in `scripts/api/image-translation-catalog.js`.
 
 Audio supports OpenAI, ElevenLabs, Google Gemini, OpenRouter, Qwen, Respeecher, and local Piper and Supertonic. OpenRouter sends narration to its Speech API using the selected model and voice. OpenRouter credentials are stored separately for text, image translation, and speech. Model and voice capabilities determine the available controls. Custom cloud narration preparation uses the selected text AI service when enabled. Piper and Supertonic synthesize locally after their model files are downloaded.
 
@@ -56,12 +56,12 @@ Transport retries are bounded and respect cancellation, terminal errors, and req
 
 ## Storage and resource ownership
 
-- `chrome.storage.local` stores settings, encrypted API keys, progress, summaries, key claims, selector cache, and usage history. The manifest requests `unlimitedStorage`.
+- `chrome.storage.local` stores settings, API keys, progress, summaries, key claims, selector cache, statistics, and saved-item history. The manifest requests `unlimitedStorage`.
 - Extension-origin IndexedDB stores the non-extractable AES-GCM installation key and owned binary or document-preparation records, including PDF bytes, rendered pages, print jobs, image operations, and audio downloads.
-- Piper voice models are cached in the Origin Private File System (OPFS).
+- Piper voice models are cached in the Origin Private File System (OPFS). The speech worker manages the model cache and inference.
 - Supertonic uses a versioned Cache Storage namespace. The extension verifies the byte length and SHA-256 of each model file before marking the download complete. Both publisher download locations are pinned to specific revisions.
 
-API keys are encrypted with AES-256-GCM using the installation key. Legacy encrypted values are migrated locally. Settings exports exclude API keys. Job identifiers and run ownership bind temporary records to their consumers; completion, cancellation, and startup recovery perform the corresponding cleanup.
+API keys, statistics, and saved-item history use AES-256-GCM encryption with the installation key. Existing data is migrated locally. Settings exports exclude API keys. Job identifiers and run ownership bind temporary records to their consumers. The owning workflow cleans up on completion or cancellation, and startup recovery clears abandoned records.
 
 ## Build and tests
 

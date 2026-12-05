@@ -1,16 +1,14 @@
-import { createApiError, isApiBoundaryError } from './http-errors.js';
+import { createApiError, isApiBoundaryError, isNetworkFailure } from './http-errors.js';
 // @ts-check
 // Claude API module for ClipAIble extension
 
-import { log, logError, logWarn, logDebug } from '../utils/logging.js';
+import { log, logDebug } from '../utils/logging.js';
 import { CONFIG } from '../utils/config.js';
 import { fetchBufferedResponse } from './fetch-buffered-response.js';
 import { assertCompleteAIResponse } from './response-validation.js';
+import { checkResponseOwner, createProviderResponseError, parseStructuredProviderText, readProviderJson } from './provider-response.js';
 import { parseBase64Image } from './image-data.js';
 import { callWithRetry } from '../utils/retry.js';
-import { tSync } from '../locales.js';
-import { getUILanguageCached } from '../utils/pipeline-helpers.js';
-import { handleError } from '../utils/error-handler.js';
 import { getDefaultModel, getModelMetadata } from '../utils/model-catalog.js';
 
 /** Build Messages API parameters for the selected model and response role. */
@@ -36,7 +34,7 @@ export function getClaudeRequestConfig(model, { maxTokens = 50000, shortResponse
 
 /** Select answer text without treating thinking or signatures as content. */
 export function getClaudeResponseText(response) {
-  return (response?.content || []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
+  return Array.isArray(response?.content) ? response.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('') : '';
 }
 
 /**
@@ -52,7 +50,7 @@ export async function callClaudeAPI(systemPrompt, userPrompt, apiKey, model, jso
   log('callClaudeAPI', { model, systemPromptLength: systemPrompt.length, userPromptLength: userPrompt.length });
   
   const requestBody = {
-    ...getClaudeRequestConfig(model),
+    ...getClaudeRequestConfig(model, requestOptions.modelRequest),
     messages: [
       { role: 'user', content: userPrompt }
     ]
@@ -99,87 +97,20 @@ export async function callClaudeAPI(systemPrompt, userPrompt, apiKey, model, jso
       }
     );
   } catch (fetchError) {
-    if (fetchError instanceof TypeError) Object.assign(fetchError, { code: 'network_error', translationKey: 'errorNetwork', translationParams: {} });
-    await requestOptions.checkCancelled?.();
+    if (isNetworkFailure(fetchError)) Object.assign(fetchError, { code: 'network_error', translationKey: 'errorNetwork', translationParams: {} });
+    await checkResponseOwner(requestOptions);
     throw fetchError;
   }
   
   log('Claude response', { status: response.status, ok: response.ok });
 
-  const result = await response.json();
-  await requestOptions.checkCancelled?.();
+  const result = await readProviderJson(response, requestOptions);
   assertCompleteAIResponse(result, 'claude');
-  log('Claude response received', { contentLength: getClaudeResponseText(result).length });
   
   // Claude returns content as array with text blocks
   const textContent = getClaudeResponseText(result);
-  if (!textContent) throw new Error('No content in API response');
-  
-  if (jsonResponse && textContent) {
-    try {
-      return JSON.parse(textContent);
-    } catch (e) {
-    if (isApiBoundaryError(e)) throw e;
-      // Try to extract JSON from markdown code block
-      const jsonMatch = textContent.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (jsonMatch) {
-        try {
-          return JSON.parse(jsonMatch[1].trim());
-        } catch (extractError) {
-    if (isApiBoundaryError(extractError)) throw extractError;
-          // Normalize error with context for better logging and error tracking
-          const normalized = await handleError(extractError, {
-            source: 'claude',
-            errorType: 'jsonParseError',
-            logError: true,
-            createUserMessage: false, // Keep existing localized message
-            context: {
-              operation: 'parseJsonResponse',
-              model: requestBody.model,
-              contentLength: textContent.length,
-              contentPreview: textContent.substring(0, 500),
-              extractedFromMarkdown: true
-            }
-          });
-          
-          const uiLang = await getUILanguageCached();
-          const userMessage = tSync('errorInvalidJsonResponse', uiLang);
-          /** @type {import('../types.js').ExtendedError} */
-          const error = new Error(userMessage);
-          error.code = normalized.code;
-          error.originalError = normalized.originalError;
-          error.context = normalized.context;
-          throw error;
-        }
-      }
-      
-      // Normalize error with context for better logging and error tracking
-      const normalized = await handleError(e, {
-        source: 'claude',
-        errorType: 'invalidJsonError',
-        logError: true,
-        createUserMessage: true, // Use centralized user-friendly message
-        context: {
-          operation: 'parseJsonResponse',
-          model: requestBody.model,
-          contentLength: textContent.length,
-          contentPreview: textContent.substring(0, 500),
-          extractedFromMarkdown: false
-        }
-      });
-      
-      const uiLang = await getUILanguageCached();
-      const userMessage = normalized.userMessage || tSync('errorInvalidJsonResponse', uiLang);
-      /** @type {import('../types.js').ExtendedError} */
-      const error = new Error(userMessage);
-      error.code = normalized.code;
-      error.originalError = normalized.originalError;
-      error.context = normalized.context;
-      throw error;
-    }
-  }
-  
-  return textContent;
+  if (!textContent) throw await createProviderResponseError('validation_error', 'errorNoContentReceived');
+  return jsonResponse ? parseStructuredProviderText(textContent) : textContent;
 }
 
 /**
@@ -259,30 +190,14 @@ export async function callClaudeAPIWithImage(systemPrompt, userPrompt, imageData
       }
     );
     
-    const data = await response.json();
-    await requestOptions.checkCancelled?.();
+    const data = await readProviderJson(response, requestOptions);
     assertCompleteAIResponse(data, 'claude');
     const content = getClaudeResponseText(data);
-    if (!content) {
-      logError('Claude API response missing content', { data });
-      throw new Error('No content in API response');
-    }
-    
-    if (jsonResponse) {
-      try {
-        return JSON.parse(content);
-      } catch (parseError) {
-    if (isApiBoundaryError(parseError)) throw parseError;
-        logError('Failed to parse Claude response as JSON', { content, parseError });
-        throw new Error(`Invalid JSON response from Claude: ${parseError.message}`);
-      }
-    }
-    
-    return content;
+    if (!content) throw await createProviderResponseError('validation_error', 'errorNoContentReceived');
+    return jsonResponse ? parseStructuredProviderText(content) : content;
   } catch (error) {
     if (isApiBoundaryError(error)) throw error;
-    await requestOptions.checkCancelled?.();
-    logError('Claude API call with image failed', error);
+    await checkResponseOwner(requestOptions);
     throw error;
   }
 }
@@ -371,138 +286,14 @@ export async function callClaudeAPIWithImageAndHistory(systemPrompt, userPrompt,
       }
     );
     
-    const data = await response.json();
-    await requestOptions.checkCancelled?.();
+    const data = await readProviderJson(response, requestOptions);
     assertCompleteAIResponse(data, 'claude');
     const content = getClaudeResponseText(data);
-    if (!content) {
-      logError('Claude API response missing content', { data });
-      throw new Error('No content in API response');
-    }
-    
-    let result;
-    if (jsonResponse) {
-      try {
-        result = JSON.parse(content);
-      } catch (parseError) {
-    if (isApiBoundaryError(parseError)) throw parseError;
-        // Try to fix common JSON issues: unescaped control characters
-        logWarn('Failed to parse Claude response as JSON, attempting to fix', { 
-          parseError: parseError.message,
-          contentPreview: content.substring(0, 200)
-        });
-        
-        try {
-          // Try to extract JSON from markdown code block first
-          const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-          if (jsonMatch) {
-            result = JSON.parse(jsonMatch[1].trim());
-            log('Successfully parsed JSON from markdown code block');
-          } else {
-            // Try to fix unescaped control characters in JSON strings
-            // Replace unescaped newlines, tabs, etc. in string values
-            let fixedContent = content;
-            
-            // Fix unescaped newlines in string values (but not in the JSON structure itself)
-            // This regex finds string values and fixes unescaped newlines
-            fixedContent = fixedContent.replace(/"([^"\\]*(\\.[^"\\]*)*)"/g, (match, str) => {
-              // Only fix if it contains unescaped control characters
-              if (/[\n\r\t]/.test(str)) {
-                return '"' + str.replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
-              }
-              return match;
-            });
-            
-            result = JSON.parse(fixedContent);
-            log('Successfully parsed JSON after fixing control characters');
-          }
-        } catch (fixError) {
-    if (isApiBoundaryError(fixError)) throw fixError;
-          // Last resort: try to extract text field manually if JSON structure is visible
-          logWarn('JSON fix failed, attempting manual extraction', { 
-            fixError: fixError.message,
-            contentLength: content.length
-          });
-          
-          // Last resort: try to extract text field manually if JSON structure is visible
-          // Look for "text": "..." pattern, handling unescaped characters
-          // Try multiple patterns to handle different JSON malformations
-          let extractedText = null;
-          let mergeWithPrevious = 'paragraph';
-          let metadata = {};
-          
-          // Pattern 1: Standard JSON string (may have escaped quotes)
-          const textMatch1 = content.match(/"text"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-          if (textMatch1) {
-            extractedText = textMatch1[1];
-            // Unescape JSON string
-            extractedText = extractedText.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-          } else {
-            // Pattern 2: Text field with unescaped newlines (find from "text": to next " or end)
-            const textStartMatch = content.match(/"text"\s*:\s*"/);
-            if (textStartMatch) {
-              const startPos = textStartMatch.index + textStartMatch[0].length;
-              // Find the end of the text field - look for ", or end of content if JSON is incomplete
-              let endPos = content.indexOf('",', startPos);
-              if (endPos === -1) {
-                // JSON might be incomplete, try to find end of text field by looking for next field
-                const nextFieldMatch = content.substring(startPos).match(/",\s*"(?:mergeWithPrevious|metadata)"/);
-                if (nextFieldMatch) {
-                  endPos = startPos + nextFieldMatch.index;
-                } else {
-                  // Last resort: use rest of content (JSON is incomplete)
-                  endPos = content.length;
-                }
-              }
-              if (endPos > startPos) {
-                extractedText = content.substring(startPos, endPos);
-                // Replace unescaped newlines/tabs with escaped versions for proper handling
-                extractedText = extractedText.replace(/\n/g, '\n').replace(/\r/g, '\r').replace(/\t/g, '\t');
-              }
-            }
-          }
-          
-          // Extract mergeWithPrevious if present
-          const mergeMatch = content.match(/"mergeWithPrevious"\s*:\s*"([^"]+)"/);
-          if (mergeMatch && ['direct', 'newline', 'paragraph'].includes(mergeMatch[1])) {
-            mergeWithPrevious = mergeMatch[1];
-          }
-          
-          // Extract metadata if present (try to parse safely)
-          const metadataMatch = content.match(/"metadata"\s*:\s*(\{[^}]*\})/);
-          if (metadataMatch) {
-            try {
-              metadata = JSON.parse(metadataMatch[1]);
-            } catch (e) {
-    if (isApiBoundaryError(e)) throw e;
-              // Ignore metadata parse errors
-            }
-          }
-          
-          if (extractedText) {
-            result = {
-              text: extractedText,
-              mergeWithPrevious: mergeWithPrevious,
-              metadata: metadata
-            };
-            log('Successfully extracted text field manually from malformed JSON', {
-              textLength: extractedText.length,
-              hasMergeWithPrevious: !!mergeMatch,
-              hasMetadata: !!metadataMatch
-            });
-          } else {
-            logError('Failed to parse Claude response as JSON and could not extract text', { 
-              content: content.substring(0, 1000),
-              parseError: parseError.message 
-            });
-            throw new Error(`Invalid JSON response from Claude: ${parseError.message}`);
-          }
-        }
-      }
-    } else {
-      result = content;
-    }
-    
+    if (!content) throw await createProviderResponseError('validation_error', 'errorNoContentReceived');
+    const escapeLiteralWhitespace = value => value.replace(/"([^"\\]*(\\.[^"\\]*)*)"/g, (match, inner) =>
+      '"' + inner.replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"');
+    const result = jsonResponse ? await parseStructuredProviderText(content, escapeLiteralWhitespace) : content;
+
     return {
       result,
       assistantMessage: data.content, // Preserve signed thinking blocks in history.
@@ -510,8 +301,7 @@ export async function callClaudeAPIWithImageAndHistory(systemPrompt, userPrompt,
     };
   } catch (error) {
     if (isApiBoundaryError(error)) throw error;
-    await requestOptions.checkCancelled?.();
-    logError('Claude API call with image and history failed', error);
+    await checkResponseOwner(requestOptions);
     throw error;
   }
 }

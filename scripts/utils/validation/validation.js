@@ -1,5 +1,6 @@
 // @ts-check
-import { setError, ERROR_CODES } from '../../state/processing.js';
+import { setError } from '../../state/processing.js';
+import { ERROR_CODES } from '../error-codes.js';
 import { getUILanguage, tSync } from '../../locales.js';
 import { getAudioRequirementIssue, getAudioVoiceIssue, getImageRequirementIssue, getLocalModelIssue } from '../../processing/export-requirements.js';
 

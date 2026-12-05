@@ -17,7 +17,8 @@ vi.mock('../../scripts/utils/security/encryption.js', async original => ({ ...aw
 }) }));
 vi.mock('../../scripts/generation/audio-prep.js', async original => ({ ...await original(),
   prepareContentForAudio: vi.fn(async () => [{ text: 'First observation.', index: 0 }, { text: 'Second observation.', index: 1 }]) }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', async original => ({ ...await original(), getUILanguageCached: async () => 'en', checkCancellation: async () => {} }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/pipeline-helpers.js', async original => ({ ...await original(), checkCancellation: async () => {} }));
 vi.mock('../../scripts/state/processing.js', async original => ({ ...await original(), getProcessingState: () => ({ progress: 0 }), isCancelled: () => false }));
 
 beforeEach(() => {

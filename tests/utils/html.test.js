@@ -216,9 +216,17 @@ describe('adjustColorBrightness', () => {
 
 describe('cleanTitle', () => {
   it('should remove invisible characters', () => {
-    expect(cleanTitle('Title\u200B\u200C\u200D')).toBe('Title');
     expect(cleanTitle('Title\u00AD')).toBe('Title');
     expect(cleanTitle('Title\uFEFF')).toBe('Title');
+  });
+
+  it.each([
+    '\u0627\u0646\u062F\u0627\u0632\u0647\u200C\u06AF\u06CC\u0631\u06CC',
+    '\u0E15\u0E31\u0E27\u0E2D\u0E22\u0E48\u0E32\u0E07\u200B\u0E17\u0E14\u0E2A\u0E2D\u0E1A',
+    '\u{1F469}\u200D\u{1F4BB} Field notes'
+  ])('preserves authored joins and break opportunities in titles: %s', title => {
+    expect(cleanTitle(title)).toBe(title);
+    expect(cleanTitleFromServiceTokens('  ' + title + ' ###')).toBe(title);
   });
 
   it('should normalize dashes', () => {

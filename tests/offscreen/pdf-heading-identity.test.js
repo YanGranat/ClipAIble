@@ -21,6 +21,42 @@ it('preserves the separately determined levels of repeated heading text', () => 
   ]);
 });
 
+it('keeps repeated headings with equivalent typography at the same level', () => {
+  const elements = ['Preface', 'Method', 'Background', 'Method'].map((text, index) => ({
+    type: 'heading', text, fontSize: 20, pageNum: index + 1
+  }));
+  const result = processContent(elements, { baseFontSize: 12 }, { title: 'Example Handbook' }, 'https://example.test/handbook.pdf');
+
+  expect(result.elements.map(({ text, level }) => ({ text, level }))).toEqual([
+    { text: 'Preface', level: 1 },
+    { text: 'Method', level: 1 },
+    { text: 'Background', level: 1 },
+    { text: 'Method', level: 1 }
+  ]);
+});
+
+it('uses typography for ambiguous bookmark titles while retaining unambiguous outline nesting', () => {
+  const headings = [
+    ['Preface', 22], ['Overview', 22], ['Approach', 22], ['Detail', 22], ['Overview', 16], ['Limitations', 16]
+  ].map(([text, fontSize], index) => ({ type: 'heading', text, fontSize, pageNum: index + 1 }));
+  const outline = [
+    { title: 'Preface', items: [] },
+    { title: 'Overview', items: [] },
+    { title: 'Approach', items: [{ title: 'Detail', items: [] }, { title: 'Overview', items: [] }, { title: 'Limitations', items: [] }] }
+  ];
+
+  const result = processContent(headings, { baseFontSize: 12 }, { title: 'Example Handbook' }, 'https://example.test/handbook.pdf', outline);
+
+  expect(result.elements.map(({ text, level }) => ({ text, level }))).toEqual([
+    { text: 'Preface', level: 1 },
+    { text: 'Overview', level: 1 },
+    { text: 'Approach', level: 1 },
+    { text: 'Detail', level: 2 },
+    { text: 'Overview', level: 2 },
+    { text: 'Limitations', level: 2 }
+  ]);
+});
+
 it('consumes the metadata-equivalent front title without removing a repeated body heading', () => {
   const metadataTitle = 'Caf\u00e9 Watch';
   const label = { type: 'heading', text: 'Field Notes', pageNum: 1, level: 1 };

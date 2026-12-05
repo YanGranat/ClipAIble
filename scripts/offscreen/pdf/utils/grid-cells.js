@@ -21,12 +21,13 @@ export function extractPaintedTables(lines, graphics, baseFontSize) {
       line.x >= region.x - tolerance && line.x + (line.width || 0) <= region.x + region.width + tolerance);
     if (owned.length < 2) continue;
     const grouped = clusterObjects(owned, line => line.y, tolerance, 'painted grid rows');
-    const rows = getBorderedGridRows(grouped, graphics, baseFontSize, tolerance);
-    if (!rows) continue;
+    const grid = recoverBorderedGrid(grouped, graphics, baseFontSize, tolerance);
+    if (!grid) continue;
+    const { rows, columnEdges } = grid;
     for (const line of owned) used.add(line);
     tables.push({ type: 'table', cellFormat: 'text', rows, rowCount: rows.length, columnCount: rows[0].length,
       hasHeaders: grouped[0].some(line => line.isBold), text: rows.map(row => row.join(' ')).join('\n'),
-      lines: owned, pageNum: owned[0].pageNum, minY: Math.min(...owned.map(line => line.y)), maxY: Math.max(...owned.map(line => line.y)),
+      lines: owned, columnEdges, pageNum: owned[0].pageNum, minY: Math.min(...owned.map(line => line.y)), maxY: Math.max(...owned.map(line => line.y)),
       paintedBounds: { left: region.x, right: region.x + region.width, top: region.y, bottom: region.y + region.height } });
   }
   const ruled = extractHorizontalTables(lines.filter(line => !used.has(line)), graphics, baseFontSize);
@@ -161,7 +162,7 @@ function extractHorizontalTables(lines, graphics, baseFontSize) {
 }
 
 /** Recover cells only when complete painted borders enclose every owned row. */
-export function getBorderedGridRows(rowLines, graphics, baseFontSize, tolerance) {
+export function recoverBorderedGrid(rowLines, graphics, baseFontSize, tolerance) {
   if (!graphics?.lines || rowLines.length < 2 || rowLines.some(lines => !lines.length)) return null;
   const allLines = rowLines.flat();
   if (allLines.some(line => !Number.isFinite(line.x) || !Number.isFinite(line.y))) return null;
@@ -203,5 +204,5 @@ export function getBorderedGridRows(rowLines, graphics, baseFontSize, tolerance)
     }
     result.push(cells.map(cell => cell.join(' ').trim()));
   }
-  return result;
+  return { rows: result, columnEdges: columns };
 }

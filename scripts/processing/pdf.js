@@ -4,7 +4,8 @@
 
 import { log, logError, logWarn, criticalLog } from '../utils/logging.js';
 import { tSync } from '../locales.js';
-import { checkCancellation, updateProgress, getUILanguageCached, getProcessingCallbacks, getAIRequestOptions } from '../utils/pipeline-helpers.js';
+import { checkCancellation, updateProgress, getProcessingCallbacks, getAIRequestOptions } from '../utils/pipeline-helpers.js';
+import { getUILanguageCached } from '../utils/ui-language.js';
 import { PROCESSING_STAGES, updateState } from '../state/processing.js';
 import { extractPdfContent } from '../extraction/pdf.js';
 import { callAIWithImageAndHistory } from '../api/index.js';
@@ -13,7 +14,6 @@ import { renderPrompt } from '../settings/prompt-catalog.js';
 import { buildPdfPageUserPrompt } from '../extraction/prompts.js';
 import { extractPdfViaOffscreen, getPdfMetadata, renderAllPdfPages, readRenderedPdfPage } from '../api/pdf-offscreen.js';
 import { removePdfOperation } from '../api/pdf-operation-storage.js';
-import { extractPdfDataFromTab } from '../api/pdf-data-extractor.js';
 import { validatePdfData } from '../api/pdf-storage.js';
 import { requestPdfFileSelectionViaMessage } from '../api/pdf-selection.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
@@ -21,22 +21,28 @@ import { fetchPdfFile } from '../offscreen/pdf/utils/pdf-fetcher.js';
 import { createPdfError, localizePdfError } from '../utils/pdf-errors.js';
 import { preservePdfFigures } from './pdf-figures.js';
 import { joinPdfMarkdownPages, parsePdfMarkdown } from './pdf-markdown.js';
+import { resolveLocalPdfTab } from '../utils/pdf.js';
+import { checkSourceUrl } from '../extraction/export-source.js';
 
-/**
- * Get PDF data with fallback strategies
- * Tries multiple methods in order: IndexedDB -> Extract from tab -> File picker (for local) or Fetch (for web)
- * @param {string} pdfUrl - PDF file URL
- * @param {number|null} tabId - Tab ID where PDF is open (for local files)
- * @returns {Promise<ArrayBuffer>} PDF file data as ArrayBuffer
- * @throws {Error} If PDF data cannot be obtained
- */
-async function getPdfDataWithFallback(pdfUrl, tabId = null, requestOptions = {}) {
+async function hasLocalPdfAccess() {
+  try { return await chrome.extension?.isAllowedFileSchemeAccess?.() === true; }
+  catch { return false; }
+}
+
+async function checkLocalPdfSource({ tabId, url }) {
+  if (!Number.isInteger(tabId) || !url) return;
+  const tab = await resolveLocalPdfTab(await chrome.tabs.get(tabId).catch(() => null));
+  if (!tab) throw createPdfError('The PDF source tab was closed', 'errorTabClosedDuringProcessing');
+  checkSourceUrl(url.split('#')[0], tab.url?.split('#')[0]);
+}
+
+/** Read a web PDF directly, or obtain local bytes under a current grant or an explicit file selection. */
+async function acquirePdfData(pdfUrl, source, requestOptions) {
   await requestOptions.checkCancelled?.();
-  let bytes = null;
+  let bytes;
   if (pdfUrl.startsWith('file://')) {
-    let fileAccessAllowed = false;
-    try { fileAccessAllowed = await chrome.extension?.isAllowedFileSchemeAccess?.() === true; }
-    catch { /* The file picker remains available when the permission cannot be read. */ }
+    await checkLocalPdfSource(source);
+    const fileAccessAllowed = await hasLocalPdfAccess();
     await requestOptions.checkCancelled?.();
     if (fileAccessAllowed) {
       try { bytes = await fetchPdfFile(pdfUrl, null, requestOptions); }
@@ -44,20 +50,15 @@ async function getPdfDataWithFallback(pdfUrl, tabId = null, requestOptions = {})
         await requestOptions.checkCancelled?.();
         if (requestOptions.signal?.aborted) throw requestOptions.signal.reason;
         if (['errorPdfTooLarge', 'errorTimeout', 'statusCancelled'].includes(error.translationKey)) throw error;
-        logWarn('Local PDF bytes unavailable; trying file selection', { error: error.message });
+        logWarn('Local PDF bytes unavailable; trying file selection', { code: error.translationKey });
       }
-    }
-    if (!bytes && tabId != null) {
-      try { bytes = await extractPdfDataFromTab(pdfUrl, tabId); }
-      catch (error) {
-        await requestOptions.checkCancelled?.();
-        logWarn('PDF tab bytes unavailable; requesting file selection', { error: error.message });
-      }
+      if (bytes && !await hasLocalPdfAccess()) bytes = undefined;
     }
     await requestOptions.checkCancelled?.();
     if (!bytes) bytes = await requestPdfFileSelectionViaMessage(pdfUrl, requestOptions);
     await requestOptions.checkCancelled?.();
     if (!bytes) throw createPdfError('PDF file selection cancelled', 'errorPdfDataUnavailable');
+    await checkLocalPdfSource(source);
   } else if (/^https?:\/\//i.test(pdfUrl)) {
     bytes = await fetchPdfFile(pdfUrl, null, requestOptions);
   } else {
@@ -66,7 +67,7 @@ async function getPdfDataWithFallback(pdfUrl, tabId = null, requestOptions = {})
   await requestOptions.checkCancelled?.();
   try { validatePdfData(bytes, 'PDF acquisition'); }
   catch (error) { throw createPdfError(error.message, 'errorPdfInvalid'); }
-  return fetchPdfFile(pdfUrl, bytes, requestOptions);
+  return bytes;
 }
 
 /**
@@ -254,7 +255,7 @@ async function processPdfPage(data, pdfUrl) {
     };
     
     const requestOptions = { ...getAIRequestOptions(data), processingRunId: data.processingRunId };
-    const pdfData = await getPdfDataWithFallback(pdfUrl.split('#')[0], tabId, requestOptions);
+    const pdfData = await acquirePdfData(pdfUrl.split('#')[0], data, requestOptions);
     const preserveImagePages = !ocr && !data.extractionOnly && ['pdf', 'epub', 'fb2', 'markdown'].includes(data.outputFormat || 'pdf');
     const originalLanguage = !data.language || data.language === 'auto';
     const preserveOriginalFigures = preserveImagePages && (data.outputFormat || 'pdf') === 'pdf' && originalLanguage;
@@ -338,7 +339,7 @@ async function processPdfPageWithAI(data, pdfUrl) {
     log('Removed URL fragment from PDF URL', { original: pdfUrl, cleaned: cleanPdfUrl });
   }
   
-  const pdfData = await getPdfDataWithFallback(cleanPdfUrl, tabId, requestOptions);
+  const pdfData = await acquirePdfData(cleanPdfUrl, data, requestOptions);
 
   // Stage 1: Get PDF metadata (MINIMAL - just get page count, nothing else)
   // CRITICAL: Do this as fast as possible, no unnecessary operations

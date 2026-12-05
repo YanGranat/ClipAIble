@@ -14,7 +14,7 @@ beforeEach(() => {
   dom = new JSDOM(readFileSync(new URL('../../popup/popup.html', import.meta.url), 'utf8'));
   vi.stubGlobal('document', dom.window.document); vi.stubGlobal('Option', dom.window.Option);
   elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
-  elements.mainFormatSelect.value = 'audio'; elements.outputFormat.value = 'audio';
+  elements.mainFormatSelect.value = 'audio';
   saves = vi.fn(); voices = { current: {} };
   audio = initAudio({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, audioVoiceMap: voices,
     getElement: id => elements[id], setElementGroupDisplay: (id, display) => { elements[id].style.display = display; } });
@@ -126,7 +126,6 @@ it('shows workspace configuration for Qwen 3.1 and retains a saved legacy voice 
   expect(elements.audioVoice.value).toBe('Elias');
   expect(elements.audioVoice.selectedOptions[0].disabled).toBe(true);
   expect(elements.audioVoice.selectedOptions[0].dataset.i18n).toBe('voiceUnavailable');
-  expect(audio.getVoiceIdByIndex('qwen', elements.audioVoice.selectedIndex)).toBeNull();
   elements.qwenModel.value = 'qwen3-tts-flash'; audio.updateAudioProviderUI();
   expect(elements.qwenWorkspaceGroup.style.display).toBe('none');
   expect(elements.audioVoice.value).toBe('Elias');
@@ -159,6 +158,18 @@ it('restores provider-specific choices across switches and migrates only the inv
   expect(elements.audioVoice.value).toBe('fr_FR-mls-medium');
 });
 
+it('restores a real Piper voice from an old numeric preference and saves the actual voice ID', () => {
+  voices.current.offline = '0';
+  elements.audioProvider.value = 'offline';
+  audio.updateAudioProviderUI();
+  expect(elements.audioVoice.value).toBe('en_US-lessac-medium');
+  expect(voices.current.offline).toBe('en_US-lessac-medium');
+  setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, settingsModule: audio });
+  elements.audioVoice.value = 'en_GB-alan-medium';
+  elements.audioVoice.dispatchEvent(new dom.window.Event('change'));
+  expect(voices.current.offline).toBe('en_GB-alan-medium');
+});
+
 it('keeps unavailable saved OpenAI voices visible without replacing preferences', () => {
   voices.current.openai = 'nova';
   elements.audioProvider.value = 'openai'; audio.updateAudioProviderUI();
@@ -174,7 +185,7 @@ it('keeps unavailable saved OpenAI voices visible without replacing preferences'
 });
 
 it('persists Qwen setup fields and updates model capabilities through the registered handlers', () => {
-  setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, settingsModule: audio, log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() });
+  setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, settingsModule: audio });
   elements.audioProvider.value = 'qwen';
   elements.qwenModel.value = 'qwen-audio-3.1-tts-plus'; elements.qwenModel.dispatchEvent(new dom.window.Event('change'));
   elements.qwenRegion.value = 'beijing'; elements.qwenRegion.dispatchEvent(new dom.window.Event('change'));
@@ -197,7 +208,7 @@ it('keeps another provider’s saved voice when the picker is used during a prov
   chrome.storage.local.set.mockImplementation(async patch => Object.assign(stored, structuredClone(patch)));
   const realAudio = initAudio({ elements, STORAGE_KEYS, debouncedSaveSettings, audioVoiceMap: voices,
     getElement: id => elements[id], setElementGroupDisplay: (id, display) => { elements[id].style.display = display; } });
-  setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings, settingsModule: realAudio, log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() });
+  setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings, settingsModule: realAudio });
   elements.audioProvider.value = 'openai';
   realAudio.updateAudioProviderUI();
   expect(elements.audioVoice.value).toBe('marin');

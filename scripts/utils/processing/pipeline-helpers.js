@@ -5,7 +5,7 @@
 import { supportsDocumentAbstract } from '../../processing/export-requirements.js';
 
 import { isCancelled, isCurrentProcessingRun, getScopedUpdateState, getProcessingSignal, markProcessingRequestStarted } from '../../state/processing.js';
-import { getDocumentReadyMessage, getExportFormatLabelKey, getUILanguage, tSync } from '../../locales.js';
+import { getDocumentReadyMessage, getExportFormatLabelKey, tSync } from '../../locales.js';
 import { updateState, getProcessingState } from '../../state/processing.js';
 import { PROCESSING_STAGES } from '../../state/processing.js';
 import { log, logError, logWarn } from '../logging.js';
@@ -13,41 +13,11 @@ import { recordSave } from '../../stats/index.js';
 import { completeProcessing, setError, cancelProcessing } from '../../state/processing.js';
 import { handleError } from '../error-handler.js';
 import { detectSourceLanguage } from '../../translation/detection.js';
-import { CONFIG } from '../config.js';
 import { isPopupOpen } from '../../background/popup-connection.js';
 import { createNotification } from '../../background/notifications.js';
 import { isImageTranslationEnabled } from '../../api/image-translation-catalog.js';
 import { isPdfSelectionCancelled } from '../pdf-errors.js';
-
-// Cache for UI language to avoid repeated async calls
-let cachedUILang = null;
-let uiLanguageEpoch = 0;
-chrome.storage.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && Object.hasOwn(changes, 'ui_language')) clearUILanguageCache();
-});
-
-/**
- * Get UI language with caching
- * @returns {Promise<string>} UI language code
- */
-export async function getUILanguageCached() {
-  if (!cachedUILang) {
-    const epoch = uiLanguageEpoch;
-    const language = await getUILanguage();
-    if (epoch !== uiLanguageEpoch) return getUILanguageCached();
-    cachedUILang = language;
-  }
-  return cachedUILang;
-}
-
-/**
- * Clear UI language cache (useful when language changes)
- * @returns {void}
- */
-export function clearUILanguageCache() {
-  uiLanguageEpoch++;
-  cachedUILang = null;
-}
+import { getUILanguageCached } from '../ui-language.js';
 
 export function getProcessingCallbacks(data) {
   if (data.extractionOnly) {
@@ -129,75 +99,36 @@ export async function updateProgress(stage, statusKey, progress, options = {}) {
 }
 
 /**
- * Finalize processing: record stats, update state, and complete
- * @param {Pick<import('../../types.js').ProcessingData, 'title'|'url'|'processingRunId'|'outputFormat'>} data - Completion identity and metadata
- * @param {function(): Promise<void>} stopKeepAlive - Function to stop keep-alive
- * @param {{current: number}|null} processingStartTimeRef - Reference object with current property (can be null)
- * @returns {Promise<void>}
+ * Finalize the active export and record its completed download.
+ * @param {Pick<import('../../types.js').ProcessingData, 'title'|'url'|'processingRunId'|'outputFormat'>} data
+ * @param {function(): Promise<void>} stopKeepAlive
  */
-export async function finalizeProcessing(data, stopKeepAlive, processingStartTimeRef) {
-  if (isCancelled(data.processingRunId)) return;
-  log('🎉 Processing complete - file ready for download');
-  
-  // Record stats (non-blocking - errors are handled inside recordSave)
-  try {
-    const processingTime = processingStartTimeRef && processingStartTimeRef.current 
-      ? Date.now() - processingStartTimeRef.current 
-      : 0;
-    const savedFormat = data.outputFormat || 'pdf';
-    
-    await recordSave({
-      title: data.title || '',
-      url: data.url,
-      format: savedFormat,
-      processingTime
-    });
-  } catch (error) {
-    logError('Failed to record stats (non-critical)', error);
-    // Continue even if stats recording fails
-  }
-  if (isCancelled(data.processingRunId)) return;
-  
-  // Store format in state for success message
-  const savedFormat = data.outputFormat || 'pdf';
-  // outputFormat is part of ProcessingState type (used for UI display and polling intervals)
-  updateState({ outputFormat: savedFormat }, data.processingRunId);
-  
-  if (processingStartTimeRef && processingStartTimeRef.current !== null) {
-    processingStartTimeRef.current = null;
-  }
-  await completeProcessing(stopKeepAlive, data.processingRunId);
-  if (isCancelled(data.processingRunId)) return;
+export async function finalizeProcessing(data, stopKeepAlive) {
+  const { processingRunId } = data;
+  if (isCancelled(processingRunId)) return;
+  const { startTime, imageTranslationFailureCount, documentAbstractFailed } = getProcessingState();
+  const format = data.outputFormat || 'pdf';
+  const statistics = Promise.resolve().then(() => recordSave({
+    title: data.title || '', url: data.url, format,
+    processingTime: startTime ? Math.max(Date.now() - startTime, 0) : 0
+  })).catch(error => logError('Failed to record statistics', error));
 
-  // Show completion notification only if popup is closed.
-  // This is useful for long operations when user switches to other tasks.
   try {
-    if (isPopupOpen()) {
-      log('Completion notification skipped (popup is open)', { timestamp: Date.now() });
-      return;
+    updateState({ outputFormat: format }, processingRunId);
+    await completeProcessing(stopKeepAlive, processingRunId);
+    if (isCancelled(processingRunId) || isPopupOpen()) return;
+    const language = await getUILanguageCached();
+    if (isCancelled(processingRunId) || isPopupOpen()) return;
+    const label = tSync(getExportFormatLabelKey(format) || 'formatPdf', language);
+    const notice = getDocumentReadyMessage(label, imageTranslationFailureCount, documentAbstractFailed);
+    const title = tSync(notice.key, language, notice.params);
+    try {
+      await createNotification(notice.detailKey ? title + '\n' + tSync(notice.detailKey, language) : title);
+    } catch (error) {
+      logWarn('Failed to show completion notification', error);
     }
-
-    const uiLang = await getUILanguageCached();
-    const state = getProcessingState();
-    const savedFormat = data.outputFormat || state.outputFormat || 'pdf';
-    const formatKey = getExportFormatLabelKey(savedFormat) || 'formatPdf';
-    const formatLabel = tSync(formatKey, uiLang);
-
-    const notice = getDocumentReadyMessage(formatLabel, state.imageTranslationFailureCount, state.documentAbstractFailed);
-    const ready = tSync(notice.key, uiLang, notice.params);
-    const message = notice.detailKey ? ready + '\n' + tSync(notice.detailKey, uiLang) : ready;
-
-    log('Showing completion notification (popup is closed)', {
-      timestamp: Date.now(),
-      outputFormat: savedFormat,
-      message
-    });
-    if (isCancelled(data.processingRunId) || isPopupOpen()) return;
-    await createNotification(message);
-  } catch (notifError) {
-    logWarn('Failed to show completion notification (non-critical)', {
-      error: notifError?.message || String(notifError)
-    });
+  } finally {
+    await statistics;
   }
 }
 
@@ -206,50 +137,19 @@ export async function finalizeProcessing(data, stopKeepAlive, processingStartTim
  * @param {import('../../types.js').ProcessingData} data - Processing data
  * @param {import('../../types.js').ExtractionResult} result - Extracted content result
  * @param {function(): Promise<void>} stopKeepAlive - Function to stop keep-alive
- * @param {{current: number}} processingStartTimeRef - Reference object with current property
  * @param {import('../../types.js').ContinueProcessingPipelineFunction} continuePipeline - Function to continue processing pipeline
  * @returns {Promise<void>}
  */
-export async function handleProcessingResult(data, result, stopKeepAlive, processingStartTimeRef, continuePipeline) {
+export async function handleProcessingResult(data, result, stopKeepAlive, continuePipeline) {
   if (isCancelled(data.processingRunId)) return;
-  log(`✅ Content extraction complete: ${result.content?.length || 0} items`, { 
-    title: result.title,
-    outputFormat: data.outputFormat
-  });
-  
-  // Continue with standard pipeline: translation, TOC/Abstract, generation
-  // CRITICAL: Log voice before passing to continueProcessingPipeline
-  if (data.outputFormat === 'audio') {
-    log('[ClipAIble Background] ===== VOICE BEFORE continueProcessingPipeline =====', {
-      timestamp: Date.now(),
-      outputFormat: data.outputFormat,
-      audioProvider: data.audioProvider,
-      audioVoice: data.audioVoice,
-      audioVoiceType: typeof data.audioVoice,
-      audioVoiceString: String(data.audioVoice || ''),
-      isNumeric: /^\d+$/.test(String(data.audioVoice || '')),
-      hasUnderscore: data.audioVoice && String(data.audioVoice).includes('_'),
-      hasDash: data.audioVoice && String(data.audioVoice).includes('-'),
-      isValidFormat: data.audioVoice && (String(data.audioVoice).includes('_') || String(data.audioVoice).includes('-')),
-      googleTtsVoice: data.googleTtsVoice,
-      VOICE_STRING: `VOICE="${String(data.audioVoice || '')}"`, // Explicit string for visibility
-      source: 'handleProcessingResult',
-      willBePassedToContinueProcessingPipeline: true
-    });
-  }
-  
-  log('About to call continueProcessingPipeline', {
-    outputFormat: data.outputFormat,
-    timestamp: Date.now()
-  });
-  
+  log('Content extracted', { items: result.content?.length || 0, format: data.outputFormat });
   const generationResult = await continuePipeline(data, result, stopKeepAlive);
   if (isCancelled(data.processingRunId)) return;
   if ((data.outputFormat || 'pdf') === 'pdf' && generationResult && typeof generationResult === 'object' &&
       'deferred' in generationResult && generationResult.deferred === true) return;
   
   // After generation, finalize processing
-  await finalizeProcessing(data, stopKeepAlive, processingStartTimeRef);
+  await finalizeProcessing(data, stopKeepAlive);
 }
 
 /**
@@ -267,20 +167,6 @@ export async function handleProcessingError(error, data, stopKeepAlive, errorCon
     if (data.processingRunId) await cancelProcessing(stopKeepAlive, data.processingRunId);
     return;
   }
-  logError('Processing failed', {
-    error: error?.message || String(error),
-    errorStack: error?.stack,
-    errorName: error?.name,
-    timestamp: Date.now(),
-    ...errorContext
-  });
-  
-  // Check if processing was cancelled - don't set error if cancelled
-  if (isCancelled(data.processingRunId)) {
-    log('Processing was cancelled, not setting error');
-    return;
-  }
-  
   const normalized = await handleError(error, {
     source: errorContext.source || 'articleProcessing',
     errorType: errorContext.errorType || 'contentExtractionFailed',
@@ -349,27 +235,7 @@ export async function handleTranslation(
     log('Starting image translation', { targetLanguage: language });
     await updateProgress(PROCESSING_STAGES.TRANSLATING, 'statusAnalyzingImages', 40, { processingRunId: data.processingRunId });
     
-    // Use detected language from automatic extraction if available, otherwise detect from content
-    let sourceLang;
-    if (result.detectedLanguage) {
-      sourceLang = result.detectedLanguage;
-      log('🌍 LANGUAGE DETECTION: Using detected language for image translation', {
-        sourceLanguage: sourceLang,
-        targetLanguage: language,
-        source: 'result.detectedLanguage (from extraction)'
-      });
-    } else {
-      log('🔍 LANGUAGE DETECTION: Detecting source language from content for image translation', {
-        targetLanguage: language,
-        method: 'detectSourceLanguage (character-based)'
-      });
-      sourceLang = detectSourceLanguage(result.content);
-      log('🌍 LANGUAGE DETECTION: Source language detected for image translation', {
-        sourceLanguage: sourceLang,
-        targetLanguage: language,
-        method: 'character-based detection'
-      });
-    }
+    const sourceLang = result.detectedLanguage || detectSourceLanguage(result.content);
     result.content = await translateImages(
       result.content, sourceLang, language, 
       data.apiKey, data.googleApiKey, data.model, updateState, {
@@ -386,25 +252,10 @@ export async function handleTranslation(
   
   log('Starting text translation', { targetLanguage: language });
   
-  // Analyze content size for translation
-  const totalTextLength = result.content ? result.content.reduce((sum, item) => {
-    const text = (item.text || '').replace(/<[^>]+>/g, '').trim();
-    return sum + text.length;
-  }, 0) : 0;
-  const estimatedBatches = Math.ceil(totalTextLength / CONFIG.TRANSLATION_CHUNK_SIZE);
-  const usagePercent = Math.round((totalTextLength / (CONFIG.TRANSLATION_CHUNK_SIZE * 100)) * 100); // Rough estimate
-  
-  log('📊 Translation metrics', {
-    totalTextLength: totalTextLength,
-    chunkSizeLimit: CONFIG.TRANSLATION_CHUNK_SIZE,
-    estimatedBatches: estimatedBatches,
-    contentItems: result.content?.length || 0
-  });
-  
   await updateProgress(PROCESSING_STAGES.TRANSLATING, 'statusTranslatingText', 45, { processingRunId: data.processingRunId });
   result = await translateContent(result, language, data.apiKey, data.model, updateState, getAIRequestOptions(data));
   await getAIRequestOptions(data).checkCancelled();
-  log(`✅ Translation complete: content translated to ${language}`, { title: result.title });
+  log('Translation completed', { language });
   
   return result;
 }

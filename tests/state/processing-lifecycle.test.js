@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cancelProcessing, completeProcessing, getProcessingRunId, getProcessingState, getScopedUpdateState, initPrintTabLifecycle, isCancelled, resetState, restoreStateFromStorage, saveStateToStorageImmediate, setError, startProcessing, updateState } from '../../scripts/state/processing.js';
 import { getUILanguage } from '../../scripts/locales.js';
+import { clearDecryptedKeyCache } from '../../scripts/utils/encryption.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
 vi.mock('../../scripts/utils/encryption.js', () => ({ clearDecryptedKeyCache: vi.fn() }));
@@ -25,6 +26,18 @@ afterEach(async () => {
 });
 
 describe('processing lifecycle', () => {
+  it.each([
+    ['completion', () => completeProcessing(vi.fn())],
+    ['failure', () => setError('Example failure', vi.fn())],
+    ['cancellation', () => cancelProcessing(vi.fn())],
+    ['reset', () => resetState()]
+  ])('clears decrypted credentials on %s', async (_label, finish) => {
+    await startProcessing(vi.fn());
+    clearDecryptedKeyCache.mockClear();
+    await finish();
+    expect(clearDecryptedKeyCache).toHaveBeenCalledOnce();
+  });
+
   it('admits one concurrent start while language loading is pending', async () => {
     let releaseLanguage;
     getUILanguage.mockImplementationOnce(() => new Promise((resolve) => { releaseLanguage = resolve; }));
@@ -52,6 +65,54 @@ describe('processing lifecycle', () => {
     expect(getProcessingState().isProcessing).toBe(false);
     expect(getProcessingState().status).toBe('idle');
     expect(isCancelled()).toBe(true);
+  });
+
+  it('checkpoints cumulative progress and new stages without rewriting a repeated stage immediately', async () => {
+    await startProcessing(vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    const run = getProcessingRunId();
+    chrome.storage.local.set.mockClear();
+
+    updateState({ progress: 3 }, run);
+    updateState({ progress: 7 }, run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    updateState({ progress: 10 }, run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored.processingState.progress).toBe(10);
+    expect(chrome.storage.local.set).toHaveBeenCalledOnce();
+
+    updateState({ stage: 'extracting', progress: 11 }, run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored.processingState.currentStage).toBe('extracting');
+    expect(chrome.storage.local.set).toHaveBeenCalledTimes(2);
+    updateState({ stage: 'extracting', progress: 12 }, run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored.processingState.progress).toBe(11);
+    expect(chrome.storage.local.set).toHaveBeenCalledTimes(2);
+  });
+
+  it('acknowledges cancellation and removes the active checkpoint when independent work lookup fails', async () => {
+    await startProcessing(vi.fn());
+    await saveStateToStorageImmediate();
+    const run = getProcessingRunId();
+    chrome.storage.local.get.mockRejectedValueOnce(new Error('Storage temporarily unavailable'));
+    await expect(cancelProcessing(vi.fn(), run)).resolves.toEqual({ success: true, cancelledRunId: run });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored).not.toHaveProperty('processingState');
+    expect(getProcessingState()).toMatchObject({ isCancelled: true, isProcessing: false });
+  });
+
+  it('preserves completion when a terminal checkpoint write fails', async () => {
+    await startProcessing(vi.fn());
+    await saveStateToStorageImmediate();
+    const run = getProcessingRunId();
+    chrome.storage.local.set.mockRejectedValue(new Error('Storage temporarily unavailable'));
+    const finished = completeProcessing(vi.fn(), run);
+    await vi.advanceTimersByTimeAsync(301);
+    await expect(finished).resolves.toBeUndefined();
+    expect(getProcessingState()).toMatchObject({ isProcessing: false, progress: 100, statusTranslationKey: 'statusDone' });
+    expect(stored).not.toHaveProperty('processingState');
   });
 
   it('preserves a storage failure after retries', async () => {

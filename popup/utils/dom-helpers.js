@@ -39,22 +39,15 @@ export function setElementDisplay(key, displayValue, elements) {
  */
 export function setElementGroupDisplay(key, displayValue, elements) {
   const el = getElement(key, elements);
-  if (el) {
-    const group = el.closest('.setting-item') || el;
-    if (group instanceof HTMLElement) {
-      // CRITICAL: Remove 'hidden' class when showing, add when hiding
-      // The 'hidden' class has 'display: none !important' which overrides inline styles
-      if (displayValue === 'none' || displayValue === '') {
-        group.classList.add('hidden');
-        // Still set display for consistency, even though hidden class will override
-        group.style.display = 'none';
-      } else {
-        // Remove hidden class first, then set display
-        group.classList.remove('hidden');
-        group.style.display = displayValue;
-      }
-    }
-  }
+  if (el) setGroupDisplay(el, displayValue);
+}
+
+function setGroupDisplay(element, displayValue) {
+  const group = element.closest('.setting-item') || element;
+  if (!(group instanceof HTMLElement)) return;
+  const hidden = displayValue === 'none' || displayValue === '';
+  group.classList.toggle('hidden', hidden);
+  group.style.display = hidden ? 'none' : displayValue;
 }
 
 /**
@@ -69,21 +62,36 @@ export function setDisplayForIds(ids, displayValue) {
       logWarn(`Element not found by ID: ${id}`);
       return;
     }
-    const group = el.closest('.setting-item') || el;
-    if (group instanceof HTMLElement) {
-      // CRITICAL: Remove 'hidden' class when showing, add when hiding
-      // The 'hidden' class has 'display: none !important' which overrides inline styles
-      if (displayValue === 'none' || displayValue === '') {
-        group.classList.add('hidden');
-        // Still set display for consistency, even though hidden class will override
-        group.style.display = 'none';
-      } else {
-        // Remove hidden class first, then set display
-        group.classList.remove('hidden');
-        group.style.display = displayValue;
-      }
-    }
+    setGroupDisplay(el, displayValue);
   });
+}
+
+/** Read the provider-owned voice ID from an enabled option. */
+export function readSelectedVoice(select, provider) {
+  const owner = select?.dataset.provider;
+  if (owner && owner !== provider) return '';
+  const option = select?.selectedOptions[0];
+  if (!option?.value || option.disabled || option.closest('optgroup:disabled')) return '';
+  return provider === 'offline' && /^\d+$/.test(option.value) ? '' : option.value;
+}
+
+/** Apply the selected option's label and CSS font to the font control. */
+export function renderFontSelection(elements, value = elements.fontFamily?.value || '') {
+  const { fontFamilyOptions, fontFamilyValue } = elements;
+  if (!fontFamilyOptions || !fontFamilyValue) return;
+  const options = /** @type {HTMLElement[]} */ (Array.from(fontFamilyOptions.querySelectorAll('.custom-select-option')));
+  const selected = options.find(option => option.dataset.value?.trim() === value.trim()) ||
+    options.find(option => option.dataset.value === '');
+  if (!selected) return;
+  for (const option of options) option.classList.toggle('selected', option === selected);
+  for (const name of Array.from(fontFamilyValue.classList)) {
+    if (name.startsWith('font-')) fontFamilyValue.classList.remove(name);
+  }
+  for (const name of selected.classList) {
+    if (name.startsWith('font-')) fontFamilyValue.classList.add(name);
+  }
+  fontFamilyValue.style.fontFamily = selected.style.fontFamily;
+  fontFamilyValue.textContent = selected.textContent;
 }
 
 const modalStacks = new WeakMap();

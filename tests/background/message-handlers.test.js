@@ -48,7 +48,8 @@ vi.mock('../../scripts/message-handlers/settings.js', () => ({
 
 vi.mock('../../scripts/message-handlers/processing.js', () => ({
   handleProcessArticle: vi.fn(() => Promise.resolve(true)),
-  handleGeneratePdfDebugger: vi.fn(() => Promise.resolve(true))
+  handleGeneratePdfDebugger: vi.fn(() => Promise.resolve(true)),
+  handlePrintJobFailed: vi.fn(() => true)
 }));
 
 vi.mock('../../scripts/message-handlers/video.js', () => ({
@@ -115,6 +116,24 @@ describe('background.js message handlers', () => {
       await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
       expect(respond).toHaveBeenCalledWith({ pong: true });
       expect(simpleHandlers.handlePing).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates and serializes a normal article envelope only once across the startup gate', async () => {
+      await acceptPrivacyDisclosure();
+      const request = { action: 'processArticle', data: { html: '<p>Field notes</p>' } };
+      const response = { started: true };
+      const respond = vi.fn();
+      const ensureInitialization = vi.fn(async () => {});
+      processingHandlers.handleProcessArticle.mockImplementationOnce((_request, _sender, reply) => { reply(response); return true; });
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        expect(routeMessage(request, mockSender, respond, { ...mockDeps, ensureInitialization })).toBe(true);
+        await vi.waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith(response));
+        expect(ensureInitialization).toHaveBeenCalledExactlyOnceWith(true);
+        expect(stringify.mock.calls.filter(([payload]) => payload === request)).toHaveLength(1);
+      } finally {
+        stringify.mockRestore();
+      }
     });
 
     it('rejects commands when startup recovery fails', async () => {

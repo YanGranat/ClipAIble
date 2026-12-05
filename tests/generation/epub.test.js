@@ -28,8 +28,8 @@ vi.mock('../../scripts/utils/images.js', () => ({
   })
 }));
 
-vi.mock('../../lib/jszip-wrapper.js', () => {
-  class MockJSZip {
+vi.mock('../../lib/zip-writer.js', () => {
+  class MockZipWriter {
     constructor() {
       this.files = {};
     }
@@ -39,11 +39,11 @@ vi.mock('../../lib/jszip-wrapper.js', () => {
     }
     
     async generateAsync(options = {}) {
-      return new Blob(['mock-zip-content'], { type: 'application/zip' });
+      return new Blob(['mock-zip-content'], { type: options.mimeType || 'application/zip' });
     }
   }
   
-  return { default: MockJSZip };
+  return { default: MockZipWriter };
 });
 
 vi.mock('../../scripts/utils/config.js', async importOriginal => ({
@@ -235,21 +235,6 @@ describe('generation/epub', () => {
       expect(chrome.downloads.download).toHaveBeenCalled();
     });
 
-    it('should create ZIP structure', async () => {
-      const JSZip = (await import('../../lib/jszip-wrapper.js')).default;
-      
-      const content = [{ type: 'paragraph', text: 'Content' }];
-      
-      await generateEpub({
-        content,
-        title: 'Test',
-        language: 'en'
-      });
-
-      // JSZip should be instantiated
-      expect(chrome.downloads.download).toHaveBeenCalled();
-    });
-
     it('should sanitize filename', async () => {
       const { sanitizeFilename } = await import('../../scripts/utils/security.js');
       
@@ -291,22 +276,19 @@ describe('generation/epub', () => {
       expect(downloadCall.filename).toBe('Article.epub');
     });
 
-    it('should generate valid EPUB structure with mimetype', async () => {
-      const JSZip = (await import('../../lib/jszip-wrapper.js')).default;
-      const zip = new JSZip();
-      
+    it('passes an EPUB blob and filename to the download', async () => {
       const content = [{ type: 'paragraph', text: 'Content' }];
-      
-      await generateEpub({
+
+      const blob = await generateEpub({
         content,
         title: 'Test',
         language: 'en'
       });
 
-      // EPUB should have mimetype file
+      expect(blob.type).toBe('application/epub+zip');
       expect(chrome.downloads.download).toHaveBeenCalled();
       const downloadCall = chrome.downloads.download.mock.calls[0][0];
-      expect(downloadCall.filename).toContain('.epub');
+      expect(downloadCall.filename).toBe('Test.epub');
     });
   });
 });

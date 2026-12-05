@@ -1,5 +1,6 @@
 // @ts-check
 // Audio handlers (provider, voice, speed, provider-specific settings)
+import { readSelectedVoice } from '../utils/dom-helpers.js';
 
 /**
  * Setup audio-related handlers
@@ -7,9 +8,6 @@
  * @param {Object} deps.elements - DOM elements
  * @param {Object} deps.STORAGE_KEYS - Storage keys constants
  * @param {Function} deps.debouncedSaveSettings - Debounced save settings function
- * @param {Function} deps.log - Log function
- * @param {Function} deps.logError - Error logging function
- * @param {Function} deps.logWarn - Warning logging function
  * @param {Object} [deps.settingsModule] - Settings module
  */
 export function setupAudioHandlers(deps) {
@@ -17,9 +15,6 @@ export function setupAudioHandlers(deps) {
     elements,
     STORAGE_KEYS,
     debouncedSaveSettings,
-    log,
-    logError,
-    logWarn,
     settingsModule
   } = deps;
 
@@ -32,197 +27,13 @@ export function setupAudioHandlers(deps) {
     });
   }
 
-  // Audio voice handler (complex logic for voice ID extraction)
-  if (elements.audioVoice) {
-    elements.audioVoice.addEventListener('change', () => {
-      const provider = elements.audioProvider?.value || 'openai';
-      const selectedIndex = elements.audioVoice.selectedIndex;
-      const selectedOption = elements.audioVoice.options[selectedIndex];
-      const selectedValue = elements.audioVoice.value;
-      if (!selectedOption || selectedOption.disabled || !selectedValue || elements.audioVoice.dataset.provider !== provider) return;
-      
-      log('[ClipAIble Handlers] ===== AUDIO VOICE CHANGE EVENT =====', {
-        timestamp: Date.now(),
-        provider,
-        selectedIndex,
-        selectedValue,
-        selectedValueType: typeof selectedValue,
-        isNumeric: /^\d+$/.test(String(selectedValue)),
-        optionText: selectedOption?.textContent,
-        optionValue: selectedOption?.value,
-        datasetVoiceId: selectedOption?.dataset?.voiceId,
-        allOptionsCount: elements.audioVoice.options.length
-      });
-    
-      log('[ClipAIble Handlers] ===== USER SELECTED VOICE IN UI =====', {
-        timestamp: Date.now(),
-        provider,
-        selectedValue,
-        selectedValueType: typeof selectedValue,
-        selectedIndex,
-        selectedOptionValue: selectedOption?.value,
-        selectedOptionText: selectedOption?.textContent,
-        isNumericIndex: /^\d+$/.test(String(selectedValue)),
-        allOptions: Array.from(elements.audioVoice.options).map((opt, idx) => ({
-          index: idx,
-          value: opt.value,
-          text: opt.textContent,
-          isSelected: idx === selectedIndex
-        }))
-      });
-      
-      let voiceToSave = null;
-      if (selectedOption) {
-        log('[ClipAIble Handlers] ===== CHECKING VOICE ID SOURCES =====', {
-          timestamp: Date.now(),
-          provider,
-          selectedIndex,
-          hasDataset: !!selectedOption.dataset,
-          datasetVoiceId: selectedOption.dataset?.voiceId,
-          optionValue: selectedOption.value,
-          selectValue: selectedValue,
-          optionText: selectedOption.textContent,
-          allDatasetKeys: selectedOption.dataset ? Object.keys(selectedOption.dataset) : []
-        });
-        
-        if (selectedOption.dataset && selectedOption.dataset.voiceId) {
-          voiceToSave = selectedOption.dataset.voiceId;
-          log('[ClipAIble Handlers] ===== USING DATASET.VOICEID (SOURCE OF TRUTH) =====', {
-            timestamp: Date.now(),
-            provider,
-            selectedIndex,
-            datasetVoiceId: voiceToSave,
-            datasetVoiceIdType: typeof voiceToSave,
-            isNumeric: /^\d+$/.test(String(voiceToSave)),
-            hasUnderscore: voiceToSave && String(voiceToSave).includes('_'),
-            hasDash: voiceToSave && String(voiceToSave).includes('-'),
-            optionValue: selectedOption.value,
-            selectValue: selectedValue
-          });
-          
-          if (/^\d+$/.test(String(voiceToSave))) {
-            logWarn('[ClipAIble Handlers] CRITICAL: dataset.voiceId is index, trying to fix with cache', {
-              index: voiceToSave,
-              selectedIndex: selectedIndex,
-              provider: provider,
-              hasSettingsModule: !!settingsModule,
-              hasGetVoiceIdByIndex: !!(settingsModule && settingsModule.getVoiceIdByIndex)
-            });
-            
-            if (settingsModule && settingsModule.getVoiceIdByIndex) {
-              const voiceIdFromCache = settingsModule.getVoiceIdByIndex(provider, selectedIndex);
-              logWarn('[ClipAIble Handlers] CRITICAL: getVoiceIdByIndex returned', {
-                provider,
-                selectedIndex,
-                voiceIdFromCache,
-                voiceIdFromCacheType: typeof voiceIdFromCache,
-                hasUnderscore: voiceIdFromCache && String(voiceIdFromCache).includes('_'),
-                hasDash: voiceIdFromCache && String(voiceIdFromCache).includes('-'),
-                willUse: !!(voiceIdFromCache && (voiceIdFromCache.includes('_') || voiceIdFromCache.includes('-') || provider !== 'offline'))
-              });
-              
-              if (voiceIdFromCache && (voiceIdFromCache.includes('_') || voiceIdFromCache.includes('-') || provider !== 'offline')) {
-                logWarn('[ClipAIble Handlers] CRITICAL: dataset.voiceId is index, CORRECTED using cache', {
-                  originalIndex: voiceToSave,
-                  selectedIndex: selectedIndex,
-                  correctedVoiceId: voiceIdFromCache,
-                  isValidFormat: true
-                });
-                voiceToSave = voiceIdFromCache;
-              } else {
-                logError('[ClipAIble Handlers] CRITICAL: getVoiceIdByIndex returned invalid/null', {
-                  provider,
-                  selectedIndex,
-                  voiceIdFromCache: voiceIdFromCache,
-                  isValidFormat: voiceIdFromCache && (voiceIdFromCache.includes('_') || voiceIdFromCache.includes('-'))
-                });
-              }
-            } else {
-              logError('[ClipAIble Handlers] CRITICAL: Cannot access getVoiceIdByIndex', {
-                hasSettingsModule: !!settingsModule,
-                hasGetVoiceIdByIndex: !!(settingsModule && settingsModule.getVoiceIdByIndex)
-              });
-            }
-          }
-        } else if (selectedOption.value && !/^\d+$/.test(String(selectedOption.value))) {
-          voiceToSave = selectedOption.value;
-          log('[ClipAIble Handlers] ===== USING OPTION.VALUE =====', {
-            timestamp: Date.now(),
-            provider,
-            selectedIndex,
-            optionValue: voiceToSave,
-            selectValue: selectedValue
-          });
-        } else {
-          logWarn('[ClipAIble Handlers] CRITICAL: option.value is index or missing, trying to find voice ID', {
-            optionValue: selectedOption.value,
-            selectedIndex,
-            optionText: selectedOption.textContent,
-            hasDataset: !!selectedOption.dataset,
-            datasetVoiceId: selectedOption.dataset?.voiceId
-          });
-        }
-      }
-      
-      if (!voiceToSave) {
-        voiceToSave = selectedValue;
-        logWarn('[ClipAIble Handlers] CRITICAL: No option.value, using select.value as fallback', {
-          selectedValue,
-          selectedIndex,
-          willValidate: true
-        });
-        
-        if (/^\d+$/.test(String(voiceToSave))) {
-          const indexNum = parseInt(voiceToSave, 10);
-          if (indexNum >= 0 && indexNum < elements.audioVoice.options.length) {
-            const optionByIndex = elements.audioVoice.options[indexNum];
-            if (optionByIndex && optionByIndex.value) {
-              logWarn('[ClipAIble Handlers] CRITICAL: select.value is index, using option.value', {
-                index: voiceToSave,
-                correctedValue: optionByIndex.value,
-                optionText: optionByIndex.textContent
-              });
-              voiceToSave = optionByIndex.value;
-            } else {
-              logError('[ClipAIble Handlers] CRITICAL: Cannot get voice ID from index', {
-                index: voiceToSave,
-                optionsLength: elements.audioVoice.options.length
-              });
-              return;
-            }
-          } else {
-            logError('[ClipAIble Handlers] CRITICAL: Index out of range', {
-              index: voiceToSave,
-              optionsLength: elements.audioVoice.options.length
-            });
-            return;
-          }
-        }
-      }
-      
-      log('[ClipAIble Handlers] ===== SAVING VOICE TO STORAGE =====', {
-        timestamp: Date.now(),
-        provider,
-        voiceToSave,
-        voiceToSaveType: typeof voiceToSave,
-        isNumeric: /^\d+$/.test(String(voiceToSave)),
-        hasUnderscore: voiceToSave && String(voiceToSave).includes('_'),
-        hasDash: voiceToSave && String(voiceToSave).includes('-'),
-        isValidFormat: voiceToSave && (voiceToSave.includes('_') || voiceToSave.includes('-') || provider !== 'offline'),
-        willCallSaveAudioVoice: true
-      });
-      
-      if (settingsModule && settingsModule.saveAudioVoice) {
-        settingsModule.saveAudioVoice(provider, voiceToSave);
-      } else {
-        logError('[ClipAIble Handlers] CRITICAL: Cannot save voice - settingsModule.saveAudioVoice not available', {
-          hasSettingsModule: !!settingsModule,
-          hasSaveAudioVoice: !!(settingsModule && settingsModule.saveAudioVoice)
-        });
-      }
-    });
-  }
-  
+  elements.audioVoice?.addEventListener('change', () => {
+    const provider = elements.audioProvider?.value || 'openai';
+    if (elements.audioVoice.dataset.provider !== provider) return;
+    const voiceId = readSelectedVoice(elements.audioVoice, provider);
+    if (voiceId) settingsModule?.saveAudioVoice(provider, voiceId);
+  });
+
   // Audio speed handler
   if (elements.audioSpeed) {
     elements.audioSpeed.addEventListener('input', () => {

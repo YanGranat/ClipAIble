@@ -422,12 +422,6 @@
  */
 
 /**
- * @typedef {Object} LogBatchData
- * @property {Array<{message: string, data?: *}>} logs - Array of log entries
- * @property {string} [level] - Log level ('critical'|'error'|'warn'|'info'|'debug')
- */
-
-/**
  * @typedef {Object} LogErrorData
  * @property {string} message - Error message
  * @property {Error|Object} [error] - Error object
@@ -435,14 +429,6 @@
  * @property {string} [source] - Error source
  * @property {number} [timestamp] - Error timestamp
  * @property {string} [url] - URL where error occurred
- */
-
-/**
- * @typedef {Object} LogSettingData
- * @property {string} key - Setting key
- * @property {*} value - Setting value
- * @property {string} [valueType] - Value type
- * @property {number} [timestamp] - Timestamp
  */
 
 /**
@@ -491,10 +477,7 @@
  *   | { action: 'importSettings', data: ImportSettingsData, target?: string, type?: string }
  *   | { action: 'exportSettings', data?: ExportSettingsData, target?: string, type?: string }
  *   | { action: 'log', data: LogData, target?: string, type?: string }
- *   | { action: 'logBatch', data: LogBatchData, target?: string, type?: string }
  *   | { action: 'logError', data: LogErrorData, target?: string, type?: string }
- *   | { action: 'logFromPrintPage', data: LogData, target?: string, type?: string }
- *   | { action: 'logSetting', data: LogSettingData, target?: string, type?: string }
  *   | { action: 'deleteHistoryItem', data: DeleteHistoryItemData, target?: string, type?: string }
  *   | { action: 'deleteDomainFromCache', data: DeleteDomainFromCacheData, target?: string, type?: string }
  *   | { action: 'extractYouTubeSubtitlesForSummary', data: ExtractYouTubeSubtitlesData, target?: string, type?: string }
@@ -803,6 +786,7 @@
  * @typedef {Object} AIRequestOptions
  * @property {import('./settings/prompt-catalog.js').PromptOverrides} [promptOverrides] - Captured task prompt overrides
  * @property {AIProvider} [provider] - Explicit selected AI provider
+ * @property {ModelRequestOptions} [modelRequest] - Parameters for a specialized text request
  * @property {function(): (void|Promise<void>)} [checkCancelled] - Owner check that throws after cancellation
  * @property {AbortSignal} [signal] - Captured operation cancellation signal
  * @property {function(): void} [onRequestStart] - Mark admission of an owned request
@@ -1075,75 +1059,11 @@
  * @property {string} [conflictAction] - Conflict action ('uniquify'|'overwrite'|'prompt')
  */
 
-/**
- * @typedef {Object} Config
- * Configuration constants for ClipAIble extension
- * @property {number} CHUNK_SIZE - Characters per chunk for AI extraction
- * @property {number} CHUNK_OVERLAP - Overlap between chunks to avoid cut-off content
- * @property {number} MAX_HTML_FOR_ANALYSIS - Max chars to send to AI for selector analysis
- * @property {number} TRANSLATION_CHUNK_SIZE - Characters per translation batch
- * @property {number} API_TIMEOUT_MS - Timeout for API requests (milliseconds)
- * @property {number} STATE_EXPIRY_MS - Stale state threshold (milliseconds)
- * @property {number} MAX_OPERATION_TIMEOUT_MS - Initial maximum timeout estimate (milliseconds)
- * @property {number} ABSOLUTE_MAX_OPERATION_TIMEOUT_MS - Absolute maximum timeout (milliseconds)
- * @property {number} OFFScreen_TTS_TIMEOUT_BASE - Base timeout for offscreen TTS (milliseconds)
- * @property {number} OFFScreen_TTS_TIMEOUT_PER_CHAR - Timeout per character for offscreen TTS (milliseconds)
- * @property {number} OFFScreen_TTS_TIMEOUT_MAX - Maximum timeout for offscreen TTS (milliseconds)
- * @property {number} OFFScreen_TTS_HEARTBEAT_INTERVAL - Heartbeat interval for timeout extension (milliseconds)
- * @property {number} OFFScreen_TTS_HEARTBEAT_EXTENSION - Timeout extension on each heartbeat (milliseconds)
- * @property {number} PDF_TAB_LOAD_TIMEOUT_MS - Timeout for PDF tab load (milliseconds)
- * @property {number} PDF_PAGE_LOAD_TIMEOUT_MS - Timeout for PDF page load (milliseconds)
- * @property {number} PDF_PAGE_LOAD_FALLBACK_TIMEOUT_MS - Fallback timeout for PDF page load (milliseconds)
- * @property {number} PDF_FIRST_PAGE_RENDER_TIMEOUT_MS - Timeout for first page render (milliseconds)
- * @property {number} PDF_RENDER_TIMEOUT_MS - Timeout for PDF page rendering (milliseconds)
- * @property {number} PDF_PARSE_TIMEOUT_MS - Timeout for PDF parsing (milliseconds)
- * @property {number} AUDIO_CLEANUP_THRESHOLD_MS - Threshold for stale audio cleanup (milliseconds)
- * @property {number} WORKER_INACTIVITY_TIMEOUT_MS - Timeout for worker inactivity (milliseconds)
- * @property {number} OFFScreen_TTS_CLEANUP_TIMEOUT_MS - Timeout for offscreen TTS cleanup (milliseconds)
- * @property {number} KEEP_ALIVE_INTERVAL - Keep-alive interval (minutes)
- * @property {number} RESET_THRESHOLD_MS - Threshold for resetting state on extension reload (milliseconds)
- * @property {number} SUMMARY_STALE_THRESHOLD_MS - Threshold for stale summary generation flag (milliseconds)
- * @property {number} SUMMARY_TIMEOUT_MS - Timeout for summary generation (milliseconds)
- * @property {number} MAX_UPDATE_QUEUE_SIZE - Maximum number of queued state updates
- * @property {number} POLL_INTERVAL_IDLE - Polling interval when idle (milliseconds)
- * @property {number} POLL_INTERVAL_PROCESSING - Polling interval when processing (milliseconds)
- * @property {number} RETRY_MAX_ATTEMPTS - Maximum number of retry attempts
- * @property {Array<number>} RETRY_DELAYS - Exponential backoff delays in milliseconds
- * @property {Array<number>} RETRYABLE_STATUS_CODES - HTTP status codes that trigger retry
- * @property {boolean} RETRY_NETWORK_ERRORS - Retry on network errors
- * @property {number} UI_DEBOUNCE_DELAY - Debounce delay for UI settings saves (milliseconds)
- * @property {number} UI_ASYNC_DEFER_DELAY - Delay for deferring async work (milliseconds)
- * @property {number} UI_RETRY_DELAY - Retry delay for failed saves (milliseconds)
- * @property {number} UI_CONTEXT_MENU_DELAY - Delay for context menu operations (milliseconds)
- * @property {number} STORAGE_SAVE_DEBOUNCE - Debounce for storage saves (milliseconds)
- * @property {number} STORAGE_SAVE_DEBOUNCE_AUDIO - Debounce for audio storage saves (milliseconds)
- * @property {number} TTS_DELAY - Delay for TTS operations (milliseconds)
- * @property {number} TTS_VOICES_LOAD_DELAY - Delay for loading TTS voices (milliseconds)
- * @property {number} OFFLINE_TTS_SETUP_DELAY - Delay for offline TTS setup (milliseconds)
- * @property {number} OFFLINE_TTS_RETRY_DELAY - Retry delay for offline TTS verification (milliseconds)
- * @property {number} OFFLINE_TTS_NEXT_TICK_DELAY - Delay for next tick operations (milliseconds)
- * @property {number} VIDEO_SUBTITLES_CHECK_INTERVAL - Interval for checking subtitle storage (milliseconds)
- * @property {number} VIDEO_SUBTITLES_TIMEOUT - Timeout for subtitle extraction (milliseconds)
- * @property {number} VIDEO_SUBTITLES_RETRY_DELAY_1 - First retry delay for video subtitles (milliseconds)
- * @property {number} VIDEO_SUBTITLES_RETRY_DELAY_2 - Second retry delay for video subtitles (milliseconds)
- * @property {number} VIDEO_SUBTITLES_WAIT_INTERVAL - Wait interval for video subtitles (milliseconds)
- * @property {number} EXTRACTION_AUTOMATIC_TIMEOUT - Timeout for automatic extraction (milliseconds)
- * @property {Array<number>} TRANSLATION_RETRY_DELAYS - Retry delays for translation (milliseconds)
- * @property {string} DEFAULT_AUDIO_VOICE - Default OpenAI TTS voice
- * @property {number} DEFAULT_AUDIO_SPEED - Default audio playback speed
- * @property {string} DEFAULT_AUDIO_FORMAT - Default audio format
- * @property {string} DEFAULT_ELEVENLABS_MODEL - Default ElevenLabs model
- * @property {string} DEFAULT_RESPEECHER_VOICE - Default Respeecher English voice
- * @property {number} LOG_LEVEL - Log level: 0=DEBUG, 1=INFO, 2=WARN, 3=ERROR
- * @property {boolean} VERBOSE_LOGGING - Enable verbose logging for detailed debugging
- * @property {number} MAX_LOG_DATA_SIZE - Maximum size of data object to log (in characters after JSON.stringify)
- * @property {number} LOG_COLLECTION_MAX_SIZE - Maximum number of logs in memory collection
- */
+/** @typedef {typeof import('./utils/config.js').CONFIG} Config */
 
 /**
  * @typedef {Object} SettingsModule
  * @property {function(): Promise<void>} loadSettings - Load settings
- * @property {function(string, number?): string|null} getVoiceIdByIndex - Get voice ID by index
  * @property {function(string, string): Promise<void>} saveAudioVoice - Save audio voice
  * @property {function(): Promise<void>} updateApiProviderUI - Update API provider UI
  * @property {function(): Promise<void>} saveApiKey - Save API key
@@ -1183,7 +1103,7 @@
 
 /**
  * @typedef {Object} HandlersModule
- * @property {function(): void} initHandlers - Initialize event handlers
+ * @property {function(): void} setupEventListeners - Attach the popup's action handlers
  */
 
 /**
@@ -1199,11 +1119,8 @@
  * @typedef {Object} OrchestrationDependencies
  * @property {function(string, any?): void} log - Log function
  * @property {function(string, any?): void} logWarn - Warning logging function
- * @property {import('./types.js').Config} CONFIG - Configuration object
- * @property {typeof import('./state/processing.js').getProcessingState} getProcessingState - Get processing state function
  * @property {typeof import('./state/processing.js').setError} setError - Set error function
  * @property {typeof import('./state/processing.js').updateState} updateState - Update state function
- * @property {any} ERROR_CODES - Error codes object
  * @property {any} PROCESSING_STAGES - Processing stages object
  * @property {typeof import('./utils/processing/processing-helpers.js').validateAndInitializeProcessing} validateAndInitializeProcessing - Validate and initialize processing function
  * @property {typeof import('./utils/processing/processing-helpers.js').handlePdfPageProcessing} handlePdfPageProcessing - Handle PDF page processing function
@@ -1239,25 +1156,18 @@
 /**
  * @typedef {Object} KeepAliveDeps
  * @property {() => boolean} isIndependentGenerationActive - Check independently owned generation tasks
- * @property {function(string, any?): void} log - Log function
  * @property {function(string, any?): void} logError - Error logging function
  * @property {function(string, any?): void} logWarn - Warning logging function
  * @property {import('./types.js').Config} CONFIG - Configuration object
- * @property {function(): import('./types.js').ProcessingState|null} getProcessingState - Get processing state function
+ * @property {typeof import('./state/processing.js').getProcessingState} getProcessingState - Read processing state
  * @property {function(): Promise<void>} saveStateToStorageImmediate - Save state to storage function
  */
 
 /**
  * @typedef {Object} ContextMenuDeps
- * @property {function(string, any?): void} log - Log function
- * @property {function(string, any?): void} logError - Error logging function
- * @property {function(string, any?): void} logWarn - Warning logging function
- * @property {function(string, any?): void} logDebug - Debug logging function
- * @property {import('./types.js').Config} CONFIG - Configuration object
- * @property {function(Error|Object, import('./types.js').ErrorHandlingOptions?): Promise<import('./types.js').NormalizedError>} handleError - Error handler function
  * @property {function(): Promise<string>} getUILanguage - Get UI language function
- * @property {function(string): Promise<void>} updateContextMenuWithLang - Update context menu with language function
- * @property {function(import('./types.js').ExportFormat, function(import('./types.js').ProcessingData): Promise<boolean>, number?): Promise<void>} handleQuickSave - Handle quick save function (startArticleProcessing is wrapped and takes only ProcessingData)
+ * @property {function(string): Promise<void>} [updateContextMenuWithLang] - Menu rebuild function
+ * @property {function(import('./types.js').ExportFormat, function(import('./types.js').ProcessingData): Promise<boolean>, number?, string?): Promise<void>} handleQuickSave - Handle quick save function (startArticleProcessing is wrapped and takes only ProcessingData)
  */
 
 /**

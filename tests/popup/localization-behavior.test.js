@@ -227,13 +227,13 @@ describe('independent generation errors', () => {
       modeSelect: { value: 'selector' },
       useCache: { checked: false }
     });
-    chrome.tabs = { query: vi.fn(async () => [{ id: 1, url, title: article.title }]), sendMessage: vi.fn(async () => ({ success: true })) };
+    chrome.tabs = { query: vi.fn(async () => [{ id: 1, url, title: article.title }]), get: vi.fn(async id => ({ id, url, title: article.title })) };
     chrome.scripting = { executeScript: vi.fn(async () => [{ result: article }]) };
     chrome.runtime = { sendMessage: vi.fn(async ({ action }) => action === 'extractYouTubeSubtitlesForSummary'
       ? { success: true, result: { subtitles: [{ text: 'Water slows near the bank.' }] } }
       : failure) };
     const deps = { elements, STORAGE_KEYS, t, getUILanguage: async () => language, log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(),
-      showToast: ui.showToast, detectVideoPlatform: () => isVideo ? { platform: 'youtube' } : null };
+      showToast: ui.showToast };
     return init(deps)[`handleGenerate${suffix}`]();
   }
 

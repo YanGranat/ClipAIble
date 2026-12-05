@@ -6,10 +6,9 @@ import { generateMarkdown } from '../../scripts/generation/markdown.js';
 import { generateEpub } from '../../scripts/generation/epub.js';
 import { generateFb2 } from '../../scripts/generation/fb2.js';
 import { processImagesInBatches } from '../../scripts/utils/html/images.js';
-import { clearUILanguageCache } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { clearUILanguageCache } from '../../scripts/utils/ui-language.js';
 import { formatMessage } from '../../scripts/locales.js';
 
-vi.mock('../../scripts/utils/storage.js', async original => ({ ...await original(), saveLargeData: vi.fn(async () => {}), removeLargeData: vi.fn(async () => {}) }));
 vi.mock('../../scripts/api/print-storage.js', () => ({ putPrintJob: vi.fn(async () => {}), removePrintJob: vi.fn(async () => {}), prunePrintJobs: vi.fn(async () => 0) }));
 beforeEach(() => {
   clearUILanguageCache();

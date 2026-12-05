@@ -2,7 +2,7 @@
 import { log } from '../../utils/logging.js';
 
 /** Keep each worker's inference session bound to its selected voice. */
-export async function handleVoiceSwitching({ newVoiceId, messageId, state, tts, initTTSWorker }) {
+export async function handleVoiceSwitching({ newVoiceId, messageId, state, initTTSWorker }) {
   const previousVoiceId = state.getLastUsedVoiceId();
   const voiceChanged = previousVoiceId !== null && previousVoiceId !== newVoiceId;
   state.setLastUsedVoiceId(newVoiceId);
@@ -12,5 +12,4 @@ export async function handleVoiceSwitching({ newVoiceId, messageId, state, tts, 
     await initTTSWorker();
   }
   log('[ClipAIble TTS] Voice selected', { messageId, previousVoiceId, newVoiceId, voiceChanged });
-  return { voiceChanged, tts };
 }

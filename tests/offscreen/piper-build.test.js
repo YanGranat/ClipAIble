@@ -20,12 +20,17 @@ describe('packaged Piper SDK build adapter', () => {
     }] });
     const config = { espeak: { voice: 'en-us' }, audio: { sample_rate: 22050 }, inference: { noise_scale: 0.667, length_scale: 1, noise_w: 0.8 }, speaker_id_map: {} };
     const feeds = [];
-    const create = vi.fn(async () => ({ run: async value => { feeds.push(value); return { output: { data: new Float32Array([0, 0.5, -0.5]) } }; } }));
+    const release = vi.fn(async () => {});
+    const create = vi.fn(async () => ({
+      run: async value => { feeds.push(value); return { output: { data: new Float32Array([0, 0.5, -0.5]) } }; },
+      release
+    }));
     const locations = [];
     const runtime = { env: { wasm: {} }, InferenceSession: { create }, Tensor: class { constructor(type, data) { this.data = data; } } };
     const context = {
       Blob, ArrayBuffer, DataView, Float32Array, Uint8Array, console,
       navigator: { hardwareConcurrency: 8, storage: { getDirectory: async () => ({ getDirectoryHandle: async () => ({
+        removeEntry: async () => {},
         getFileHandle: async filename => ({ getFile: async () => new Blob([filename.endsWith('.json') ? JSON.stringify(config) : new Uint8Array([1, 2, 3])]) })
       }) }) } },
       self: { location: { origin: 'chrome-extension://test-extension-id' }, ort: runtime, phonemize: options => {
@@ -51,6 +56,26 @@ describe('packaged Piper SDK build adapter', () => {
     expect(feeds.map(value => value.scales.data[1])).toEqual([1, 0.5, 0.8]);
     expect(config.inference.length_scale).toBe(1);
     await expect(session.predict('Sample text.', 0)).rejects.toThrow('Invalid speech speed');
+
+    const original = context.self.phonemize;
+    context.self.phonemize = async () => { throw new Error('Phonemizer unavailable'); };
+    await expect(session.predict('Sample text.')).rejects.toThrow('Phonemizer unavailable');
+    context.self.phonemize = () => ({ callMain() {} });
+    await expect(session.predict('Sample text.')).rejects.toThrow('no speech data');
+    context.self.phonemize = original;
+
+    const anotherVoice = await context.Piper.TtsSession.create({ voiceId: 'en_US-lessac-medium' });
+    expect(anotherVoice).not.toBe(session);
+    expect(anotherVoice.voiceId).toBe('en_US-lessac-medium');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledOnce();
+
+    create.mockRejectedValueOnce(new Error('Cannot initialize model'));
+    await expect(context.Piper.TtsSession.create({ voiceId: 'en_US-hfc_female-medium' })).rejects.toThrow('Cannot initialize model');
+    const retry = await context.Piper.TtsSession.create({ voiceId: 'en_US-hfc_female-medium' });
+    expect(retry.voiceId).toBe('en_US-hfc_female-medium');
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
   it('fails the build when the supported SDK resource contract changes', async () => {

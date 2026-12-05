@@ -7,6 +7,8 @@ import { setupAudioHandlers } from '../../popup/handlers/audio.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { DEFAULT_STYLES, STORAGE_KEYS, STYLE_PRESETS } from '../../popup/constants.js';
 import { t, getUILanguage, setUILanguage } from '../../scripts/locales.js';
+import { initUI } from '../../popup/ui.js';
+import { initCustomSelect } from '../../popup/utils/custom-select.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -57,4 +59,65 @@ it('keeps accepted audio choices when a language change is pending without reloa
   expect(stored.audio_speed).toBe(unchanged.speed);
   expect(stored.audio_voice_map).toEqual(unchanged.voiceMap);
   expect(elements.modelSelect.selectedOptions[0].textContent).toContain('(reasoning: medium)');
+});
+
+function prepareLanguagePicker() {
+  document.body.innerHTML = `
+    <select id="uiLanguageSelect" aria-label="Language">
+      <option value="en">EN</option><option value="de">DE</option><option value="ru">RU</option>
+    </select>
+    <span id="saveText" data-i18n="save">Save</span>`;
+  const select = document.getElementById('uiLanguageSelect');
+  initCustomSelect(select.id);
+  const displayed = document.getElementById('uiLanguageSelectValue');
+  const label = document.getElementById('saveText');
+  const elements = { uiLanguageSelect: select, saveText: label };
+  const { applyLocalization, showToast } = initUI({ elements, formatTime: () => '00:01', startTimerDisplay: vi.fn(),
+    currentStartTime: { current: null }, timerInterval: { current: null } });
+  const initAllCustomSelects = vi.fn();
+  setupThemeHandlers({ elements, setUILanguage, applyLocalization, showToast, initAllCustomSelects });
+  const choose = value => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  return { select, displayed, label, choose, initAllCustomSelects };
+}
+
+it('keeps the saved language visible and reports a failed write', async () => {
+  let language = 'en';
+  chrome.storage.local.get.mockImplementation(async () => ({ ui_language: language }));
+  chrome.storage.local.set.mockRejectedValueOnce(new Error('Storage unavailable'))
+    .mockImplementation(async ({ ui_language }) => { language = ui_language; });
+  const { select, displayed, label, choose } = prepareLanguagePicker();
+  choose('de');
+  await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toBe('Could not save the interface language. Try again.'));
+  expect(select.value).toBe('en');
+  expect(displayed.textContent).toBe('EN');
+  expect(label.textContent).toBe('Save');
+  await expect(getUILanguage()).resolves.toBe('en');
+  choose('de');
+  await vi.waitFor(() => expect(label.textContent).toBe('Speichern'));
+  expect(document.querySelector('.toast')).toBeNull();
+  await expect(getUILanguage()).resolves.toBe('de');
+});
+
+it('saves the last selected language even when an earlier write is slow', async () => {
+  let language = 'en';
+  let finishOlder;
+  chrome.storage.local.get.mockImplementation(async () => ({ ui_language: language }));
+  chrome.storage.local.set.mockImplementation(async ({ ui_language }) => {
+    if (ui_language === 'de') await new Promise(resolve => { finishOlder = resolve; });
+    language = ui_language;
+  });
+  const { choose, select, label, initAllCustomSelects } = prepareLanguagePicker();
+  choose('de');
+  await vi.waitFor(() => expect(finishOlder).toBeTypeOf('function'));
+  choose('ru');
+  finishOlder();
+  await vi.waitFor(() => expect(initAllCustomSelects).toHaveBeenCalled());
+  expect(initAllCustomSelects).toHaveBeenCalledOnce();
+  expect(select.value).toBe('ru');
+  expect(document.documentElement.lang).toBe('ru');
+  expect(label.textContent).toBe(await t('save', 'ru'));
+  await expect(getUILanguage()).resolves.toBe('ru');
 });

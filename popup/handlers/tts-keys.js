@@ -78,10 +78,6 @@ async function saveSupplementalApiKey(config) {
       setApiKeyVisibility(input, toggleButton, false);
       input.dataset.encrypted = encrypted;
       delete input.dataset.decrypted;
-      if (toggleButton) {
-        const eyeIcon = toggleButton.querySelector('.eye-icon');
-        if (eyeIcon) eyeIcon.textContent = '👁';
-      }
     }
     const savedKeyName = keyName === 'GoogleTts' ? 'googleTts' : keyName.toLowerCase();
     const messageKey = savedMessageKey || `${savedKeyName}KeySaved`;

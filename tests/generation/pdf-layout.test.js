@@ -270,6 +270,13 @@ describe('Final PDF print layout', () => {
     expect(doc.getElementById('measurements').className).toBe('pdf-table-records');
   });
 
+  it('preserves muted cell styling in records without adding synthetic fragment identifiers', async () => {
+    const { doc, prepare } = page('<table><thead><tr><th class="table-muted">Estimate</th><th>Reading</th></tr></thead><tbody><tr><td class="table-muted">24</td><td>31</td></tr></tbody></table>', 1800);
+    expect((await prepare()).tableLayouts[0].mode).toBe('records');
+    expect([...doc.querySelectorAll('.pdf-table-records .table-muted')].map(node => node.textContent)).toEqual(['Estimate', '24']);
+    expect(doc.querySelector('.pdf-table-records [id]')).toBeNull();
+  });
+
   it('renders an unscoped whole-table title once and keeps specific field labels and links', async () => {
     const { doc, prepare } = page('<table><thead><tr><th colspan="2" id="survey-title">Seasonal survey results</th></tr><tr><th id="channel">Channel</th><th id="level">Water<br>level</th></tr></thead><tbody><tr><td>East inlet<br>North bank</td><td headers="survey-title level"><a href="#survey-title">27 m</a></td></tr><tr><td>West inlet</td><td>31 m</td></tr></tbody></table>', 1800);
     expect((await prepare()).tableLayouts[0].mode).toBe('records');

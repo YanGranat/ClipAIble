@@ -7,7 +7,7 @@ import { callOpenRouterAPIWithImage, callOpenRouterAPIWithImageAndHistory } from
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn(), criticalLog: vi.fn() }));
 vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: (operation, options = {}) => operation({ signal: new AbortController().signal, deadline: Date.now() + (options.timeoutMs ?? 600000) }) }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: vi.fn(async () => 'en') }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: vi.fn(async () => 'en') }));
 
 beforeEach(() => {
   global.fetch = vi.fn(async () => new Response(JSON.stringify({ content: [{ type: 'text', text: '{}' }], choices: [{ message: { content: '{}' } }], candidates: [{ content: { parts: [{ text: '{}' }] } }] }), { headers: { 'Content-Type': 'application/json' } }));

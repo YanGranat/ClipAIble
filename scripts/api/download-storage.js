@@ -19,6 +19,18 @@ async function transaction(id, operation) {
 }
 export function putDownload(id, value) { return transaction(id, store => { store.add(value, id); }); }
 export function getDownload(id) { return transaction(id, (store, result) => { const request = store.get(id); request.onsuccess = () => result(request.result); }); }
+/** Consume an operation-owned result and remove it in the same transaction. */
+export function takeDownload(id, processingRunId, kind) {
+  return transaction(id, (store, result) => {
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const record = request.result;
+      if (!record || record.processingRunId !== processingRunId || record.kind !== kind) return;
+      result(record);
+      store.delete(id);
+    };
+  });
+}
 export function removeDownload(id) { return transaction(id, store => { store.delete(id); }); }
 export function pruneExpiredDownloads(now = Date.now()) {
   return transaction(null, (store, result) => {

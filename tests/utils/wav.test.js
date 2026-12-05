@@ -15,6 +15,10 @@ it('rejects unsigned oversized, truncated, and missing data chunks', () => {
   const invalidSize = valid.slice(0); new DataView(invalidSize).setUint32(40, 0xffffffff, true);
   expect(() => readWav(invalidSize)).toThrow();
   expect(() => readWav(valid.slice(0, -1))).toThrow();
+  const incompleteHeader = new Uint8Array(valid.byteLength + 7);
+  incompleteHeader.set(new Uint8Array(valid));
+  new DataView(incompleteHeader.buffer).setUint32(4, incompleteHeader.byteLength - 8, true);
+  expect(() => readWav(incompleteHeader.buffer)).toThrow();
   const missing = valid.slice(0); new Uint8Array(missing).set(new TextEncoder().encode('JUNK'), 36);
   expect(() => readWav(missing)).toThrow();
   expect(() => readWav(pcmToWav(new ArrayBuffer(0), 16000, 16, 1))).toThrow();

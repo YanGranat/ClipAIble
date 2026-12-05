@@ -9,8 +9,9 @@ vi.mock('../../scripts/api/index.js', () => ({ callAI: mocks.callAI, getProvider
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
 vi.mock('../../scripts/locales.js', () => ({ getUILanguage: async () => 'en', tSync: key => key }));
 vi.mock('../../scripts/translation/index.js', () => ({ detectLanguageByCharacters: () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
-  getUILanguageCached: async () => 'en', getAIRequestOptions: () => ({}),
+  getAIRequestOptions: () => ({}),
   getProcessingCallbacks: () => ({ updateState: vi.fn(), updateProgress: async () => {}, checkCancellation: async () => {} })
 }));
 

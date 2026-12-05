@@ -48,7 +48,7 @@ export function initUIVisibility(deps) {
   }
 
   function updateAbstractVisibility() {
-    const format = elements.mainFormatSelect?.value || elements.outputFormat?.value;
+    const format = elements.mainFormatSelect?.value;
     const visible = supportsDocumentAbstract(elements.modeSelect?.value, format);
     setDisplayForIds(['generateAbstract'], visible ? 'block' : 'none');
   }
@@ -64,20 +64,19 @@ export function initUIVisibility(deps) {
   async function updateTranslationVisibility() {
     const languageSelect = getElement('languageSelect');
     const translateImages = getElement('translateImages');
-    const outputFormat = getElement('outputFormat');
-    const mainFormatSelect = getElement('mainFormatSelect');
+    const formatSelect = elements.mainFormatSelect;
     
-    if (!languageSelect || !translateImages || !outputFormat) return;
+    if (!languageSelect || !translateImages || !formatSelect) return;
     
     const revision = ++translationRevision;
-    const format = mainFormatSelect?.value || outputFormat.value;
+    const format = formatSelect.value;
     const imageProviderSelect = getElement('imageTranslationProvider');
     const provider = imageProviderSelect?.value || DEFAULT_IMAGE_TRANSLATION_PROVIDER;
     const targetLanguage = languageSelect.value;
     const isTranslating = languageSelect.value !== 'auto';
     const translateImagesEnabled = translateImages.checked;
     const isCurrent = () => revision === translationRevision &&
-      (mainFormatSelect?.value || outputFormat.value) === format &&
+      formatSelect.value === format &&
       (imageProviderSelect?.value || DEFAULT_IMAGE_TRANSLATION_PROVIDER) === provider &&
       languageSelect.value === targetLanguage && translateImages.checked === translateImagesEnabled;
     const shouldShowTranslateImages = elements.modeSelect?.value !== 'ocr' && supportsImageTranslation(format) && isTranslating;
@@ -143,23 +142,8 @@ export function initUIVisibility(deps) {
    * to ensure all dependent UI elements are updated correctly.
    */
   async function updateOutputFormatUI() {
-    // CRITICAL: Read format from mainFormatSelect first (user-facing control),
-    // then sync to hidden outputFormat. This ensures we use the actual selected value.
-    let format = elements.outputFormat.value;
-    if (elements.mainFormatSelect && elements.mainFormatSelect.value) {
-      format = elements.mainFormatSelect.value;
-      // Sync hidden outputFormat with mainFormatSelect
-      if (elements.outputFormat.value !== format) {
-        elements.outputFormat.value = format;
-      }
-    } else {
-      // Fallback: sync main format select from outputFormat
-      if (elements.mainFormatSelect && elements.mainFormatSelect.value !== format) {
-        elements.mainFormatSelect.value = format;
-      }
-    }
+    const format = elements.mainFormatSelect?.value || 'pdf';
     const isPdf = format === 'pdf';
-    const isEpub = format === 'epub';
     const isAudio = format === 'audio';
     const showStyleSettings = isPdf; // Only PDF has style settings
     
@@ -261,7 +245,7 @@ export function initUIVisibility(deps) {
     }
     
     // Update translation visibility (hides image translation for audio, but keeps language selector)
-    updateTranslationVisibility();
+    await updateTranslationVisibility();
   }
 
   return {

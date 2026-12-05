@@ -2,7 +2,7 @@
 // Item transformer utility - transforms PDF text items to viewport coordinates
 // Centralizes item transformation logic to avoid duplication
 
-import { log, logWarn, logToServiceWorker } from '../../../utils/logging.js';
+import { log, logWarn } from '../../../utils/logging.js';
 import { transformCoordinates } from './coordinate-transform.js';
 import { buildFontFormatMap, detectUnderlinedText } from './font-detection.js';
 import { iterItemsToLines } from '../core/line-grouping.js';

@@ -36,9 +36,9 @@ describe('API key settings storage', () => {
     expect(chrome.storage.local.set).not.toHaveBeenCalled();
   });
 
-  it('keeps the newer OpenRouter text save if the older encryption finishes last', async () => {
-    const apiKey = { value: 'sk-synthetic-first', type: 'password', dataset: { provider: 'openrouter' } };
-    const settings = initApiKeys({ elements: { apiProviderSelect: { value: 'openrouter' }, apiKey }, STORAGE_KEYS, showToast: vi.fn() });
+  it.each(['openai', 'openrouter'])('keeps the newer %s text save if the older encryption finishes last', async provider => {
+    const apiKey = { value: 'sk-synthetic-first', type: 'password', dataset: { provider } };
+    const settings = initApiKeys({ elements: { apiProviderSelect: { value: provider }, apiKey }, STORAGE_KEYS, showToast: vi.fn() });
     const realEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
     let release;
     const deferred = new Promise(resolve => { release = resolve; });
@@ -58,9 +58,9 @@ describe('API key settings storage', () => {
     }
     expect(chrome.storage.local.set).toHaveBeenCalledOnce();
     const stored = chrome.storage.local.set.mock.calls[0][0];
-    expect(await decryptApiKey(stored.openrouter_api_key)).toBe('sk-synthetic-second');
+    expect(await decryptApiKey(stored[`${provider}_api_key`])).toBe('sk-synthetic-second');
     expect(apiKey.value).toMatch(/^\*+cond$/);
-    expect(apiKey.dataset.encrypted).toBe(stored.openrouter_api_key);
+    expect(apiKey.dataset.encrypted).toBe(stored[`${provider}_api_key`]);
   });
 
   it('reports a rejected save without clearing the editable draft', async () => {

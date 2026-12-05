@@ -6,6 +6,7 @@ import { setupModelHandlers } from '../../popup/handlers/model.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
 import { formatModelLabel, getModelCatalog } from '../../scripts/utils/model-catalog.js';
+import * as locale from '../../scripts/locales.js';
 
 const primaryProvider = 'claude';
 const alternateProvider = 'gemini';
@@ -30,13 +31,10 @@ const open = async () => {
 const parkRender = () => {
   let release, waiting = false;
   const gate = new Promise(resolve => { release = resolve; });
-  chrome.storage.local.get.mockImplementation(async keys => {
-    const snapshot = storageRead(keys);
-    if (!waiting && keys.includes(STORAGE_KEYS.CUSTOM_MODELS) && keys.includes(STORAGE_KEYS.MODEL_BY_PROVIDER)) {
-      waiting = true;
-      await gate;
-    }
-    return snapshot;
+  vi.spyOn(locale, 'getUILanguage').mockImplementationOnce(async () => {
+    waiting = true;
+    await gate;
+    return 'en';
   });
   return { release, waiting: () => waiting };
 };
@@ -56,7 +54,7 @@ beforeEach(async () => {
   await models.updateModelList();
   setupModelHandlers({ elements, settingsModule: models });
 });
-afterEach(() => { dom.window.close(); vi.unstubAllGlobals(); });
+afterEach(() => { dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('model menu interaction owner', () => {
   it('uses one named button and keeps the native value control out of interaction', async () => {

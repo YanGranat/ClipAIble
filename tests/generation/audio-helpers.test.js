@@ -2,7 +2,6 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  buildAudioSettings,
   validateAudioParams,
   getTTSInstructions,
   getTTSVoiceAndFormat,
@@ -18,8 +17,8 @@ vi.mock('../../scripts/utils/logging.js', () => ({
   logDebug: vi.fn()
 }));
 
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: vi.fn(async () => 'en') }));
 vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
-  getUILanguageCached: vi.fn(async () => 'en'),
   updateProgress: vi.fn(async () => {})
 }));
 
@@ -41,91 +40,6 @@ vi.mock('../../scripts/locales.js', () => ({
 describe('generation/audio-helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  describe('buildAudioSettings', () => {
-    it('should build settings from params', () => {
-      const params = {
-        provider: 'openai',
-        voice: 'nova',
-        speed: 1.5,
-        format: 'mp3',
-        language: 'en'
-      };
-
-      const settings = buildAudioSettings(params);
-
-      expect(settings.provider).toBe('openai');
-      expect(settings.voice).toBe('nova');
-      expect(settings.speed).toBe(1.5);
-      expect(settings.format).toBe('mp3');
-      expect(settings.language).toBe('en');
-    });
-
-    it('should use default values for missing params', () => {
-      const params = {
-        provider: 'openai'
-      };
-
-      const settings = buildAudioSettings(params);
-
-      expect(settings.voice).toBe('marin');
-      expect(settings.speed).toBe(1.0);
-      expect(settings.format).toBe('mp3');
-    });
-
-    it('should handle ElevenLabs specific settings', () => {
-      const params = {
-        provider: 'elevenlabs',
-        voice: 'voice-id-123',
-        elevenlabsModel: 'eleven_v3',
-        elevenlabsFormat: 'mp3_44100_192',
-        elevenlabsStability: 0.6,
-        elevenlabsSimilarity: 0.8,
-        elevenlabsStyle: 0.2,
-        elevenlabsSpeakerBoost: false
-      };
-
-      const settings = buildAudioSettings(params);
-
-      expect(settings.provider).toBe('elevenlabs');
-      expect(settings.elevenlabsModel).toBe('eleven_v3');
-      expect(settings.elevenlabsFormat).toBe('mp3_44100_192');
-      expect(settings.elevenlabsStability).toBe(0.6);
-      expect(settings.elevenlabsSimilarity).toBe(0.8);
-      expect(settings.elevenlabsStyle).toBe(0.2);
-      expect(settings.elevenlabsSpeakerBoost).toBe(false);
-    });
-
-    it('should handle Google TTS specific settings', () => {
-      const params = {
-        provider: 'google',
-        googleTtsVoice: 'Callirrhoe',
-        googleTtsModel: 'gemini-2.5-pro-preview-tts',
-        googleTtsPrompt: 'cheerfully'
-      };
-
-      const settings = buildAudioSettings(params);
-
-      expect(settings.provider).toBe('google');
-      expect(settings.googleTtsVoice).toBe('Callirrhoe');
-      expect(settings.googleTtsModel).toBe('gemini-2.5-pro-preview-tts');
-      expect(settings.hasGoogleTtsPrompt).toBe(true);
-    });
-
-    it('should handle offline TTS settings', () => {
-      const params = {
-        provider: 'offline',
-        voice: 'en_US-lessac-medium',
-        tabId: 123
-      };
-
-      const settings = buildAudioSettings(params);
-
-      expect(settings.provider).toBe('offline');
-      expect(settings.voice).toBe('en_US-lessac-medium');
-      expect(settings.tabId).toBe(123);
-    });
   });
 
   describe('validateAudioParams', () => {

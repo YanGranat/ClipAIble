@@ -3,6 +3,7 @@
 // Facade module that imports and combines all settings submodules
 // Handles settings loading, saving, API keys, models, UI updates, etc.
 
+import { readStoredVoiceId, readStoredVoiceMap } from '../scripts/utils/storage/audio-preferences.js';
 import { decryptApiKey, maskApiKey, readIsolatedOpenRouterKeys } from '../scripts/utils/encryption.js';
 import { OPENROUTER_KEY_STORAGE_FIELDS, OPENROUTER_KEYS_SEPARATED } from '../scripts/utils/storage/openrouter-key-slots.js';
 import { t, tSync, getUILanguage, UI_LOCALES } from '../scripts/locales.js';
@@ -12,6 +13,8 @@ import { isPdfTab } from '../scripts/utils/pdf.js';
 import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 import { resolveStoredModelSelection } from '../scripts/utils/model-catalog.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, IMAGE_TRANSLATION_PROVIDERS, readGeminiImageModel } from '../scripts/api/image-translation-catalog.js';
+import { getProviderKeyStorageKey, readSavedKeyMask } from './utils/settings-helpers.js';
+import { setApiKeyVisibility } from './handlers/api-keys.js';
 import { refreshCustomSelectSelection } from './utils/custom-select.js';
 import { ELEMENT_IDS, STORAGE_KEYS } from './constants.js';
 
@@ -217,93 +220,22 @@ export function initSettings(deps) {
         logWarn('loadSettings: apiProviderSelect element not found');
       }
       
-      // Load and mask API key for selected provider
-      let apiKeyValue = '';
-      let apiKeyEncrypted = null;
-      
-      if (apiProvider === 'openai' && result[STORAGE_KEYS.API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt OpenAI API key', error);
-          const apiKey = String(result[STORAGE_KEYS.API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
-        }
-      } else if (apiProvider === 'claude' && result[STORAGE_KEYS.CLAUDE_API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.CLAUDE_API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt Claude API key', error);
-          const apiKey = String(result[STORAGE_KEYS.CLAUDE_API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
-        }
-      } else if (apiProvider === 'gemini' && result[STORAGE_KEYS.GEMINI_API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.GEMINI_API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt Gemini API key', error);
-          const apiKey = String(result[STORAGE_KEYS.GEMINI_API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
-        }
-      } else if (apiProvider === 'grok' && result[STORAGE_KEYS.GROK_API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.GROK_API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt Grok API key', error);
-          const apiKey = String(result[STORAGE_KEYS.GROK_API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
-        }
-      } else if (apiProvider === 'openrouter' && result[STORAGE_KEYS.OPENROUTER_API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.OPENROUTER_API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt OpenRouter API key', error);
-          const apiKey = String(result[STORAGE_KEYS.OPENROUTER_API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
-        }
-      } else if (apiProvider === 'deepseek' && result[STORAGE_KEYS.DEEPSEEK_API_KEY]) {
-        try {
-          const apiKey = String(result[STORAGE_KEYS.DEEPSEEK_API_KEY] || '');
-          const decrypted = await decryptApiKey(apiKey);
-          apiKeyValue = maskApiKey(decrypted);
-          apiKeyEncrypted = apiKey;
-        } catch (error) {
-          logError('Failed to decrypt DeepSeek API key', error);
-          const apiKey = String(result[STORAGE_KEYS.DEEPSEEK_API_KEY] || '');
-          apiKeyValue = maskApiKey(apiKey);
-          apiKeyEncrypted = apiKey;
+      const input = elements.apiKey;
+      if (input) {
+        const priorValue = input.value;
+        const priorCiphertext = input.dataset.encrypted;
+        const { value, ciphertext } = await readSavedKeyMask(result[getProviderKeyStorageKey(apiProvider)], decryptApiKey, maskApiKey,
+          error => logError('Failed to decrypt API key', error));
+        if (elements.apiProviderSelect?.value === apiProvider && input.value === priorValue && input.dataset.encrypted === priorCiphertext) {
+          setApiKeyVisibility(input, elements.toggleApiKey, false);
+          delete input.dataset.decrypted;
+          input.value = value;
+          input.dataset.provider = apiProvider;
+          if (ciphertext) input.dataset.encrypted = ciphertext;
+          else delete input.dataset.encrypted;
         }
       }
-      
-      if (elements.apiKey && elements.apiProviderSelect?.value === apiProvider) {
-        delete elements.apiKey.dataset.decrypted;
-        elements.apiKey.value = apiKeyValue;
-        elements.apiKey.dataset.provider = apiProvider;
-        if (apiKeyEncrypted) {
-          elements.apiKey.dataset.encrypted = apiKeyEncrypted;
-        } else delete elements.apiKey.dataset.encrypted;
-      }
-      
+
       // Update UI for selected provider
       await apiKeysModule.updateApiProviderUI();
       
@@ -449,12 +381,9 @@ export function initSettings(deps) {
         }
       }
       
-      if (result[STORAGE_KEYS.OUTPUT_FORMAT]) {
-        const outputFormat = String(result[STORAGE_KEYS.OUTPUT_FORMAT]);
-        elements.outputFormat.value = outputFormat;
-        if (elements.mainFormatSelect) {
-          elements.mainFormatSelect.value = outputFormat;
-        }
+      const savedFormat = result[STORAGE_KEYS.OUTPUT_FORMAT];
+      if (elements.mainFormatSelect && [...elements.mainFormatSelect.options].some(option => option.value === savedFormat)) {
+        elements.mainFormatSelect.value = savedFormat;
       }
       
       elements.generateToc.checked = result[STORAGE_KEYS.GENERATE_TOC] === true;
@@ -613,84 +542,8 @@ export function initSettings(deps) {
         elements.audioProvider.value = 'openai'; // Default
       }
 
-      // Load per-provider voice map (backward compatible)
-      if (result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP] && typeof result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP] === 'object' && !Array.isArray(result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP])) {
-        // Ensure audioVoiceMap has 'current' property
-        if (!audioVoiceMap || typeof audioVoiceMap !== 'object' || Array.isArray(audioVoiceMap)) {
-          logWarn('audioVoiceMap is not properly initialized in loadSettings');
-        } else {
-          // CRITICAL: Clean up invalid voice values (numeric indices) from storage
-          const loadedMap = result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP];
-          
-          // CRITICAL: Check format - new format has 'current' property, old format is direct map
-          const hasCurrent = loadedMap && typeof loadedMap === 'object' && !Array.isArray(loadedMap) && 'current' in loadedMap;
-          let voiceMapToLoad = null;
-          
-          if (hasCurrent && loadedMap.current && typeof loadedMap.current === 'object' && !Array.isArray(loadedMap.current)) {
-            // New format: { current: { provider: voice } }
-            voiceMapToLoad = loadedMap.current;
-            log('[ClipAIble Settings] ===== LOADING VOICE MAP FROM STORAGE (NEW FORMAT) =====', {
-              timestamp: Date.now(),
-              originalMap: loadedMap,
-              currentMap: voiceMapToLoad,
-              mapKeys: Object.keys(voiceMapToLoad || {})
-            });
-          } else {
-            // Old format: { provider: voice } (backward compatibility)
-            voiceMapToLoad = loadedMap;
-            log('[ClipAIble Settings] ===== LOADING VOICE MAP FROM STORAGE (OLD FORMAT) =====', {
-              timestamp: Date.now(),
-              originalMap: loadedMap,
-              mapKeys: Object.keys(loadedMap || {})
-            });
-          }
-          
-          const cleanedMap = {};
-          for (const [provider, voice] of Object.entries(voiceMapToLoad || {})) {
-            // If voice is a number (index), it's invalid - don't load it
-            if (voice && /^\d+$/.test(String(voice))) {
-              logWarn('[ClipAIble Settings] ===== INVALID VOICE IN STORAGE (SKIPPING) =====', {
-                timestamp: Date.now(),
-                provider,
-                invalidVoice: voice,
-                isNumeric: true,
-                willSkip: true
-              });
-              // Skip invalid voice - it will be replaced with default when user selects provider
-            } else {
-              cleanedMap[provider] = voice;
-              // CRITICAL: Ensure voice is a string before calling includes
-              const voiceStr = String(voice || '');
-              log('[ClipAIble Settings] ===== VALID VOICE LOADED FROM STORAGE =====', {
-                timestamp: Date.now(),
-                provider,
-                voice,
-                voiceType: typeof voice,
-                voiceStr,
-                isValidFormat: voiceStr && (voiceStr.includes('_') || voiceStr.includes('-') || provider !== 'offline')
-              });
-            }
-          }
-          audioVoiceMap.current = cleanedMap;
-          log('[ClipAIble Settings] ===== VOICE MAP LOADED FROM STORAGE =====', {
-            timestamp: Date.now(),
-            originalMap: loadedMap,
-            cleanedMap,
-            hasInvalidValues: Object.keys(loadedMap).length !== Object.keys(cleanedMap).length,
-            loadedProviders: Object.keys(cleanedMap)
-          });
-        }
-      } else {
-        // Initialize empty map if not exists
-        if (audioVoiceMap && typeof audioVoiceMap === 'object' && !Array.isArray(audioVoiceMap)) {
-          if (!('current' in audioVoiceMap)) {
-            audioVoiceMap.current = {};
-          }
-        } else {
-          logWarn('audioVoiceMap is not properly initialized in loadSettings');
-        }
-      }
-      
+      audioVoiceMap.current = readStoredVoiceMap(result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP]);
+
       // Load and mask ElevenLabs API key
       if (result[STORAGE_KEYS.STORAGE_ELEVENLABS_API_KEY]) {
         try {
@@ -893,53 +746,10 @@ export function initSettings(deps) {
         elements.googleTtsPrompt.value = String(result[STORAGE_KEYS.GOOGLE_TTS_PROMPT] || '');
       }
       
-      // Determine initial voice: prefer per-provider map, fallback to legacy single value
       const initialProvider = elements.audioProvider.value || 'openai';
-      const legacyVoice = result[STORAGE_KEYS.AUDIO_VOICE];
-      const voiceMap = (audioVoiceMap && typeof audioVoiceMap === 'object' && 'current' in audioVoiceMap) 
-        ? audioVoiceMap.current 
-        : (audioVoiceMap || {});
-      const mappedVoice = voiceMap[initialProvider];
-      
-      // CRITICAL: Validate legacy voice - if it's a number (index), it's invalid
-      let validLegacyVoice = legacyVoice;
-      if (legacyVoice && /^\d+$/.test(String(legacyVoice))) {
-        logWarn('[ClipAIble Settings] CRITICAL: Legacy voice is a number (index), treating as invalid', {
-          provider: initialProvider,
-          invalidLegacyVoice: legacyVoice,
-          willUseMappedVoice: !!mappedVoice
-        });
-        validLegacyVoice = null; // Treat as invalid
-      }
-      
-      const initialVoice = mappedVoice || validLegacyVoice;
-      if (initialVoice) {
-        // CRITICAL: Validate initial voice before setting
-        if (initialProvider === 'offline' && /^\d+$/.test(String(initialVoice))) {
-          logWarn('[ClipAIble Settings] CRITICAL: Initial voice for offline is a number (index), skipping', {
-            provider: initialProvider,
-            invalidVoice: initialVoice
-          });
-          // Don't set invalid voice - updateVoiceList will set default
-        } else {
-          elements.audioVoice.value = initialVoice;
-          const selectedOption = elements.audioVoice.options[elements.audioVoice.selectedIndex];
-          log('[ClipAIble Settings] ===== INITIAL VOICE SET IN UI =====', {
-            timestamp: Date.now(),
-            provider: initialProvider,
-            voice: initialVoice,
-            selectValue: elements.audioVoice.value,
-            selectIndex: elements.audioVoice.selectedIndex,
-            optionText: selectedOption?.textContent,
-            source: mappedVoice ? 'voiceMap' : 'legacyVoice'
-          });
-          // Migrate legacy value into map for current provider
-          if (!mappedVoice && validLegacyVoice) {
-            audioModule.saveAudioVoice(initialProvider, validLegacyVoice);
-          }
-        }
-      }
-      
+      const legacyVoice = readStoredVoiceId(result[STORAGE_KEYS.AUDIO_VOICE]);
+      if (!audioVoiceMap.current[initialProvider] && legacyVoice) audioModule.saveAudioVoice(initialProvider, legacyVoice);
+
       audioModule.restoreAudioSpeed(result[STORAGE_KEYS.AUDIO_SPEED] ?? 1);
       
       // Update voice list based on provider (AFTER loading audio_voice from storage)
@@ -968,14 +778,6 @@ export function initSettings(deps) {
       // Step 5: Update output format UI (MASTER FUNCTION - calls other update functions)
       // This is async because it calls updateTranslationVisibility() which is async
       await uiVisibilityModule.updateOutputFormatUI();
-      
-      // Step 6: Final safety check - ensure all audio fields are hidden if format is not audio
-      // This is a defensive check in case format changed during async operations
-      // or if updateOutputFormatUI() didn't properly hide fields
-      const currentFormat = getElement('outputFormat')?.value;
-      if (currentFormat !== 'audio') {
-        audioModule.hideAllAudioFields();
-      }
       
       // Step 7: Update theme icon after loading theme setting
       log('loadSettings: applying theme');
@@ -1023,7 +825,6 @@ export function initSettings(deps) {
     hideAllAudioFields: audioModule.hideAllAudioFields,
     updateVoiceList: audioModule.updateVoiceList,
     updateAudioProviderUI: audioModule.updateAudioProviderUI,
-    getVoiceIdByIndex: audioModule.getVoiceIdByIndex,
     
     // From UI visibility module
     updateModeHint: uiVisibilityModule.updateModeHint,

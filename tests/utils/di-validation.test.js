@@ -56,16 +56,15 @@ describe('validateDeps', () => {
 
   it('should validate function types', () => {
     const invalidDeps = {
-      log: "not a function", // Should be function
       logError: () => {},
-      logWarn: () => {},
+      logWarn: "not a function",
       CONFIG: { CHUNK_SIZE: 50000, API_TIMEOUT_MS: 120000 },
       getProcessingState: () => null,
       saveStateToStorageImmediate: () => Promise.resolve()
     };
 
     expect(() => validateDeps(invalidDeps, 'KeepAliveDeps', 'test-module')).toThrow(
-      'Invalid property types:\n  - log: expected function, got string'
+      'Invalid property types:\n  - logWarn: expected function, got string'
     );
   });
 
@@ -92,7 +91,6 @@ describe('validateDeps', () => {
       getProcessingState: () => ({}),
       setError: () => {},
       updateState: () => {},
-      ERROR_CODES: { SOME_ERROR: 'error' },
       PROCESSING_STAGES: { STAGE1: 'stage1' },
       validateAndInitializeProcessing: () => Promise.resolve(true),
       handlePdfPageProcessing: () => Promise.resolve(true),
@@ -121,7 +119,10 @@ describe('validateDeps', () => {
     expect(() => validateDeps(validDeps, 'OrchestrationDependencies', 'test-module')).not.toThrow();
   });
 
-  it('should validate special ERROR_CODES properties', () => {
+  it.each([
+    [{}, 'non-empty object, got empty object'],
+    [null, 'non-empty object, got null']
+  ])('reports malformed processing stage dictionaries (%s)', (stages, expected) => {
     const invalidDeps = {
       log: () => {},
       logWarn: () => {},
@@ -129,8 +130,7 @@ describe('validateDeps', () => {
       getProcessingState: () => ({}),
       setError: () => {},
       updateState: () => {},
-      ERROR_CODES: {}, // Empty ERROR_CODES
-      PROCESSING_STAGES: { STAGE1: 'stage1' },
+      PROCESSING_STAGES: stages,
       validateAndInitializeProcessing: () => Promise.resolve(true),
       handlePdfPageProcessing: () => Promise.resolve(true),
       handleVideoPageProcessing: () => Promise.resolve(true),
@@ -156,7 +156,7 @@ describe('validateDeps', () => {
     };
 
     expect(() => validateDeps(invalidDeps, 'OrchestrationDependencies', 'test-module')).toThrow(
-      'Invalid property types:\n  - ERROR_CODES: expected non-empty object, got empty object'
+      `Invalid property types:\n  - PROCESSING_STAGES: expected ${expected}`
     );
   });
 });

@@ -21,7 +21,7 @@ beforeEach(() => {
   translate = vi.fn(async key => key);
   deps = { elements, STORAGE_KEYS, t: (...args) => translate(...args), getUILanguage: async () => 'en',
     showToast: noop, log: noop, logWarn: noop, logError: noop, decryptApiKey: async value => value,
-    getProviderFromModel: () => 'openai', detectVideoPlatform: () => null,
+    getProviderFromModel: () => 'openai',
     markdownToHtmlFn: text => text, sanitizeMarkdownHtml: text => text };
   module = initKeyTheses(deps);
 });

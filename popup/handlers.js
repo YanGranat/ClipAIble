@@ -13,6 +13,7 @@ import { setupKeyThesesHandlers } from './handlers/key-theses.js';
 import { setupThemeHandlers } from './handlers/theme.js';
 import { setupTtsKeyHandlers } from './handlers/tts-keys.js';
 import { CONFIG } from '../scripts/utils/config.js';
+import { getProviderKeyStorageKey, readSavedKeyMask } from './utils/settings-helpers.js';
 import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 
 /**
@@ -186,7 +187,6 @@ export function initHandlers(deps) {
       elements,
       STORAGE_KEYS,
       debouncedSaveSettings,
-      deferAsyncWork,
       settingsModule
     });
     
@@ -218,9 +218,6 @@ export function initHandlers(deps) {
       elements,
       STORAGE_KEYS,
       debouncedSaveSettings,
-      log,
-      logError,
-      logWarn,
       settingsModule
     });
     
@@ -255,6 +252,7 @@ export function initHandlers(deps) {
       setUILanguage,
       applyLocalization,
       initAllCustomSelects,
+      showToast,
       settingsModule,
       loadAndDisplayStats
     });
@@ -276,148 +274,52 @@ export function initHandlers(deps) {
     // REMAINING HANDLERS (API Provider, Save API Key, Mode, Cache, Stats, Processing)
     // ============================================
 
-    // API provider selector change handler - optimize to avoid blocking
     elements.apiKey?.addEventListener('input', () => {
       keyDraftRevision++;
       elements.apiKey.dataset.provider = elements.apiProviderSelect?.value || '';
     });
-    if (elements.apiProviderSelect) {
-      elements.apiProviderSelect.addEventListener('change', async () => {
-        // Close custom dropdown immediately (lightweight operation)
-        if (elements.customModelDropdown) {
-          requestAnimationFrame(() => {
-            // CRITICAL: Add 'hidden' class (it has display: none !important)
-            elements.customModelDropdown.classList.add('hidden');
-            elements.customModelDropdown.style.display = 'none';
-          });
+    elements.apiProviderSelect?.addEventListener('change', async () => {
+      const provider = elements.apiProviderSelect.value;
+      const input = elements.apiKey;
+      const storageKey = getProviderKeyStorageKey(provider);
+      if (!storageKey || input?.dataset.provider === provider) return;
+
+      const revision = ++providerRevision;
+      const draftRevision = keyDraftRevision;
+      const isCurrent = () => revision === providerRevision && elements.apiProviderSelect.value === provider;
+      if (elements.customModelDropdown) {
+        elements.customModelDropdown.classList.add('hidden');
+        elements.customModelDropdown.style.display = 'none';
+      }
+      if (input) {
+        setApiKeyVisibility(input, elements.toggleApiKey, false);
+        input.value = '';
+        delete input.dataset.provider;
+        delete input.dataset.encrypted;
+        delete input.dataset.decrypted;
+      }
+
+      try {
+        await chrome.storage.local.set({ [STORAGE_KEYS.API_PROVIDER]: provider });
+        if (!isCurrent()) return;
+        const stored = await chrome.storage.local.get([storageKey]);
+        const { value, ciphertext } = await readSavedKeyMask(stored[storageKey], decryptApiKey, maskApiKey,
+          error => logError('Failed to decrypt API key', error));
+        if (!isCurrent()) return;
+        if (input && keyDraftRevision === draftRevision) {
+          input.value = value;
+          input.dataset.provider = provider;
+          if (ciphertext) input.dataset.encrypted = ciphertext;
         }
-        const provider = elements.apiProviderSelect.value;
-        const revision = ++providerRevision;
-        const draftRevision = keyDraftRevision;
-        const isCurrent = () => revision === providerRevision && elements.apiProviderSelect.value === provider;
-        if (elements.apiKey) {
-          elements.apiKey.value = '';
-          delete elements.apiKey.dataset.provider;
-          delete elements.apiKey.dataset.encrypted;
-          delete elements.apiKey.dataset.decrypted;
-        }
-        
-        // Defer heavy async work to avoid blocking main thread
-        deferAsyncWork(async () => {
-          if (!isCurrent()) return;
-          // Save selected provider
-          await chrome.storage.local.set({ [STORAGE_KEYS.API_PROVIDER]: provider });
-          if (!isCurrent()) return;
-          
-          // Load API key for selected provider
-          const result = await chrome.storage.local.get([
-            STORAGE_KEYS.API_KEY,
-            STORAGE_KEYS.CLAUDE_API_KEY,
-            STORAGE_KEYS.GEMINI_API_KEY,
-            STORAGE_KEYS.GROK_API_KEY,
-            STORAGE_KEYS.OPENROUTER_API_KEY,
-            STORAGE_KEYS.DEEPSEEK_API_KEY
-          ]);
-          if (!isCurrent()) return;
-          
-          let apiKeyValue = '';
-          let apiKeyEncrypted = null;
-          
-          if (provider === 'openai' && result[STORAGE_KEYS.API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt OpenAI API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.API_KEY];
-            }
-          } else if (provider === 'claude' && result[STORAGE_KEYS.CLAUDE_API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.CLAUDE_API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.CLAUDE_API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt Claude API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.CLAUDE_API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.CLAUDE_API_KEY];
-            }
-          } else if (provider === 'gemini' && result[STORAGE_KEYS.GEMINI_API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.GEMINI_API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.GEMINI_API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt Gemini API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.GEMINI_API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.GEMINI_API_KEY];
-            }
-          } else if (provider === 'grok' && result[STORAGE_KEYS.GROK_API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.GROK_API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.GROK_API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt Grok API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.GROK_API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.GROK_API_KEY];
-            }
-          } else if (provider === 'openrouter' && result[STORAGE_KEYS.OPENROUTER_API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.OPENROUTER_API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.OPENROUTER_API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt OpenRouter API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.OPENROUTER_API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.OPENROUTER_API_KEY];
-            }
-          } else if (provider === 'deepseek' && result[STORAGE_KEYS.DEEPSEEK_API_KEY]) {
-            try {
-              const decrypted = await decryptApiKey(result[STORAGE_KEYS.DEEPSEEK_API_KEY]);
-              apiKeyValue = maskApiKey(decrypted);
-              apiKeyEncrypted = result[STORAGE_KEYS.DEEPSEEK_API_KEY];
-            } catch (error) {
-              logError('Failed to decrypt DeepSeek API key', error);
-              apiKeyValue = maskApiKey(result[STORAGE_KEYS.DEEPSEEK_API_KEY]);
-              apiKeyEncrypted = result[STORAGE_KEYS.DEEPSEEK_API_KEY];
-            }
-          }
-          
-          // Defer DOM updates to requestAnimationFrame
-          if (!isCurrent()) return;
-          requestAnimationFrame(() => {
-            if (!isCurrent()) return;
-            if (elements.apiKey && keyDraftRevision === draftRevision) {
-              delete elements.apiKey.dataset.decrypted;
-              elements.apiKey.value = apiKeyValue;
-              elements.apiKey.dataset.provider = provider;
-              if (apiKeyEncrypted) {
-                elements.apiKey.dataset.encrypted = apiKeyEncrypted;
-              } else {
-                delete elements.apiKey.dataset.encrypted;
-              }
-              // Reset to password type when switching
-              setApiKeyVisibility(elements.apiKey, elements.toggleApiKey, false);
-              if (elements.toggleApiKey) {
-                const eyeIcon = elements.toggleApiKey.querySelector('.eye-icon');
-                if (eyeIcon) {
-                  eyeIcon.textContent = '👁';
-                }
-              }
-            }
-          });
-          
-          // Update UI (label, placeholder) - defer async work
-          if (settingsModule) {
-            settingsModule.updateApiProviderUI().catch(error => {
-              logError('Failed to update API provider UI', error);
-            });
-          }
-        });
-      });
-    }
+      } catch (error) {
+        if (!isCurrent()) return;
+        logError('Failed to load provider settings', error);
+      }
+      if (isCurrent() && settingsModule) {
+        try { await settingsModule.updateApiProviderUI(); }
+        catch (error) { logError('Failed to update API provider UI', error); }
+      }
+    });
 
     if (elements.saveApiKey) {
       elements.saveApiKey.addEventListener('click', () => {

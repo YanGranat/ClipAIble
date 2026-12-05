@@ -1,127 +1,70 @@
 // @ts-check
-// Table grouper - groups consecutive table elements into single table
-// Handles tables split across pages or columns
 
-import { log } from '../../../utils/logging.js';
-import { ELEMENT_DECISION } from '../constants.js';
+import { DEFAULT_METRICS, TABLE_DETECTION } from '../constants.js';
 
-/**
- * Group consecutive table elements into single table
- * Handles tables split across pages or columns
- * 
- * @param {Array} elements - Array of elements
- * @param {{baseFontSize?: number, [key: string]: any}} metrics - PDF metrics
- * @returns {Array} Processed elements with grouped tables
- */
+const PAGE_EDGE_FRACTION = 0.1;
+
+function pageHeight(fragment) {
+  return fragment.lines?.find(line => line.items?.[0]?.viewportHeight)?.items[0].viewportHeight;
+}
+
+function normalizedHeader(fragment) {
+  const header = fragment.rows?.[0];
+  if (!fragment.hasHeaders || !Array.isArray(header)) return [];
+  return header.map(cell => String(cell ?? '').trim().replace(/\s+/gu, ' ').normalize('NFC'));
+}
+
+function isTableContinuation(previous, next, tolerance) {
+  if (next.pageNum !== previous.pageNum + 1 || !previous.paintedBounds || !next.paintedBounds) return false;
+
+  const previousHeight = pageHeight(previous);
+  const nextHeight = pageHeight(next);
+  if (!previousHeight || !nextHeight ||
+      previousHeight - previous.paintedBounds.bottom > previousHeight * PAGE_EDGE_FRACTION ||
+      next.paintedBounds.top > nextHeight * PAGE_EDGE_FRACTION) return false;
+
+  const previousEdges = previous.columnEdges;
+  const nextEdges = next.columnEdges;
+  if (!previousEdges || !nextEdges || previousEdges.length < 3 || previousEdges.length !== nextEdges.length ||
+      !previousEdges.every((edge, index) => Math.abs(edge - nextEdges[index]) <= tolerance)) return false;
+
+  const previousHeader = normalizedHeader(previous);
+  const nextHeader = normalizedHeader(next);
+  return previousHeader.length === previousEdges.length - 1 && nextHeader.length === previousHeader.length &&
+    previousHeader.filter(Boolean).length >= 2 &&
+    previousHeader.every((cell, index) => cell === nextHeader[index]);
+}
+
+/** Join adjacent painted fragments that agree on placement, columns and header. */
 export function groupConsecutiveTables(elements, metrics = {}) {
-  log(`[PDF v3] groupConsecutiveTables: START - totalElements=${elements?.length || 0}`);
-  
-  if (!elements || elements.length === 0) {
-    log(`[PDF v3] groupConsecutiveTables: NO ELEMENTS - returning empty array`);
-    return [];
+  const tolerance = (metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE) * TABLE_DETECTION.Y_TOLERANCE_MULTIPLIER;
+  const result = [];
+  let lastFragment = null;
+  let merged = null;
+
+  function completeTable() {
+    if (!merged) return;
+    merged.rowCount = merged.rows.length;
+    merged.text = merged.rows.map(row => row.join(' ')).join('\n');
+    merged = null;
   }
-  
-  const tableElements = elements.filter(el => el.type === 'table');
-  log(`[PDF v3] groupConsecutiveTables: Found ${tableElements.length} table elements`, {
-    tables: tableElements.map((table, idx) => ({
-      idx,
-      pageNum: table.pageNum,
-      rowCount: table.rowCount,
-      columnCount: table.columnCount
-    }))
-  });
-  
-  const processed = [];
-  let currentTable = null;
-  
-  for (let i = 0; i < elements.length; i++) {
-    const element = elements[i];
-    
-    if (element.type === 'table') {
-      log(`[PDF v3] groupConsecutiveTables: Processing table element ${i} - pageNum=${element.pageNum}, rowCount=${element.rowCount}, columnCount=${element.columnCount}`);
-      
-      if (currentTable && shouldMergeTables(currentTable, element, metrics)) {
-        // Merge with current table
-        log(`[PDF v3] groupConsecutiveTables: MERGING table ${i} with current table`, {
-          currentTable: { pageNum: currentTable.pageNum, rowCount: currentTable.rowCount },
-          newTable: { pageNum: element.pageNum, rowCount: element.rowCount }
-        });
-        
-        currentTable.rows.push(...(element.rows || []));
-        // Update metadata
-        currentTable.rowCount = (currentTable.rowCount || 0) + (element.rowCount || 0);
-        if (element.pageNum && (!currentTable.pageNum || element.pageNum > currentTable.pageNum)) {
-          currentTable.pageNum = element.pageNum;
-        }
-        // Update text (combined text from all rows)
-        if (element.text) {
-          currentTable.text = (currentTable.text || '') + ' ' + element.text;
-        }
-        log(`[PDF v3] groupConsecutiveTables: Merged table - totalRows=${currentTable.rowCount}, pageNum=${currentTable.pageNum}`);
-      } else {
-        // Save previous table and start new one
-        if (currentTable) {
-          log(`[PDF v3] groupConsecutiveTables: Saving previous table - rowCount=${currentTable.rowCount}, pageNum=${currentTable.pageNum}`);
-          processed.push(currentTable);
-        }
-        currentTable = { ...element };
-        log(`[PDF v3] groupConsecutiveTables: Started new table - rowCount=${currentTable.rowCount}, pageNum=${currentTable.pageNum}`);
+
+  for (const element of elements || []) {
+    if (element.type === 'table' && lastFragment && isTableContinuation(lastFragment, element, tolerance)) {
+      if (!merged) {
+        merged = { ...lastFragment, rows: [...lastFragment.rows], lines: [...lastFragment.lines] };
+        result[result.length - 1] = merged;
       }
+      // The first row repeats the verified source header.
+      for (let index = 1; index < element.rows.length; index++) merged.rows.push(element.rows[index]);
+      for (const line of element.lines) merged.lines.push(line);
     } else {
-      // Not a table - save current table if exists
-      if (currentTable) {
-        log(`[PDF v3] groupConsecutiveTables: Non-table element ${i} (type=${element.type}) - saving current table`);
-        processed.push(currentTable);
-        currentTable = null;
-      }
-      processed.push(element);
+      completeTable();
+      result.push(element);
     }
+    lastFragment = element.type === 'table' ? element : null;
   }
-  
-  // Add last table if exists
-  if (currentTable) {
-    log(`[PDF v3] groupConsecutiveTables: Saving final table - rowCount=${currentTable.rowCount}, pageNum=${currentTable.pageNum}`);
-    processed.push(currentTable);
-  }
-  
-  log(`[PDF v3] groupConsecutiveTables: COMPLETE - processedElements=${processed.length}, originalElements=${elements.length}`);
-  
-  return processed;
-}
 
-/**
- * Check if two tables should be merged
- * 
- * @param {{pageNum?: number, y?: number, [key: string]: any}} table1 - First table element
- * @param {{pageNum?: number, y?: number, [key: string]: any}} table2 - Second table element
- * @param {{baseFontSize?: number, [key: string]: any}} metrics - PDF metrics
- * @returns {boolean} True if tables should be merged
- */
-function shouldMergeTables(table1, table2, metrics) {
-  // Check if on different pages (cross-page table)
-  const differentPages = table1.pageNum && table2.pageNum && table1.pageNum !== table2.pageNum;
-  
-  // Check if column count matches
-  const colCount1 = table1.columnCount || (table1.rows?.[0]?.length || 0);
-  const colCount2 = table2.columnCount || (table2.rows?.[0]?.length || 0);
-  const sameColumnCount = colCount1 > 0 && colCount2 > 0 && colCount1 === colCount2;
-  
-  // Merge if different pages and same column count (likely continuation)
-  if (differentPages && sameColumnCount) {
-    return true;
-  }
-  
-  // Also merge if on same page but consecutive (might be split by mistake)
-  const samePage = table1.pageNum && table2.pageNum && table1.pageNum === table2.pageNum;
-  if (samePage && sameColumnCount) {
-    // Check if tables are close vertically (within reasonable gap)
-    const gap = table2.minY - table1.maxY;
-    const maxGap = (metrics.baseFontSize || 12) * 3; // 3x font size max gap
-    if (gap > 0 && gap < maxGap) {
-      return true;
-    }
-  }
-  
-  return false;
+  completeTable();
+  return result;
 }
-

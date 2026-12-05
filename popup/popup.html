@@ -87,7 +87,8 @@
               autocomplete="off"
             >
             <button id="toggleApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
           </div>
         </div>
@@ -129,21 +130,30 @@
         </div>
       </section>
 
+      <svg class="popup-icon-definitions" aria-hidden="true" width="0" height="0">
+        <symbol id="key-eye" viewBox="0 0 16 16"><path d="M1.5 8c1.7-2.6 4.2-4.2 6.5-4.2s4.8 1.6 6.5 4.2c-1.7 2.6-4.2 4.2-6.5 4.2S3.2 10.6 1.5 8Z"></path><circle cx="8" cy="8" r="1.6"></circle></symbol>
+        <symbol id="key-eye-off" viewBox="0 0 16 16"><path d="M9 4c2.1.3 4 1.8 5.5 4-.5.8-1.1 1.5-1.8 2.1M10 11.9c-.7.2-1.3.3-2 .3C5.7 12.2 3.2 10.6 1.5 8a12.5 12.5 0 0 1 2.2-2.5M2 2l12 12"></path></symbol>
+        <symbol id="result-chevron" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"></path></symbol>
+        <symbol id="result-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" rx="1.5"></rect><path d="M11 3H3v8"></path></symbol>
+        <symbol id="result-download" viewBox="0 0 16 16"><path d="M8 2v8m-3-3 3 3 3-3M3 11v3h10v-3"></path></symbol>
+        <symbol id="result-close" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"></path></symbol>
+      </svg>
+
       <!-- Summary Section -->
       <button id="generateSummaryBtn" class="btn btn-summary" data-i18n="generateSummary">Generate Summary</button>
       <div id="summaryContainer" class="summary-container hidden">
         <div class="summary-header">
-          <button id="summaryToggle" class="summary-toggle">
-            <span class="summary-toggle-icon" aria-hidden="true">▶</span>
+          <button id="summaryToggle" class="summary-toggle" aria-expanded="false" aria-controls="summaryContent">
+            <svg class="summary-toggle-icon" aria-hidden="true"><use href="#result-chevron"></use></svg>
             <span data-i18n="summary">Summary</span>
           </button>
           <div class="summary-actions">
-            <button id="summaryCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy">📋</button>
-            <button id="summaryDownloadBtn" class="btn-icon btn-icon-small" data-i18n-title="download" data-i18n-aria-label="download" aria-label="Download" title="Download">💾</button>
-            <button id="summaryCloseBtn" class="btn-icon btn-icon-small" data-i18n-title="close" data-i18n-aria-label="close" aria-label="Close" title="Close">✕</button>
+            <button id="summaryCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="#result-copy"></use></svg></button>
+            <button id="summaryDownloadBtn" class="btn-icon btn-icon-small" data-i18n-title="download" data-i18n-aria-label="download" aria-label="Download" title="Download"><svg aria-hidden="true"><use href="#result-download"></use></svg></button>
+            <button id="summaryCloseBtn" class="btn-icon btn-icon-small" data-i18n-title="close" data-i18n-aria-label="close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#result-close"></use></svg></button>
           </div>
         </div>
-        <div id="summaryContent" class="summary-content">
+        <div id="summaryContent" class="summary-content" inert>
           <div id="summaryText" class="summary-text"></div>
         </div>
       </div>
@@ -152,17 +162,17 @@
       <button id="generateKeyThesesBtn" class="btn btn-summary" data-i18n="generateKeyTheses">Key claims</button>
       <div id="keyThesesContainer" class="summary-container hidden">
         <div class="summary-header">
-          <button id="keyThesesToggle" class="summary-toggle">
-            <span class="summary-toggle-icon" aria-hidden="true">▶</span>
+          <button id="keyThesesToggle" class="summary-toggle" aria-expanded="false" aria-controls="keyThesesContent">
+            <svg class="summary-toggle-icon" aria-hidden="true"><use href="#result-chevron"></use></svg>
             <span data-i18n="keyTheses">Key claims</span>
           </button>
           <div class="summary-actions">
-            <button id="keyThesesCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy">📋</button>
-            <button id="keyThesesDownloadBtn" class="btn-icon btn-icon-small" data-i18n-title="download" data-i18n-aria-label="download" aria-label="Download" title="Download">💾</button>
-            <button id="keyThesesCloseBtn" class="btn-icon btn-icon-small" data-i18n-title="close" data-i18n-aria-label="close" aria-label="Close" title="Close">✕</button>
+            <button id="keyThesesCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="#result-copy"></use></svg></button>
+            <button id="keyThesesDownloadBtn" class="btn-icon btn-icon-small" data-i18n-title="download" data-i18n-aria-label="download" aria-label="Download" title="Download"><svg aria-hidden="true"><use href="#result-download"></use></svg></button>
+            <button id="keyThesesCloseBtn" class="btn-icon btn-icon-small" data-i18n-title="close" data-i18n-aria-label="close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#result-close"></use></svg></button>
           </div>
         </div>
-        <div id="keyThesesContent" class="summary-content">
+        <div id="keyThesesContent" class="summary-content" inert>
           <div id="keyThesesText" class="summary-text"></div>
         </div>
       </div>
@@ -291,14 +301,6 @@
           </label>
           <p class="setting-hint" data-i18n="useCachedSelectorsHint">Skip AI for sites you've saved before</p>
         </div>
-        <!-- Output format select is now on main screen, but kept hidden for synchronization -->
-        <select id="outputFormat" class="hidden" data-i18n-title="outputFormat" title="Output format">
-          <option value="pdf" data-i18n="saveAsPdf">Save as PDF</option>
-          <option value="epub" data-i18n="epubEreaders">EPUB (e-readers)</option>
-          <option value="fb2" data-i18n="fb2Ereaders">FB2 (e-readers)</option>
-            <option value="markdown" data-i18n="formatMarkdown">MD</option>
-          <option value="audio" data-i18n="formatAudio">Audio</option>
-        </select>
         <!-- Audio Settings (Hidden by default) -->
         <div class="setting-item hidden" id="audioProviderGroup">
           <label for="audioProvider" data-i18n="ttsProvider">TTS Provider</label>
@@ -334,7 +336,8 @@
               autocomplete="off"
             >
             <button type="button" id="toggleElevenlabsApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
             <button type="button" id="saveElevenlabsApiKey" class="btn btn-small" data-i18n="save">Save</button>
           </div>
@@ -351,7 +354,8 @@
               autocomplete="off"
             >
             <button type="button" id="toggleQwenApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
             <button type="button" id="saveQwenApiKey" class="btn btn-small" data-i18n="save">Save</button>
           </div>
@@ -386,7 +390,8 @@
               autocomplete="off"
             >
             <button type="button" id="toggleRespeecherApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
             <button type="button" id="saveRespeecherApiKey" class="btn btn-small" data-i18n="save">Save</button>
           </div>
@@ -434,7 +439,8 @@
               autocomplete="off"
             >
             <button type="button" id="toggleGoogleTtsApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
             <button type="button" id="saveGoogleTtsApiKey" class="btn btn-small" data-i18n="save">Save</button>
           </div>
@@ -676,7 +682,8 @@
               autocomplete="off"
             >
             <button id="toggleGoogleApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
-              <span class="eye-icon">👁</span>
+              <svg class="key-visibility-icon key-hidden-icon" aria-hidden="true"><use href="#key-eye"></use></svg>
+              <svg class="key-visibility-icon key-revealed-icon" aria-hidden="true"><use href="#key-eye-off"></use></svg>
             </button>
             <button type="button" id="saveGoogleApiKey" class="btn btn-small" data-i18n="save">Save</button>
           </div>

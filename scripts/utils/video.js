@@ -1,10 +1,12 @@
 // @ts-check
 // Video platform detection utilities
 
+/** @typedef {{platform: 'youtube'|'vimeo', videoId: string}} VideoSource */
+
 /**
  * Check if URL is a video page (YouTube/Vimeo)
  * @param {string} url - Page URL
- * @returns {Object|null} {platform: 'youtube'|'vimeo', videoId: string} or null
+ * @returns {VideoSource|null}
  */
 export function detectVideoPlatform(url) {
   if (typeof url !== 'string') return null;
@@ -29,6 +31,16 @@ export function detectVideoPlatform(url) {
     return videoId && /^[\w-]+$/.test(videoId) ? { platform: 'youtube', videoId } : null;
   } catch {
     return null;
+  }
+}
+
+/** @param {VideoSource} expected @param {string} currentUrl */
+export function checkVideoSource(expected, currentUrl) {
+  const source = detectVideoPlatform(currentUrl);
+  if (source?.platform !== expected.platform || source.videoId !== expected.videoId) {
+    throw Object.assign(new Error('The video changed while its captions were being captured.'), {
+      translationKey: 'errorSourcePageChanged', translationParams: {}
+    });
   }
 }
 

@@ -5,6 +5,9 @@ import { prepareQuickSaveData } from '../../scripts/processing/quicksave.js';
 import { DocumentGeneratorFactory } from '../../scripts/generation/factory.js';
 import { concatenateMp3, pcmToWav } from '../../scripts/api/audio-format.js';
 import { realtimeWebSocket } from '../helpers/realtime-websocket.js';
+import { log, logWarn, logDebug, logError } from '../../scripts/utils/logging.js';
+
+const { narration } = vi.hoisted(() => ({ narration: 'The sample records blue markers along the survey line.' }));
 
 vi.mock('../../scripts/api/blob-download.js', () => ({ downloadBlob: async (blob, filename) => {
   const url = URL.createObjectURL(blob);
@@ -13,12 +16,13 @@ vi.mock('../../scripts/api/blob-download.js', () => ({ downloadBlob: async (blob
 } }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(), logError: vi.fn() }));
 vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: (operation, options) => operation({ signal: options?.signal ?? new AbortController().signal, deadline: Date.now() + 600000 }) }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', async importOriginal => ({ ...await importOriginal(), getUILanguageCached: async () => 'en', checkCancellation: async () => {} }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/pipeline-helpers.js', async importOriginal => ({ ...await importOriginal(), checkCancellation: async () => {} }));
 vi.mock('../../scripts/utils/api-key-manager.js', () => ({ TTSApiKeyManager: { getDecryptedKey: async () => 'synthetic-tts-key' } }));
 vi.mock('../../scripts/utils/security/encryption.js', async importOriginal => ({ ...await importOriginal(), decryptApiKey: async key => key }));
 vi.mock('../../scripts/state/processing.js', async importOriginal => ({ ...await importOriginal(), getProcessingState: () => ({ progress: 0 }), isCancelled: () => false }));
 vi.mock('../../scripts/locales.js', () => ({ getUILanguage: async () => 'en', tSync: key => key }));
-vi.mock('../../scripts/generation/audio-prep.js', async importOriginal => ({ ...await importOriginal(), prepareContentForAudio: async () => [{ text: 'Article.', index: 0 }] }));
+vi.mock('../../scripts/generation/audio-prep.js', async importOriginal => ({ ...await importOriginal(), prepareContentForAudio: async () => [{ text: narration, index: 0 }] }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const id3v2 = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0];
@@ -37,6 +41,9 @@ it.each([['pcm_24000', 'wav', 'audio/wav'], ['ulaw_8000', 'wav', 'audio/wav'], [
   expect(chrome.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ filename: `Article.${extension}`, url: 'blob:synthetic-audio' }));
   expect(blob.type).toBe(mimeType);
   expect(new URL(fetch.mock.calls[0][0]).searchParams.get('output_format')).toBe(format);
+  expect(JSON.parse(fetch.mock.calls[0][1].body).text).toBe(narration);
+  const diagnostics = JSON.stringify([log, logWarn, logDebug, logError].flatMap(logger => logger.mock.calls));
+  expect(diagnostics).not.toContain(narration);
   const result = new Uint8Array(await blob.arrayBuffer());
   if (extension === 'wav') {
     expect(String.fromCharCode(...result.slice(8, 12))).toBe('WAVE');

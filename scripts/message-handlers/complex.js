@@ -9,7 +9,7 @@ import { startSummaryGeneration } from './summary.js';
 import { startKeyThesesGeneration } from './key-theses.js';
 import { detectPdfPage, getOriginalPdfUrl } from '../utils/pdf.js';
 import { processPdfDocument } from '../processing/pdf.js';
-import { getProviderFromModel } from '../api/index.js';
+import { getModelProvider } from '../utils/model-catalog.js';
 
 function responseOnce(sendResponse) {
   let sent = false;
@@ -36,10 +36,16 @@ export function handleExtractContentOnly(request, sender, sendResponse, processW
     respond({ error: 'extractContentOnly requires data object' });
     return true;
   }
-  const { html, url, title, apiKey, model, mode, useCache, tabId, autoGenerateSummary, autoGenerateKeyTheses, language } = data;
+  const { html, url, title, apiKey, model, mode, useCache, tabId, autoGenerateSummary, autoGenerateKeyTheses, language, sourceHtmlLength } = data;
   const pdfInfo = detectPdfPage(url, url, data.sourceContentType);
   const isPdf = Boolean(pdfInfo?.isPdf);
-  if (!url || !apiKey || !model || (!isPdf && !html)) {
+  if (mode === 'ocr' && !isPdf) {
+    respond({ error: 'OCR requires a PDF source', translationKey: 'errorPdfOcrSource', translationParams: {} });
+    return true;
+  }
+  const hasLiveSource = mode === 'automatic' && Number.isInteger(tabId) && tabId > 0 &&
+    Number.isSafeInteger(sourceHtmlLength) && sourceHtmlLength > 0;
+  if (!url || !apiKey || !model || (!isPdf && !html && !hasLiveSource)) {
     respond({ error: 'Missing required parameters' });
     return true;
   }
@@ -69,7 +75,8 @@ export function handleExtractContentOnly(request, sender, sendResponse, processW
       const processingData = {
         extractionOnly: true, checkCancelled: checkExtraction, promptOverrides,
         autoGenerateKeyTheses: Boolean(autoGenerateKeyTheses),
-        html: html || '', url, title, apiKey, provider: data.provider ?? getProviderFromModel(model), model,
+        html: html || '', url, title, apiKey, provider: data.provider ?? getModelProvider(model), model,
+        ...(hasLiveSource ? { sourceHtmlLength } : {}),
         mode, ...(mode === 'ocr' ? { ocrLanguage: data.ocrLanguage } : {}),
         useCache, tabId, outputFormat: 'markdown', generateAbstract: false, generateToc: false
       };

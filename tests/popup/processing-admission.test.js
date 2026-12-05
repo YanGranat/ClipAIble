@@ -10,7 +10,7 @@ import { getUILanguage, t } from '../../scripts/locales.js';
 
 let elements, processing, status, polling, toast, presentedRunId, checkState, noteAdmission, warn;
 const admittedRunId = '7b4087e2-6c9d-44e1-874f-52f829d5a179';
-const page = { html: '<article><p>A complete article observation.</p></article>', url: 'https://example.test/observation', title: 'Field observation' };
+const page = { sourceHtmlLength: 62, html: '<article><p>A complete article observation.</p></article>', url: 'https://example.test/observation', title: 'Field observation' };
 beforeEach(() => {
   vi.clearAllMocks();
   document.documentElement.innerHTML = readFileSync('popup/popup.html', 'utf8');
@@ -21,7 +21,8 @@ beforeEach(() => {
   elements.apiKey.value = 'synthetic-key'; elements.apiKey.dataset.provider = 'claude';
   chrome.storage.local.get.mockResolvedValue({ ui_language: 'en' });
   chrome.tabs.query = vi.fn(async () => [{ id: 5, url: page.url, title: page.title }]);
-  chrome.tabs.sendMessage = vi.fn(async () => page);
+  chrome.tabs.sendMessage = vi.fn();
+  chrome.scripting.executeScript.mockResolvedValue([{ result: page }]);
   chrome.runtime.sendMessage.mockResolvedValue({ started: true, processingRunId: admittedRunId });
   status = vi.fn(); polling = vi.fn(); toast = vi.fn();
   const noop = vi.fn();
@@ -47,12 +48,12 @@ it.each([{ started: false }, undefined, { error: { message: 'Unavailable' } }, {
 
 it('restores the idle controls when the provider changes before admission', async () => {
   let release;
-  chrome.tabs.sendMessage.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  chrome.scripting.executeScript.mockImplementation(() => new Promise(resolve => { release = resolve; }));
   const operation = processing.handleSavePdf();
   await vi.waitFor(() => expect(release).toBeTypeOf('function'), { timeout: 2000 });
   expect(elements.savePdfBtn.disabled).toBe(true);
   elements.apiProviderSelect.value = 'openai';
-  release(page);
+  release([{ result: page }]);
   await operation;
   expect(chrome.runtime.sendMessage.mock.calls.some(([packet]) => packet.action === 'processArticle')).toBe(false);
   expect(elements.savePdfBtn.disabled).toBe(false);
@@ -68,6 +69,20 @@ it('keeps an admitted operation active until its state is polled', async () => {
   expect(noteAdmission).toHaveBeenCalledExactlyOnceWith(admittedRunId);
 });
 
+it('measures a large Automatic source without moving its HTML out of the page', async () => {
+  document.body.append(document.createComment('x'.repeat(8 * 1024 * 1024)));
+  const length = document.documentElement.outerHTML.length;
+  chrome.scripting.executeScript.mockImplementation(({ func, args }) => [
+    { result: { ...func(...args), url: page.url } }
+  ]);
+  await processing.handleSavePdf();
+  expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  expect(chrome.scripting.executeScript.mock.results[0]?.value[0].result).toMatchObject({ sourceHtmlLength: length });
+  expect(chrome.scripting.executeScript.mock.results[0]?.value[0].result).not.toHaveProperty('html');
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'processArticle',
+    data: expect.objectContaining({ html: '', url: page.url, sourceHtmlLength: length }) }));
+});
+
 it.each([['extract', 'Field survey methods'], ['selector', '1. Introduction']])(
   'supplies the correct document title for %s when the first heading is a section',
   async (mode, expectedTitle) => {
@@ -77,7 +92,6 @@ it.each([['extract', 'Field survey methods'], ['selector', '1. Introduction']])(
     const heading = document.createElement('h1');
     heading.textContent = '1. Introduction';
     document.body.prepend(heading);
-    chrome.tabs.sendMessage.mockRejectedValue(new Error('No content script'));
     chrome.scripting.executeScript.mockImplementation(({ func, args }) => [
       { result: { ...func(...(args || [])), url: page.url } }
     ]);
@@ -222,7 +236,6 @@ it.each([
   const tab = { id: 5, url, title: 'Independent observations' };
   chrome.tabs.query.mockResolvedValue([tab]);
   chrome.tabs.get = vi.fn(async () => tab);
-  chrome.tabs.sendMessage.mockRejectedValue(new Error('File access is disabled'));
   chrome.scripting.executeScript.mockRejectedValue(new Error('File access is disabled'));
   await processing.handleSavePdf();
   const packet = chrome.runtime.sendMessage.mock.calls.find(([value]) => value.action === 'processArticle')?.[0];
@@ -240,14 +253,14 @@ it.each([
   ['https://example.org/observations.pdf', 'Independent observations']
 ])('identifies the live tab for an ordinary Automatic request to %s without forwarding the snapshot', async (url, title) => {
   chrome.tabs.query.mockResolvedValue([{ id: 5, url, title }]);
-  chrome.tabs.sendMessage.mockResolvedValue({ ...page, url, title });
+  chrome.scripting.executeScript.mockResolvedValue([{ result: { sourceHtmlLength: page.sourceHtmlLength, url, title } }]);
   await processing.handleSavePdf();
-  expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(5, { action: 'extractContent' });
+  expect(chrome.scripting.executeScript).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: { tabId: 5 }, args: [true, false] }));
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'processArticle', data: expect.objectContaining({ url, html: '' }) }));
 });
 
 it('reports the document MIME for an extensionless native PDF without forwarding HTML', async () => {
-  chrome.tabs.sendMessage.mockResolvedValue({ ...page, html: '<html><body></body></html>', sourceContentType: 'application/pdf' });
+  chrome.scripting.executeScript.mockResolvedValue([{ result: { url: page.url, title: page.title, sourceContentType: 'application/pdf' } }]);
   await processing.handleSavePdf();
 
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'processArticle',
@@ -256,7 +269,6 @@ it('reports the document MIME for an extensionless native PDF without forwarding
 
 it('uses browser viewer navigation when direct PDF capture is unavailable', async () => {
   const tab = { id: 5, url: page.url, title: page.title };
-  chrome.tabs.sendMessage.mockRejectedValue(new Error('Could not establish connection'));
   chrome.scripting.executeScript.mockRejectedValue(new Error('Cannot access contents'));
   chrome.tabs.get = vi.fn(async () => tab);
   const existingNavigation = chrome.webNavigation;

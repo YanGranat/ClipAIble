@@ -96,9 +96,19 @@ describe('Piper model cache admission', () => {
     await item.sdk.TtsSession.create({ voiceId: voice });
     expect(item.create).toHaveBeenCalledOnce(); expect(item.fetch).not.toHaveBeenCalled(); expect(item.writes).toEqual([]);
   });
-  it('removes a cached model that cannot create its synthesis session', async () => {
-    const item = runtime({ cached: true, create: async () => { throw new Error('Invalid ONNX graph'); } });
-    await expect(item.sdk.TtsSession.create({ voiceId: voice })).rejects.toThrow('Invalid ONNX graph');
-    expect(item.files.has(modelFile)).toBe(false); expect(item.removals).toContain(modelFile);
+  it('removes a cached model that ONNX Runtime identifies as damaged', async () => {
+    const item = runtime({ cached: true, create: async () => { throw new Error('Failed to load model because protobuf parsing failed.'); } });
+    await expect(item.sdk.TtsSession.create({ voiceId: voice })).rejects.toMatchObject({ code: 'PIPER_MODEL_CACHE_INVALID' });
+    expect(item.files.has(modelFile)).toBe(false);
+    expect(item.removals).toEqual([modelFile]);
+  });
+
+  it('keeps a valid offline cache if the inference runtime temporarily fails', async () => {
+    const memoryFailure = new Error('Failed to allocate runtime memory. ERROR_CODE: 2');
+    const item = runtime({ cached: true, create: async () => { throw memoryFailure; } });
+    await expect(item.sdk.TtsSession.create({ voiceId: voice })).rejects.toBe(memoryFailure);
+    expect(item.files.has(modelFile)).toBe(true);
+    expect(item.files.has(configFile)).toBe(true);
+    expect(item.removals).toEqual([]);
   });
 });

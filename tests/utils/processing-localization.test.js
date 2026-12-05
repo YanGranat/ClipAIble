@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearUILanguageCache, getUILanguageCached, handleProcessingError, updateProgress } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { handleProcessingError, updateProgress } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { getUILanguageCached, clearUILanguageCache } from '../../scripts/utils/ui-language.js';
 import { getProcessingRunId, getProcessingState, resetState, startProcessing, updateState, PROCESSING_STAGES } from '../../scripts/state/processing.js';
-import { handleError, createErrorHandler, withErrorHandling } from '../../scripts/utils/error-handler.js';
+import { handleError } from '../../scripts/utils/error-handler.js';
 import { prepareContentForAudio } from '../../scripts/generation/audio-prep.js';
 import { tSync } from '../../scripts/locales.js';
 
@@ -34,6 +35,15 @@ it('invalidates the language cache only for a local language change', async () =
   expect(await getUILanguageCached()).toBe('de');
 });
 
+it('shares one storage read across callers while the language is loading', async () => {
+  let finishRead;
+  chrome.storage.local.get.mockClear().mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+  const callers = [getUILanguageCached(), getUILanguageCached(), getUILanguageCached()];
+  expect(chrome.storage.local.get).toHaveBeenCalledOnce();
+  finishRead({ ui_language: 'de' });
+  await expect(Promise.all(callers)).resolves.toEqual(['de', 'de', 'de']);
+});
+
 it('discards a pending cache read from before a language change', async () => {
   let finishOldRead;
   chrome.storage.local.get.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
@@ -54,14 +64,12 @@ it('carries status parameters and clears the descriptor when raw status replaces
   expect(getProcessingState()).toMatchObject({ status: 'Provider status', statusTranslationKey: null, statusTranslationParams: null });
 });
 
-it('preserves a typed error through normalization and promise wrappers', async () => {
+it('preserves a typed error through normalization', async () => {
   const error = Object.assign(new Error('A saved voice is unavailable.'), {
     translationKey: 'errorOpenaiVoiceUnavailable', translationParams: { voice: 'nova' }
   });
   const normalized = await handleError(error, { logError: false });
   expect(normalized).toMatchObject({ translationKey: error.translationKey, translationParams: error.translationParams });
-  expect(await createErrorHandler({ logError: false })(error)).toMatchObject({ translationKey: error.translationKey, translationParams: error.translationParams });
-  await expect(withErrorHandling(async () => { throw error; }, { logError: false })()).rejects.toMatchObject({ translationKey: error.translationKey, translationParams: error.translationParams });
 });
 
 it('keeps the error descriptor through the processing boundary and serialized state', async () => {

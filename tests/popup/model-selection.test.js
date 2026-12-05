@@ -86,6 +86,15 @@ describe('model selection persistence', () => {
     expect(new Set(native).size).toBe(native.length);
   });
 
+  it('opens the rendered model choices without reading another copy of the catalog', async () => {
+    await models.updateModelList();
+    chrome.storage.local.get.mockClear();
+    await models.showCustomModelDropdown();
+    const rendered = [...elements.modelSelect.options].map(option => option.textContent);
+    expect([...elements.customModelOptions.querySelectorAll('.custom-model-label')].map(label => label.textContent)).toEqual(rendered);
+    expect(chrome.storage.local.get.mock.calls.every(([keys]) => !keys.includes(STORAGE_KEYS.CUSTOM_MODELS))).toBe(true);
+  });
+
   it('keeps hidden choices hidden after a built-in ID is refreshed', async () => {
     stored.hidden_models = { openai: ['gpt-5.2'] };
     stored.openai_model = 'gpt-5.2';

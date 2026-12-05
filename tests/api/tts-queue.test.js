@@ -1,23 +1,9 @@
 // Tests for TTS Queue module
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ttsQueue } from '../../scripts/api/tts-queue.js';
 
-// Mock logging
-vi.mock('../../scripts/utils/logging.js', () => ({
-  log: vi.fn(),
-  logError: vi.fn()
-}));
-
 describe('api/tts-queue', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Reset queue state
-    ttsQueue.queue = [];
-    ttsQueue.processing = false;
-    ttsQueue.activeRequests = 0;
-  });
-
   describe('TTSQueue', () => {
     it('should process single request', async () => {
       const fn = vi.fn().mockResolvedValue('result');
@@ -26,8 +12,7 @@ describe('api/tts-queue', () => {
       
       expect(result).toBe('result');
       expect(fn).toHaveBeenCalledTimes(1);
-      expect(ttsQueue.queue.length).toBe(0);
-      expect(ttsQueue.processing).toBe(false);
+      expect(ttsQueue.getStatus()).toEqual({ queueLength: 0, processing: false, activeRequests: 0 });
     });
 
     it('should process requests sequentially', async () => {
@@ -62,29 +47,34 @@ describe('api/tts-queue', () => {
       expect(fn).toHaveBeenCalledTimes(1);
     });
 
+    it('settles both requests when an earlier rejection has no Error object', async () => {
+      const first = ttsQueue.add(async () => { throw null; });
+      const second = ttsQueue.add(async () => 'next result');
+      await expect(Promise.allSettled([first, second])).resolves.toEqual([
+        { status: 'rejected', reason: null },
+        { status: 'fulfilled', value: 'next result' }
+      ]);
+      expect(ttsQueue.getStatus()).toEqual({ queueLength: 0, processing: false, activeRequests: 0 });
+    });
+
     it('should track active requests', async () => {
       const fn = vi.fn(async () => {
-        expect(ttsQueue.activeRequests).toBe(1);
+        expect(ttsQueue.getStatus().activeRequests).toBe(1);
         return 'result';
       });
       
       await ttsQueue.add(fn);
       
-      expect(ttsQueue.activeRequests).toBe(0);
+      expect(ttsQueue.getStatus().activeRequests).toBe(0);
     });
 
-    it('should get queue status', () => {
-      ttsQueue.queue = [{ fn: () => {}, resolve: () => {}, reject: () => {} }];
-      ttsQueue.processing = true;
-      ttsQueue.activeRequests = 1;
-      
-      const status = ttsQueue.getStatus();
-      
-      expect(status).toEqual({
-        queueLength: 1,
-        processing: true,
-        activeRequests: 1
-      });
+    it('reports active and waiting synthesis separately', async () => {
+      let release;
+      const held = ttsQueue.add(() => new Promise(resolve => { release = resolve; }));
+      const waiting = ttsQueue.add(async () => 'second result');
+      expect(ttsQueue.getStatus()).toEqual({ queueLength: 1, processing: true, activeRequests: 1 });
+      release('first result');
+      await expect(Promise.all([held, waiting])).resolves.toEqual(['first result', 'second result']);
     });
 
     it('should process multiple requests in order', async () => {
@@ -142,7 +132,7 @@ describe('api/tts-queue', () => {
     it('should not process if already processing', async () => {
       const fn1 = vi.fn(async () => {
         // While this is running, queue should be processing
-        expect(ttsQueue.processing).toBe(true);
+        expect(ttsQueue.getStatus().processing).toBe(true);
         await new Promise(resolve => setTimeout(resolve, 10));
         return 'result1';
       });
@@ -153,7 +143,7 @@ describe('api/tts-queue', () => {
       
       await Promise.all([promise1, promise2]);
       
-      expect(ttsQueue.processing).toBe(false);
+      expect(ttsQueue.getStatus().processing).toBe(false);
     });
   });
 });

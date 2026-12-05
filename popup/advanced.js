@@ -2,7 +2,7 @@
 import { PROMPTS, PROMPT_IDS, PROMPT_STORAGE_KEYS, PROMPT_STORAGE_PREFIX, readPromptOverrides, validatePrompt, withPromptStorageLock } from '../scripts/settings/prompt-catalog.js';
 import { getUILanguage, getLocaleTag, tSync } from '../scripts/locales.js';
 import { getPromptDisplayName } from '../scripts/settings/advanced-locales.js';
-import { hasPrivacyConsent } from '../scripts/privacy-consent.js';
+import { hasPrivacyConsent, PRIVACY_CONSENT_STORAGE_KEY } from '../scripts/privacy-consent.js';
 
 /** @typedef {import('../scripts/settings/prompt-catalog.js').PromptId} PromptId */
 const node = (id) => document.getElementById(id);
@@ -36,13 +36,21 @@ let theme = 'auto';
 let ready = false;
 /** @type {PromptId|null} */
 let savingPromptId = null;
-let initialized = false;
+let localeRevision = 0;
+let consentRevision = 0;
+let feedbackMessage = { key: '', state: '', params: {} };
 const label = (key, args) => tSync(key, language, args);
 const promptName = (id) => getPromptDisplayName(id, language, PROMPTS[id].label);
 const current = (id) => saved[id] ?? PROMPTS[id].template;
 const keyFor = (id) => PROMPT_STORAGE_PREFIX + id;
 
 function feedback(key, state = '', params = {}) {
+  feedbackMessage = { key, state, params };
+  renderFeedback();
+}
+
+function renderFeedback() {
+  const { key, state, params } = feedbackMessage;
   status.textContent = key ? label(key, params) : '';
   status.dataset.state = state;
 }
@@ -69,17 +77,24 @@ function updateActions(clearFeedback = true) {
     if (hasDraft) row.setAttribute('aria-label', name + '. ' + label('promptUnsaved'));
     else row.removeAttribute('aria-label');
   }
-  if (conflict) {
+  if (!ready) {
+    renderFeedback();
+  } else if (conflict) {
     feedback('promptChangedElsewhere', 'error');
   } else if (invalid) {
     feedback(invalid.key, 'error', invalid.params);
   } else if (clearFeedback) {
     feedback(draft ? 'promptUnsaved' : '');
+  } else {
+    renderFeedback();
   }
 }
 
 function render(id, clearFeedback = true) {
-  if (id !== selected) node('prompt-content').scrollTop = 0;
+  if (id !== selected) {
+    node('prompt-content').scrollTop = 0;
+    viewDefault.open = false;
+  }
   selected = id;
   const prompt = PROMPTS[id];
   select.value = id;
@@ -100,7 +115,7 @@ function render(id, clearFeedback = true) {
   badge.textContent = label(custom ? 'promptCustom' : 'promptDefault');
   badge.toggleAttribute('data-custom', custom);
   viewDefault.hidden = !custom;
-  viewDefault.open = false;
+  if (!custom) viewDefault.open = false;
   defaultText.textContent = custom ? prompt.template : '';
 
   const tokens = prompt.variables.map(variable => {
@@ -217,14 +232,17 @@ window.addEventListener('keydown', event => {
 });
 
 async function localize() {
-  language = await getUILanguage();
+  const revision = ++localeRevision;
+  const nextLanguage = await getUILanguage();
+  if (revision !== localeRevision) return;
+  language = nextLanguage;
   document.documentElement.lang = getLocaleTag(language);
   document.title = 'ClipAIble — ' + label('advancedSettings');
   for (const el of document.querySelectorAll('[data-i18n]')) {
     el.textContent = label(el.getAttribute('data-i18n'));
   }
   buildMenu();
-  render(selected);
+  render(selected, false);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -233,7 +251,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     theme = changes.popup_theme.newValue;
     applyTheme();
   }
-  if (!initialized) return;
+  if (changes.ui_language) void localize();
+  if (Object.hasOwn(changes, PRIVACY_CONSENT_STORAGE_KEY)) void syncConsent();
+  if (!ready) return;
   let affected = false;
   for (const id of PROMPT_IDS) {
     const key = keyFor(id);
@@ -244,29 +264,35 @@ chrome.storage.onChanged.addListener((changes, area) => {
     else saved[id] = override;
     affected ||= id === selected && previous !== override;
   }
-  if (changes.ui_language) void localize();
-  else if (affected && selected !== savingPromptId) render(selected);
+  if (affected && selected !== savingPromptId) render(selected);
 });
 themeQuery.addEventListener('change', applyTheme);
 applyTheme();
 
-async function init() {
-  await localize();
-  if (!(await hasPrivacyConsent())) {
+async function syncConsent() {
+  const revision = ++consentRevision;
+  const consent = await hasPrivacyConsent();
+  if (revision !== consentRevision) return;
+  if (!consent) {
+    ready = false;
+    select.disabled = input.disabled = true;
     feedback('privacyConsentRequired', 'error');
+    updateActions(false);
     return;
   }
+  if (ready) return;
   try {
     const snapshot = await chrome.storage.local.get([...PROMPT_STORAGE_KEYS, 'popup_theme']);
+    if (revision !== consentRevision) return;
     theme = snapshot.popup_theme ?? 'auto';
     applyTheme();
     saved = readPromptOverrides(snapshot);
-    initialized = ready = true;
+    ready = true;
     select.disabled = input.disabled = false;
     render(selected);
   } catch {
-    feedback('promptLoadFailed', 'error');
+    if (revision === consentRevision) feedback('promptLoadFailed', 'error');
   }
 }
 
-void init();
+void localize().then(syncConsent);

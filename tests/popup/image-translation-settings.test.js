@@ -10,7 +10,7 @@ import { STORAGE_KEYS, DEFAULT_STYLES, STYLE_PRESETS } from '../../popup/constan
 import { getUILanguage, t, tSync } from '../../scripts/locales.js';
 import { getImageTranslationModel } from '../../scripts/api/image-translation-catalog.js';
 import { exportSettings, importSettings } from '../../scripts/settings/import-export.js';
-import { clearUILanguageCache } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { clearUILanguageCache } from '../../scripts/utils/ui-language.js';
 import { getElement, setElementGroupDisplay } from '../../popup/utils/dom-helpers.js';
 import { initUI } from '../../popup/ui.js';
 
@@ -49,6 +49,25 @@ it.each(['pdf', 'epub', 'fb2', 'markdown', 'audio'])('shows the image provider o
   expect(document.getElementById('translateImagesGroup').style.display).toBe('none');
   expect(document.getElementById('geminiImageModelGroup').style.display).toBe('none');
   expect(document.getElementById('googleApiGroup').style.display).toBe('none');
+});
+
+it('switches export settings immediately even when the format has not been written yet', async () => {
+  const audio = vi.fn();
+  const pdf = vi.fn();
+  const setDisplayForIds = vi.fn();
+  const ui = initUIVisibility({ elements, getElement: id => getElement(id, elements),
+    setElementGroupDisplay: group, setDisplayForIds, hideAllAudioFields: pdf, updateAudioProviderUI: audio });
+  const saves = vi.fn(() => new Promise(() => {}));
+  setupFormatHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, deferAsyncWork: fn => fn(), settingsModule: ui });
+  for (const format of ['audio', 'epub', 'fb2', 'markdown', 'pdf']) {
+    elements.mainFormatSelect.value = format;
+    elements.mainFormatSelect.dispatchEvent(new Event('change'));
+    expect(saves.mock.calls.at(-1).slice(0, 2)).toEqual(['output_format', format]);
+    expect(elements.pageModeGroup.classList.contains('hidden')).toBe(format !== 'pdf');
+    expect(elements.translateImagesGroup.classList.contains('hidden')).toBe(!['pdf', 'epub', 'fb2'].includes(format));
+  }
+  expect(audio).toHaveBeenCalledTimes(1);
+  expect(pdf).toHaveBeenCalledTimes(4);
 });
 
 it('persists only the image-provider preference without changing article credentials or model choices', async () => {

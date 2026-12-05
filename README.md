@@ -23,14 +23,12 @@ ClipAIble is a Chrome extension for saving web articles, PDFs, and subtitled vid
 
 Install ClipAIble from the Chrome Web Store and pin it from Chrome’s Extensions menu if you want the icon to stay visible. ClipAIble requires **Chrome 116 or newer**. Chrome updates installations from the store. The popup footer shows the version you are running. This guide describes the current source version. For an unpacked installation, see [Build from source](#build-from-source).
 
-Open ClipAIble and review the data notice before your first export. Select **Agree and continue** to use the extension.
-
 ## First export
 
 1. Open an article in Chrome. Wait until its text has loaded.
-2. Click the **ClipAIble** toolbar icon. The top of the popup contains the article AI settings. The status and **Save** button are below them, with the format menu beside **Save**. **Settings** opens the controls for the current export.
+2. Click the **ClipAIble** toolbar icon. On first use, read the data notice and select **Agree and continue**. The popup then shows the article AI settings, followed by the export status and **Save** button. **Settings** opens the controls for the current export.
 3. Open **Settings** and choose **Automatic (no AI)** under **Extraction Mode**. Leave **Target Language** at **Auto (original)** to retain the source language.
-4. Choose **PDF** beside **Save**, then click **Save**. Keep the source tab open while ClipAIble reads the page. The file appears in Chrome’s downloads.
+4. Choose **PDF** beside **Save**, then click **Save**. Keep the source tab open while ClipAIble reads the page. When Chrome asks where to save the file, choose a location and confirm. You can find the completed export in Chrome’s downloads.
 5. Run the export again with **EPUB**, **FB2**, **MD**, or **Audio** selected when you need another format. Audio requires a speech provider or a local voice model.
 
 <img src="https://raw.githubusercontent.com/YanGranat/ClipAIble/main/screenshots/quick-start.png" width="368" alt="ClipAIble toolbar popup showing Ready, Save, and PDF output">
@@ -140,7 +138,7 @@ You can store keys for several providers and switch among them in the popup. Eac
 | **OpenAI** | [OpenAI Platform keys](https://platform.openai.com/api-keys) | [API quickstart](https://developers.openai.com/api/docs/quickstart) · [Models](https://developers.openai.com/api/docs/models) |
 | **Claude** | [Claude API key setup](https://platform.claude.com/docs/en/get-api-key) | [Claude models](https://platform.claude.com/docs/en/models/overview) |
 | **Gemini** | [Google AI Studio keys](https://aistudio.google.com/apikey) | [Gemini API keys](https://aistudio.google.com/docs/api-key) · [Models](https://aistudio.google.com/docs/models) |
-| **Grok** | [Grok API console](https://console.x.ai/) | [Grok API overview](https://docs.x.ai/overview) |
+| **Grok** | [Grok API console](https://console.x.ai/) | [Grok API overview](https://docs.grok.com/overview) |
 | **OpenRouter** | [OpenRouter API keys](https://openrouter.ai/settings/keys) | [API quickstart](https://openrouter.ai/docs/quickstart) · [Model catalog](https://openrouter.ai/models) |
 | **DeepSeek** | [DeepSeek platform](https://platform.deepseek.com/api_keys) | [First API call](https://api-docs.deepseek.com/) · [Models and pricing](https://api-docs.deepseek.com/quick_start/pricing/) |
 
@@ -162,7 +160,7 @@ Headings and supported parts of the article are translated alongside paragraphs.
 
 ### Translate lettering inside images
 
-Image translation edits text inside the pixels of an illustration, diagram, or screenshot. It is available with **PDF**, **EPUB**, and **FB2** when you choose a target language and an extraction mode that preserves images. ClipAIble checks whether an image has text that needs translation. It sends eligible images to the editor and embeds the returned images in the document. An individual edit failure can leave the original image in place.
+Image translation edits text inside the pixels of an illustration, diagram, or screenshot. **Translate images** appears with **PDF**, **EPUB**, or **FB2** when you choose a target language and use Automatic, AI Selector, or AI Extract. With **OCR (Tesseract)**, use **Target Language** to translate the recognized text. ClipAIble checks extracted images for text that needs translation. It sends eligible images to the editor and embeds the returned images in the document. An individual edit failure can leave the original image in place.
 
 1. Choose **PDF**, **EPUB**, or **FB2** beside **Save**.
 2. Open **Settings** and pick a **Target Language**. Enable **Translate images**.
@@ -244,7 +242,7 @@ Each prompt can include variables that ClipAIble fills in for a job. For example
 
 ### Statistics and saved-item history
 
-Open **Statistics** in the popup to see export totals, the format breakdown, and recent saved sources. History holds up to 50 entries. Switch off **Enable statistics collection** to stop new entries. Delete an individual history entry from the panel or use **Clear Statistics** to clear totals and history together. The files already downloaded remain on disk.
+Open **Statistics** in the popup to see export totals, the format breakdown, and the ten most recent history entries. ClipAIble retains up to 50 entries in the Chrome profile and includes them when you export a backup with statistics. Switch off **Enable statistics collection** to stop new entries. Delete an individual history entry from the panel or use **Clear Statistics** to clear totals and history together. The files already downloaded remain on disk.
 
 The panel also shows information about the selector cache and lets you clear it. The cache holds rules for finding content on familiar sites. Clearing it is useful after a site changes how it displays articles. It does not remove history entries. If one export needs fresh selectors, you can turn off **Use cached selectors** in **Settings** before the export, then turn it back on for later pages.
 
@@ -264,7 +262,7 @@ For example, to copy PDF styling and prompts to another Chrome profile while ret
 
 ### What stays local and what is sent
 
-ClipAIble stores settings, custom prompts, encrypted API keys, history, and cache in the Chrome profile. Downloaded voice models are also kept in the extension’s local storage. Keys are encrypted with an installation-specific key and used locally to authenticate provider requests.
+ClipAIble stores settings, custom prompts, API keys, statistics, history, and selector cache in the Chrome profile. It encrypts API keys, statistics, and history with an installation-specific key. Downloaded voice models stay in the extension’s local model cache.
 
 | Action | Where data is processed |
 | --- | --- |

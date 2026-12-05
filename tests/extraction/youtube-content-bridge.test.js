@@ -50,7 +50,7 @@ describe('YouTube content bridge request ownership', () => {
     dom.window.eval(source);
   });
   afterEach(async () => {
-    dom.window.dispatchEvent(new dom.window.Event('beforeunload'));
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pagehide'));
     await Promise.resolve();
     dom.window.close();
     vi.clearAllTimers();
@@ -167,8 +167,19 @@ describe('YouTube content bridge request ownership', () => {
     clear(firstId);
     expect(document.getElementById(`ClipAIblePendingSubtitles-${firstId}`)).toBeNull();
     expect(document.getElementById(`ClipAIblePendingSubtitles-${secondId}`)).not.toBeNull();
-    dom.window.dispatchEvent(new dom.window.Event('beforeunload'));
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pagehide'));
     expect(document.querySelector('[data-subtitles]')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears pending subtitles but keeps the bridge available after history restores the page', () => {
+    register(firstId);
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pagehide', { persisted: true }));
+    expect(chrome.runtime.onMessage.removeListener).not.toHaveBeenCalled();
+    expect(chrome.storage.local.remove).toHaveBeenCalledWith(`pendingSubtitles-${firstId}`);
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
+    register(secondId);
+    dispatch(secondId);
+    expect(sent).toEqual([expect.objectContaining({ requestId: secondId })]);
   });
 });

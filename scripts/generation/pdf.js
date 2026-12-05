@@ -14,11 +14,11 @@ import { closeOwnedPrintTab, getPrintTabJobId } from '../api/print-lifecycle.js'
 import { getPdfMetadata } from '../api/pdf-offscreen.js';
 import { formatDateForDisplay } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
-import { getUILanguageCached } from '../utils/pipeline-helpers.js';
+import { getUILanguageCached } from '../utils/ui-language.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
 import { sanitizeFilename } from '../utils/security.js';
-import { PROCESSING_STAGES, isCancelled, getProcessingRunId } from '../state/processing.js';
+import { PROCESSING_STAGES, isCancelled, getProcessingRunId, releaseCompletedPrintTab } from '../state/processing.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { getDefaultModel } from '../utils/model-catalog.js';
 import { PDF_MAX_SINGLE_PAGE_INCHES, PDF_PAGE_MARGIN_MM, preparePdfLayout } from './pdf-layout.js';
@@ -277,10 +277,7 @@ export async function generatePdf(data, updateState) {
         windowId: currentWindow.id
       });
       printTabId = tab.id;
-      if (isCancelled(processingRunId)) {
-        await chrome.tabs.remove(tab.id);
-        throw new Error('Processing cancelled');
-      }
+      if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
       updateState?.({ pdfPrintTabId: tab.id, pdfPrintJobId: printJobId });
       await chrome.tabs.get(tab.id);
       if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
@@ -326,6 +323,52 @@ export async function generatePdf(data, updateState) {
   }
 }
 
+const PDF_READ_CHUNK_BYTES = 512 * 1024;
+const CSS_PIXELS_PER_INCH = 96;
+// Chromium's continuous layout and paginated renderer round page edges independently.
+const SINGLE_PAGE_ROUNDING_RESERVE_PX = 16;
+
+/** @param {string} text @param {boolean} base64Encoded */
+function readBinary(text, base64Encoded) {
+  const raw = base64Encoded ? atob(text) : text;
+  const bytes = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index);
+  return bytes;
+}
+
+/** Read the generated file without transferring one document-sized Base64 string.
+ * @param {chrome.debugger.Debuggee} debuggee
+ * @param {{stream?: string, data?: string}} result
+ * @param {() => Promise<void>} checkOwner
+ * @param {string} runId
+ */
+async function readPrintedPdf(debuggee, result, checkOwner, runId) {
+  const handle = result?.stream;
+  if (!handle) {
+    await checkOwner();
+    return new Blob([readBinary(result?.data || '', true)], { type: 'application/pdf' });
+  }
+  const parts = [];
+  try {
+    await checkOwner();
+    while (true) {
+      const chunk = /** @type {{data?: string, base64Encoded?: boolean, eof?: boolean}} */ (await chrome.debugger.sendCommand(debuggee, 'IO.read', {
+        handle, size: PDF_READ_CHUNK_BYTES
+      }));
+      if (isCancelled(runId)) throw new DOMException('Processing cancelled', 'AbortError');
+      if (typeof chunk?.data !== 'string' || (!chunk.eof && !chunk.data)) {
+        throw Object.assign(new Error('Chromium returned an incomplete PDF stream'), { translationKey: 'errorPdfGenerationFailed' });
+      }
+      if (chunk.data) parts.push(readBinary(chunk.data, Boolean(chunk.base64Encoded)));
+      if (chunk.eof) break;
+    }
+    await checkOwner();
+    return new Blob(parts, { type: 'application/pdf' });
+  } finally {
+    try { await chrome.debugger.sendCommand(debuggee, 'IO.close', { handle }); } catch {}
+  }
+}
+
 /**
  * Generate PDF using Chrome DevTools Protocol via debugger API
  * @param {number} tabId - Tab ID
@@ -333,36 +376,41 @@ export async function generatePdf(data, updateState) {
  * @param {string} pageMode - 'single' or 'multi'
  * @param {import('../types.js').CompleteProcessingFunction} completeProcessing - Completion callback
  * @param {import('../types.js').SetErrorFunction} setError - Error callback
+ * @param {string | undefined} processingRunId - Processing run that requested the PDF
+ * @param {string | null | undefined} printJobId - Print job assigned to the run
  */
-export async function generatePdfWithDebugger(tabId, title, pageMode, completeProcessing, setError, processingRunId) {
+export async function generatePdfWithDebugger(tabId, title, pageMode, completeProcessing, setError, processingRunId, printJobId) {
   log('=== DEBUGGER PDF START ===');
   log('Input', { tabId, title, pageMode });
   
   const debuggee = { tabId };
   let attached = false;
-  let ownedJobId;
-  
-  try {
+  let printTabClosed = false;
+
+  async function checkPrintJob() {
     if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
-    ownedJobId = await getPrintTabJobId(tabId);
-    if (!ownedJobId) {
-      throw Object.assign(new Error('The print tab is unavailable'), { translationKey: 'errorPdfGenerationFailed' });
+    const currentJobId = await getPrintTabJobId(tabId);
+    if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
+    if (!printJobId || currentJobId !== printJobId) {
+      throw Object.assign(new Error('The print tab no longer belongs to this job'), { translationKey: 'errorPdfGenerationFailed' });
     }
-    if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
+  }
+
+  try {
+    await checkPrintJob();
     // Attach debugger to the tab
     log('Attaching debugger...');
     await chrome.debugger.attach(debuggee, '1.3');
     attached = true;
     log('Debugger attached');
-    if (await getPrintTabJobId(tabId) !== ownedJobId) {
-      throw Object.assign(new Error('The print tab changed'), { translationKey: 'errorPdfGenerationFailed' });
-    }
+    await checkPrintJob();
     
     // Calculate page size
     const paperWidth = 8.27; // A4 width in inches
     const a4Height = 11.69;
     
     await chrome.debugger.sendCommand(debuggee, 'Emulation.setEmulatedMedia', { media: 'print' });
+    await checkPrintJob();
     const layoutResult = /** @type {{result?: {value?: {contentHeight?: number, paperWidth?: number, printScale?: number}}, exceptionDetails?: unknown}} */ (await chrome.debugger.sendCommand(debuggee, 'Runtime.evaluate', {
       expression: `(${preparePdfLayout.toString()})(${paperWidth}, ${JSON.stringify(pageMode)}, ${a4Height}, ${PDF_PAGE_MARGIN_MM}, ${PDF_MAX_SINGLE_PAGE_INCHES})`,
       awaitPromise: true,
@@ -373,15 +421,18 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
     if (!Number.isFinite(layout?.contentHeight) || layout.contentHeight <= 0) throw new Error('Invalid PDF print dimensions.');
     const single = pageMode === 'single';
     const width = single ? layout.paperWidth : paperWidth;
-    const paperHeight = single ? layout.contentHeight / 96 : a4Height;
-    if (!Number.isFinite(width) || width <= 0 || (single && paperHeight > PDF_MAX_SINGLE_PAGE_INCHES)) {
+    const measuredHeight = layout.contentHeight / CSS_PIXELS_PER_INCH;
+    if (!Number.isFinite(width) || width <= 0 || (single && measuredHeight > PDF_MAX_SINGLE_PAGE_INCHES)) {
       throw Object.assign(new Error('Invalid PDF page dimensions'), { translationKey: 'errorPdfGenerationFailed' });
     }
+    const paperHeight = single
+      ? Math.min((layout.contentHeight + SINGLE_PAGE_ROUNDING_RESERVE_PX) / CSS_PIXELS_PER_INCH, PDF_MAX_SINGLE_PAGE_INCHES)
+      : a4Height;
     
     // Generate PDF
-    if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
+    await checkPrintJob();
     log('Generating PDF...');
-    const result = await chrome.debugger.sendCommand(debuggee, 'Page.printToPDF', {
+    const result = /** @type {{stream?: string, data?: string}} */ (await chrome.debugger.sendCommand(debuggee, 'Page.printToPDF', {
       paperWidth: width,
       paperHeight: paperHeight,
       marginTop: 0,
@@ -395,14 +446,12 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
       headerTemplate: '',
       footerTemplate: '',
       generateTaggedPDF: true,
-      generateDocumentOutline: true
-    });
-    
-    /** @type {{data?: string}} */
-    const pdf = result || {};
+      generateDocumentOutline: true,
+      transferMode: 'ReturnAsStream'
+    }));
+    const pdf = await readPrintedPdf(debuggee, result, checkPrintJob, processingRunId);
     const translationKey = 'errorPdfGenerationFailed';
-    const binary = typeof pdf.data === 'string' ? atob(pdf.data) : '';
-    if (!binary.startsWith('%PDF-')) {
+    if (await pdf.slice(0, 5).text() !== '%PDF-') {
       throw Object.assign(new Error(tSync(translationKey, await getUILanguageCached())), { translationKey });
     }
 
@@ -410,16 +459,20 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
     attached = false;
     if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
 
-    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
     if (single) {
-      const { numPages } = await getPdfMetadata('generated.pdf', bytes.buffer, { processingRunId });
+      const { numPages } = await getPdfMetadata('generated.pdf', await pdf.arrayBuffer(), { processingRunId });
       if (numPages !== 1) {
         throw Object.assign(new Error('PDF output does not have exactly one page'), { translationKey });
       }
     }
-    await downloadBlob(new Blob([bytes], { type: 'application/pdf' }), sanitizeFilename(title || 'article') + '.pdf', processingRunId);
+    await downloadBlob(pdf, sanitizeFilename(title || 'article') + '.pdf', processingRunId);
 
-    if (!isCancelled(processingRunId) && completeProcessing) await completeProcessing();
+    if (!isCancelled(processingRunId)) {
+      releaseCompletedPrintTab(tabId, printJobId, processingRunId);
+      await closeOwnedPrintTab(tabId, printJobId);
+      printTabClosed = true;
+      if (!isCancelled(processingRunId) && completeProcessing) await completeProcessing();
+    }
     return { success: true };
 
   } catch (error) {
@@ -432,7 +485,7 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
     if (attached) {
       try { await chrome.debugger.detach(debuggee); } catch {}
     }
-    await closeOwnedPrintTab(tabId, ownedJobId);
+    if (!printTabClosed) await closeOwnedPrintTab(tabId, printJobId);
   }
 }
 

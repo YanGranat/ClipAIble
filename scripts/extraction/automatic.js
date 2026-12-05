@@ -27,112 +27,26 @@ var clipaibleArticleExtractor = (() => {
   });
 
   // scripts/extraction/extractor/debug.js
-  function collectPageInfo(win, doc, baseUrl) {
-    return {
-      url: win.location.href,
-      title: doc.title,
-      baseUrl,
-      documentLang: doc.documentElement.lang,
-      documentXmlLang: doc.documentElement.getAttribute("xml:lang"),
-      bodyClasses: doc.body.className,
-      bodyLang: doc.body.lang,
-      hasGoogleTranslate: !!doc.querySelector(".goog-te-banner-frame, .goog-te-menu-frame, #google_translate_element"),
-      isTranslated: doc.body.classList.contains("translated-ltr") || doc.body.classList.contains("translated-rtl"),
-      timestamp: Date.now()
-    };
-  }
-  function collectMetaTags(doc) {
-    const metaTags = {};
-    doc.querySelectorAll("meta").forEach((meta) => {
-      const name = meta.getAttribute("name") || meta.getAttribute("property") || meta.getAttribute("http-equiv");
-      if (name) {
-        metaTags[name] = meta.getAttribute("content") || "";
-      }
-    });
-    return metaTags;
-  }
-  function collectDocumentStructure(doc) {
-    return {
-      hasArticle: !!doc.querySelector("article"),
-      hasMain: !!doc.querySelector("main"),
-      hasHeader: !!doc.querySelector("header"),
-      hasFooter: !!doc.querySelector("footer"),
-      hasNav: !!doc.querySelector("nav"),
-      hasAside: !!doc.querySelector("aside"),
-      allParagraphsCount: doc.querySelectorAll("p").length,
-      allHeadingsCount: doc.querySelectorAll("h1, h2, h3, h4, h5, h6").length,
-      allImagesCount: doc.querySelectorAll("img").length
-    };
-  }
-  function collectMainContentPreview(doc) {
-    const mainContent = doc.querySelector('main, article, [role="main"], #content, #main-content');
-    return {
-      hasMain: !!mainContent,
-      mainTagName: mainContent?.tagName,
-      mainClassName: mainContent?.className,
-      mainId: mainContent?.id,
-      mainTextLength: mainContent?.textContent?.length || 0,
-      mainTextFull: mainContent?.textContent || null,
-      mainHTMLFull: mainContent?.innerHTML || null,
-      childCount: mainContent?.children?.length || 0
-    };
-  }
-  function createDebugInfo(win, doc, baseUrl) {
-    return {
-      foundElements: 0,
-      filteredElements: 0,
-      imageCount: 0,
-      excludedImageCount: 0,
-      processedCount: 0,
-      skippedCount: 0,
-      contentTypes: {},
-      extractionLogs: [],
-      pageInfo: collectPageInfo(win, doc, baseUrl),
-      metaTags: collectMetaTags(doc),
-      documentStructure: collectDocumentStructure(doc),
-      mainContentPreview: collectMainContentPreview(doc),
-      documentHTMLFull: doc.documentElement.outerHTML || null,
-      bodyHTMLFull: doc.body?.innerHTML || null,
-      googleTranslateState: null,
-      firstParagraphCheck: null
-    };
-  }
-  function pushDebugLog(debugInfo, type, data) {
-    if (!debugInfo) return;
-    debugInfo.extractionLogs.push({ type, data });
-  }
-  function incrementContentType(debugInfo, contentType) {
-    if (!debugInfo) return;
-    debugInfo.contentTypes[contentType] = (debugInfo.contentTypes[contentType] || 0) + 1;
-  }
-  function logToConsoleSafe(...args) {
-    try {
-      console.log(...args);
-    } catch (e) {
-    }
-  }
-  function logExtractionStart(baseUrl, enableDebugInfo) {
-    logToConsoleSafe("[ClipAIble] extractAutomaticallyInlined: START", {
-      baseUrl,
-      enableDebugInfo,
-      timestamp: Date.now()
-    });
-  }
-  function logHtmlState(doc) {
-    const actualMainContent = doc.querySelector('main, article, [role="main"], #content, #main-content');
-    const actualFirstParagraph = doc.querySelector('main p, article p, [role="main"] p, #content p');
-    logToConsoleSafe("[ClipAIble] === ACTUAL HTML ON PAGE ===", {
-      documentHTMLLength: doc.documentElement.outerHTML.length,
-      hasMainContent: !!actualMainContent,
-      mainContentHTMLLength: actualMainContent?.innerHTML?.length || 0,
-      hasFirstParagraph: !!actualFirstParagraph,
-      firstParagraphText: actualFirstParagraph?.textContent?.substring(0, 200) || null,
-      firstParagraphHasDataOriginalText: actualFirstParagraph?.hasAttribute("data-original-text") || false,
-      timestamp: Date.now()
-    });
+  function createDebugInfo() {
+    return { foundElements: 0, filteredElements: 0, excludedImageCount: 0, processedCount: 0, skippedCount: 0, contentTypes: {} };
   }
 
   // scripts/extraction/extractor/spa.js
+  var ARTICLE_OWNER = 'article, [role="article"]';
+  var BUSY_REGION = '[aria-busy="true"]';
+  var STATIC_DATA_SCRIPT_TYPES = /* @__PURE__ */ new Set(["application/json", "application/ld+json"]);
+  var ANCILLARY_CONTENT = 'nav, aside, header, footer, form, dialog, [role="navigation"], [hidden], [inert]';
+  function hasCompleteStaticArticle(doc, article) {
+    if (!article || doc.readyState !== "complete" || isSpaPage(doc)) return false;
+    if (doc.querySelector("iframe, frame, object, embed")) return false;
+    if (Array.from(doc.scripts).some((script) => !STATIC_DATA_SCRIPT_TYPES.has(script.type.trim().toLowerCase()))) return false;
+    if (!Array.from(article.querySelectorAll("p")).some((paragraph) => paragraph.textContent?.trim() && !paragraph.closest(ANCILLARY_CONTENT))) return false;
+    const elements = doc.getElementsByTagName("*");
+    for (const element of elements) {
+      if (element.getAttributeNames().some((name) => name.toLowerCase().startsWith("on"))) return false;
+    }
+    return true;
+  }
   async function waitForContentLoad(doc) {
     const MAX_WAIT_TIME = 5e3;
     const CHECK_INTERVAL = 200;
@@ -191,80 +105,51 @@ var clipaibleArticleExtractor = (() => {
       }
       return false;
     }
-    if (hasContent()) {
+    function readyToRead() {
+      const main = doc.querySelector('main, [role="main"]');
+      const articles = (main || doc).querySelectorAll(ARTICLE_OWNER);
+      const article = articles.length === 1 ? articles[0] : null;
+      if ([doc.body, main, article].some((owner) => owner?.closest(BUSY_REGION))) return false;
+      return hasContent() || hasCompleteStaticArticle(doc, article);
+    }
+    if (readyToRead()) {
       return;
     }
     const startTime = Date.now();
     while (Date.now() - startTime < MAX_WAIT_TIME) {
       await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL));
-      if (hasContent()) {
+      if (readyToRead()) {
         await new Promise((resolve) => setTimeout(resolve, SETTLE_DELAY));
-        return;
+        if (readyToRead()) return;
       }
     }
   }
-
-  // scripts/extraction/extractor/translate.js
-  function detectGoogleTranslateState(doc) {
-    try {
-      const hasGoogleTranslateWidget = !!doc.querySelector(
-        ".goog-te-banner-frame, .goog-te-menu-frame, #google_translate_element"
-      );
-      const isTranslated = doc.body.classList.contains("translated-ltr") || doc.body.classList.contains("translated-rtl");
-      const originalTextElements = doc.querySelectorAll("[data-original-text]");
-      const gtOrigElements = doc.querySelectorAll("[data-gt-orig-display]");
-      return {
-        hasGoogleTranslateWidget,
-        isTranslated,
-        hasOriginalTextAttrs: originalTextElements.length > 0,
-        hasGtOrigAttrs: gtOrigElements.length > 0,
-        originalTextAttrsCount: originalTextElements.length,
-        gtOrigAttrsCount: gtOrigElements.length,
-        bodyClasses: doc.body.className,
-        timestamp: Date.now()
-      };
-    } catch (e) {
-      return {
-        hasGoogleTranslateWidget: false,
-        isTranslated: false,
-        hasOriginalTextAttrs: false,
-        hasGtOrigAttrs: false,
-        originalTextAttrsCount: 0,
-        gtOrigAttrsCount: 0,
-        bodyClasses: "",
-        timestamp: Date.now(),
-        error: String(e)
-      };
-    }
-  }
-  function checkFirstParagraph(doc) {
-    const firstP = doc.querySelector('main p, article p, [role="main"] p, #content p');
-    if (!firstP) return null;
-    const hasOriginalText = firstP.hasAttribute("data-original-text");
-    const hasGtOrig = firstP.hasAttribute("data-gt-orig-display");
-    const originalText = firstP.getAttribute("data-original-text");
-    const currentText = firstP.textContent;
-    return {
-      hasOriginalTextAttr: hasOriginalText,
-      hasGtOrigAttr: hasGtOrig,
-      originalTextFull: originalText || null,
-      currentTextFull: currentText || null,
-      elementHTMLFull: firstP.innerHTML || null,
-      textsMatch: originalText === currentText,
-      timestamp: Date.now()
-    };
-  }
-  function getOriginalTextIfTranslated(element) {
-    if (!element) return null;
-    const originalText = element.getAttribute("data-original-text");
-    if (originalText && originalText.trim()) {
-      const currentText = element.textContent || /** @type {HTMLElement} */
-      element.innerText || "";
-      if (originalText.trim() !== currentText.trim()) {
-        return originalText.trim();
+  function isSpaPage(doc) {
+    const spaIndicators = [
+      "#root",
+      // React
+      "#__next",
+      // Next.js
+      "#app",
+      // Vue
+      "[ng-app]",
+      // Angular
+      "[data-reactroot]",
+      // React
+      "[data-vue-app]",
+      // Vue
+      ".notion-app-inner"
+      // Notion
+    ];
+    for (const selector of spaIndicators) {
+      try {
+        if (doc.querySelector(selector)) {
+          return true;
+        }
+      } catch (e) {
       }
     }
-    return null;
+    return false;
   }
 
   // scripts/extraction/extractor/text-utils.js
@@ -1608,6 +1493,7 @@ var clipaibleArticleExtractor = (() => {
   var DOCUMENT_CONTENTS = '[role~="doc-toc"],nav.toc,nav#toc,nav[data-toc],ol.toc,ul.toc';
   var HEADINGS = "h1,h2,h3,h4,h5,h6";
   var RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|also in .+)$/i;
+  var ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
   var FLAT_RECOMMENDATION_LABELS = "p,h2,h3,h4,h5,h6,b,strong,span";
   var normalizedLabel = (value) => (value || "").trim().replace(/\s+/g, " ").toLowerCase();
   var relatedLabels = new Set(Object.values(RELATED_ARTICLES_PATTERNS).flat().map(normalizedLabel));
@@ -1728,6 +1614,43 @@ var clipaibleArticleExtractor = (() => {
   function isReadingOwned(element, roots = []) {
     return (roots || []).some((root) => root.contains(element));
   }
+  function readDeclaredContents(root) {
+    const candidates = DOCUMENT_CONTENTS + ",div#toc,section#toc,div.contents,section.contents";
+    const groups = [];
+    for (const contents of root.querySelectorAll(candidates)) {
+      if (!contents.matches(DOCUMENT_CONTENTS + ",#toc") && !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || "")) continue;
+      const links = Array.from(contents.querySelectorAll("a[href]"));
+      const headings = links.map((link) => {
+        const target = getDocumentFragmentTarget(link);
+        const heading = target?.closest(HEADINGS) || target?.firstElementChild;
+        return heading?.matches(HEADINGS) && root.contains(heading) && !contents.contains(heading) && normalizedLabel(link.textContent) === normalizedLabel(heading.textContent) ? heading : null;
+      });
+      if (new Set(headings.filter(Boolean)).size >= 2) groups.push({ contents, headings });
+    }
+    return groups;
+  }
+  function findContentsHeadings(root) {
+    return [...new Set(readDeclaredContents(root).flatMap((group) => group.headings).filter(Boolean))];
+  }
+  function findSourceContents(root) {
+    const groups = readDeclaredContents(root);
+    if (!groups.length) return [];
+    const narrativeTargets = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget);
+    const regions = [];
+    for (const { contents, headings } of groups) {
+      if (headings.includes(null) || contents.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') || contents.querySelector("p,figure,table,pre,blockquote,math,form,video,audio") || narrativeTargets.some((target) => target && contents.contains(target))) continue;
+      const walker = contents.ownerDocument.createTreeWalker(contents, contents.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+      let navigationOnly = true;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!/[\p{L}\p{N}]/u.test(node.textContent || "")) continue;
+        if (node.parentElement?.closest("a[href]," + HEADINGS + ",script,style,template")) continue;
+        navigationOnly = false;
+        break;
+      }
+      if (navigationOnly) regions.push(contents);
+    }
+    return regions;
+  }
   function linkedArticlePreview(element) {
     if (!element.matches('article,[role~="article"]') || isEditorialOwner(element) || element.querySelector('article,[role~="article"],table,pre,blockquote,math')) return null;
     const doc = element.ownerDocument;
@@ -1746,9 +1669,37 @@ var clipaibleArticleExtractor = (() => {
       return null;
     }
   }
-  function findRecommendationRegions(root) {
+  function findLinkedArticleCards(root, linkedPage, containsLinkedTarget) {
     const regions = [];
+    const independentContent = 'p,article,main,h1,figure,table,pre,blockquote,math,video,audio,[role~="doc-bibliography"],[role~="doc-endnotes"]';
+    for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
+      if (containsLinkedTarget(aside) || aside.querySelector(independentContent) || !aside.querySelector('button,[role~="button"],a[rel~="bookmark"]')) continue;
+      const headings = aside.querySelectorAll(HEADINGS);
+      if (headings.length !== 1) continue;
+      const target = linkedPage(headings[0]);
+      const images = Array.from(aside.querySelectorAll("img"));
+      if (target && images.length > 0 && images.every((image) => linkedPage(image) === target)) regions.push(aside);
+    }
+    for (const heading of root.querySelectorAll(HEADINGS)) {
+      if (!ARTICLE_NAVIGATION_LABEL.test(normalizedLabel(heading.textContent)) || heading.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]')) continue;
+      for (let region = heading.parentElement; region && region !== root; region = region.parentElement) {
+        if (containsLinkedTarget(region) || region.querySelector(independentContent)) break;
+        const headings = Array.from(region.querySelectorAll(HEADINGS));
+        const links = Array.from(region.querySelectorAll("a[href]"));
+        if (headings[0] !== heading || headings.length > 2 || normalizedLabel(region.textContent).length > 280) break;
+        if (!links.length) continue;
+        const destinations = new Set(links.map(linkedPage));
+        const followsSequence = links.some((link) => link.matches('[rel~="next"],[rel~="prev"]'));
+        if (destinations.size === 1 && !destinations.has(null) && !followsSequence && region.querySelector("img,picture")) regions.push(region);
+        break;
+      }
+    }
+    return regions;
+  }
+  function findRecommendationRegions(root) {
     const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
+    for (const heading of findContentsHeadings(root)) linkedTargets.add(heading);
+    const containsLinkedTarget = (region) => Array.from(linkedTargets).some((target) => target && region.contains(target));
     const page = new URL(root.ownerDocument.URL);
     page.hash = "";
     function linkedPage(element) {
@@ -1762,6 +1713,7 @@ var clipaibleArticleExtractor = (() => {
         return null;
       }
     }
+    const regions = findLinkedArticleCards(root, linkedPage, containsLinkedTarget);
     for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
       if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') || Array.from(linkedTargets).some((target) => target && panel.contains(target))) continue;
       const [label, card] = Array.from(panel.children);
@@ -1905,13 +1857,21 @@ var clipaibleArticleExtractor = (() => {
   }
   function isLayoutTable(element) {
     if (!element || element.tagName !== "TABLE") return false;
-    if (["presentation", "none"].includes(element.getAttribute("role") || "")) return true;
-    if (element.querySelector("th,thead") || !element.querySelector("h1,h2,h3")) return false;
-    const rows = Array.from(
+    const role = element.getAttribute("role");
+    if (role === "presentation" || role === "none") return true;
+    const table = (
       /** @type {HTMLTableElement} */
-      element.rows
-    ).filter((row) => row.closest("table") === element);
-    return rows.length > 0 && rows.every((row) => row.cells.length === 1 && row.cells[0].colSpan === 1);
+      element
+    );
+    const rows = Array.from(table.rows);
+    if (!rows.length || role === "table" || role === "grid" || table.caption || table.tHead || table.hasAttribute("summary") || rows.some((row) => Array.from(row.cells).some((cell2) => cell2.tagName === "TH" || cell2.hasAttribute("headers")))) return false;
+    if (rows.every((row) => row.cells.length === 1 && row.cells[0].colSpan === 1) && table.querySelector("h1,h2,h3")) return true;
+    if (rows.length !== 1 || table.getAttribute("border") !== "0" || !table.matches("[cellpadding],[cellspacing]")) return false;
+    const readingCells = Array.from(rows[0].cells).filter((cell2) => cell2.textContent?.trim());
+    if (readingCells.length !== 1) return false;
+    const cell = readingCells[0];
+    const paragraphs = Array.from(cell.querySelectorAll("p")).filter((paragraph) => paragraph.textContent?.trim().length >= 50);
+    return paragraphs.length >= 3 || paragraphs.some((paragraph) => paragraph.textContent.trim().length >= 250 && paragraph.querySelectorAll("br + br").length >= 2);
   }
   function isFlowContainer(element) {
     return ["DIV", "ARTICLE", "SECTION", "MAIN", "ASIDE", "BODY", "DL", "DT", "DD", "TD", "TH"].includes(element.tagName);
@@ -2213,6 +2173,14 @@ var clipaibleArticleExtractor = (() => {
     }
     return true;
   }
+  function ownsArticleByline(element, title) {
+    if (!isArticleAuthorCandidate(element)) return false;
+    const article = element.closest('article,[role~="article"]');
+    const headlineArticle = title?.closest('article,[role~="article"]');
+    if (article && headlineArticle && article !== headlineArticle) return false;
+    if (!element.closest('aside,[role~="complementary"]')) return true;
+    return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
+  }
   function readAuthorProfileName(element, baseUrl) {
     const readLabel = (node) => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, "").trim();
     const label = readLabel(element);
@@ -2240,14 +2208,45 @@ var clipaibleArticleExtractor = (() => {
     }
     return label;
   }
+  function readResponsiveAuthorName(link) {
+    if (link.closest('[hidden],[inert],[aria-hidden="true"],template')) return "";
+    for (let node = link; node; node = node.parentElement) {
+      if (
+        /** @type {HTMLElement} */
+        node.style?.display === "none"
+      ) return "";
+    }
+    const profile = (
+      /** @type {HTMLAnchorElement} */
+      link.href
+    );
+    const name = (link.textContent || "").trim().replace(/\s+/g, " ");
+    if (!profile || !name) return "";
+    const confirmed = Array.from(link.ownerDocument.querySelectorAll("a[href]")).some((candidate) => {
+      if (candidate === link || /** @type {HTMLAnchorElement} */
+      candidate.href !== profile || !isArticleAuthorCandidate(candidate)) return false;
+      const label = readArticleMetadataText(candidate).replace(/^by\s+/i, "");
+      return label === name || label.startsWith(name + " ");
+    });
+    return confirmed ? name : "";
+  }
+  function readAuthorLabel(element, baseUrl) {
+    const label = element.tagName === "META" ? element.getAttribute("content") || "" : readAuthorProfileName(element, baseUrl);
+    const name = label.replace(/^by\s+/i, "").trim();
+    if (name && !/^https?:/i.test(name) && name.length < 100) return name;
+    return element.tagName === "A" ? extractAuthorFromUrl(element.getAttribute("href") || "") || "" : "";
+  }
   function readHeadlineByline(title, baseUrl) {
     if (!isDocumentHeadline(title)) return "";
     for (let scope = title.parentElement, depth = 0; scope && depth < 4; scope = scope.parentElement, depth++) {
       if (scope.matches('body,main,article,[role~="main"],[role~="article"]')) break;
       if (scope.querySelectorAll("h1").length > 1) break;
-      const groups = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]')).filter((group) => !group.contains(title) && group.querySelector("a[href]") && isArticleAuthorCandidate(group));
-      if (groups.length !== 1) continue;
-      const names = Array.from(groups[0].querySelectorAll("a[href]")).filter((link) => isArticleAuthorCandidate(link) && !link.closest('time,[itemprop~="datePublished"]')).map((link) => readAuthorProfileName(link, baseUrl)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
+      const candidates = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]')).filter((group2) => !group2.contains(title) && group2.querySelector("a[href]"));
+      const visible = candidates.filter(isArticleAuthorCandidate);
+      const groups = visible.length ? visible : candidates;
+      const [group] = groups;
+      if (!group || !groups.every((candidate) => group.contains(candidate))) continue;
+      const names = Array.from(group.querySelectorAll("a[href]")).filter((link) => !link.closest('time,[itemprop~="datePublished"]')).map((link) => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
       if (names.length) return [...new Set(names)].join(", ");
     }
     return "";
@@ -2264,12 +2263,11 @@ var clipaibleArticleExtractor = (() => {
       'meta[name="author"]',
       'meta[name="citation_author"]',
       'meta[property="article:author"]',
-      '[rel="author"]',
+      'a[rel~="author"]',
       ".author",
       ".byline",
       ".meta-author",
-      '[itemprop="author"]',
-      'a[rel="author"]'
+      '[itemprop~="author"]'
     ];
     for (const selector of authorSelectors) {
       if (metadata.author) break;
@@ -2283,26 +2281,17 @@ var clipaibleArticleExtractor = (() => {
             break;
           }
         }
+        if (selector === 'a[rel~="author"]') {
+          const names = elements.filter((element) => ownsArticleByline(element, titleElement)).map((element) => readAuthorLabel(element, baseUrl)).filter(Boolean);
+          if (names.length) metadata.author = [...new Set(names)].join(", ");
+          continue;
+        }
         for (const element of elements) {
-          if (element.tagName !== "META" && !isArticleAuthorCandidate(element)) continue;
-          let authorText = "";
-          if (element.tagName === "META") {
-            authorText = element.getAttribute("content") || "";
-          } else {
-            authorText = readAuthorProfileName(element, baseUrl);
-          }
-          authorText = authorText.replace(/^by\s+/i, "").trim();
-          if (authorText && !authorText.startsWith("http") && authorText.length < 100) {
-            metadata.author = authorText;
+          if (element.tagName !== "META" && !ownsArticleByline(element, titleElement)) continue;
+          const author = readAuthorLabel(element, baseUrl);
+          if (author) {
+            metadata.author = author;
             break;
-          }
-          if (element.tagName === "A") {
-            const href = element.getAttribute("href") || "";
-            const extracted = extractAuthorFromUrl(href);
-            if (extracted) {
-              metadata.author = extracted;
-              break;
-            }
           }
         }
         if (metadata.author) break;
@@ -2314,7 +2303,7 @@ var clipaibleArticleExtractor = (() => {
       for (const element of Array.from(doc.querySelectorAll('a[href*="/author/"], a[href*="/profile/"]'))) {
         try {
           if (new URL(element.getAttribute("href"), baseUrl).origin !== new URL(baseUrl).origin) continue;
-          if (!isArticleAuthorCandidate(element)) continue;
+          if (!ownsArticleByline(element, titleElement)) continue;
           const text = readAuthorProfileName(element, baseUrl);
           if (text && !text.startsWith("http") && text.length < 100) {
             metadata.author = text;
@@ -2849,7 +2838,7 @@ var clipaibleArticleExtractor = (() => {
     }
     return null;
   }
-  function findMainContent(win, doc, isExcluded2, debugInfo, pushDebugLog2) {
+  function findMainContent(win, doc, isExcluded2, debugInfo, pushDebugLog) {
     const confirmedOwner = Array.from(doc.querySelectorAll(EDITORIAL_CONTAINERS)).find((element) => isEditorialOwner(element) && !isExcluded2(element));
     const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find((element) => !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none" && Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline)) || doc.querySelector("main");
     const mainOwnsProse = main && Array.from(main.querySelectorAll("p")).filter((paragraph) => !paragraph.closest('article,[role~="article"],figure') && !isOutsideArticleBody(paragraph, main) && (paragraph.textContent || "").trim().length >= 60).length >= 2 && Array.from(main.querySelectorAll("h1")).some(isDocumentHeadline);
@@ -3731,167 +3720,6 @@ var clipaibleArticleExtractor = (() => {
     return datauri;
   }
 
-  // scripts/api/supertonic-config.js
-  var SUPERTONIC_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46";
-  var SUPERTONIC_MODEL_URL = `https://huggingface.co/supertone-oss-archive/supertonic-3/resolve/${SUPERTONIC_REVISION}/`;
-  var SUPERTONIC_CACHE = `clipaible-supertonic-3-${SUPERTONIC_REVISION}`;
-  var SUPER_OUTPUT_VOICES = Object.freeze(["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"].map((id) => ({ id, name: id })));
-
-  // scripts/api/tts-catalog.js
-  var DEFAULT_OPENAI_TTS_VOICE = "marin";
-  var DEFAULT_GOOGLE_TTS_VOICE = "Callirrhoe";
-  var DEFAULT_ELEVENLABS_TTS_MODEL = "eleven_v4";
-  var GOOGLE_TTS_VOICES = [
-    DEFAULT_GOOGLE_TTS_VOICE,
-    "Zephyr",
-    "Puck",
-    "Charon",
-    "Kore",
-    "Fenrir",
-    "Leda",
-    "Orus",
-    "Aoede",
-    "Autonoe",
-    "Enceladus",
-    "Iapetus",
-    "Umbriel",
-    "Algieba",
-    "Despina",
-    "Erinome",
-    "Algenib",
-    "Rasalgethi",
-    "Laomedeia",
-    "Achernar",
-    "Alnilam",
-    "Schedar",
-    "Gacrux",
-    "Pulcherrima",
-    "Achird",
-    "Zubenelgenubi",
-    "Vindemiatrix",
-    "Sadachbia",
-    "Sadaltager",
-    "Sulafat"
-  ];
-  var DEFAULT_OPENROUTER_TTS_MODEL = "google/gemini-3.8-flash-tts";
-  var namedVoices = (ids) => ids.map((id) => ({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }));
-  var maiVoices = Object.entries({
-    "en-US": "Harper Ethan Grant Iris Jasper Olivia Sage",
-    "en-AU": "Isla",
-    "en-GB": "Emily Harry",
-    "en-IN": "Dhruv Priya",
-    "cs-CZ": "Grant Harper",
-    "da-DK": "Grant Harper",
-    "de-DE": "Grant Harper Klaus Mia",
-    "es-ES": "Marta",
-    "es-MX": "Alejo Grant Harper Valeria",
-    "fi-FI": "Grant Harper",
-    "fr-FR": "Grant Harper Marc Soleil",
-    "hi-IN": "Arjun Dhruv Grant Harper Kavya Priya",
-    "hu-HU": "Bence Grant Harper Levente Lilla Reka",
-    "id-ID": "Grant Harper",
-    "it-IT": "Grant Harper Luca Rosa",
-    "ko-KR": "Grant Haena Harper Junho",
-    "nb-NO": "Grant Harper",
-    "nl-NL": "Grant Harper Sander",
-    "pl-PL": "Grant Harper",
-    "pt-BR": "Caio Grant Harper Luana Pedro Rafael",
-    "pt-PT": "Grant Harper Rui",
-    "ro-RO": "Andrei Elena Grant Harper Ioana Radu",
-    "ru-RU": "Grant Harper Lev Masha",
-    "sv-SE": "Grant Harper",
-    "th-TH": "Grant Harper Krit Nattapong",
-    "tr-TR": "Aydin Elif Grant Harper",
-    "vi-VN": "Grant Harper",
-    "zh-CN": "Bo Grant Harper Lan Mei Wei"
-  }).flatMap(([locale, names]) => names.split(" ").map((name) => ({
-    id: `${locale}-${name}:MAI-Voice-2.1`,
-    name: `${name} (${locale})`
-  })));
-  var voxtralVoices = [
-    [3150, "James", "en-US"],
-    [478, "Sheila", "en-US"],
-    [447, "Margaret", "en-US"],
-    [485, "Rob", "en-US"],
-    [1787, "Mary", "en-GB"],
-    [1786, "Sky", "en-GB"],
-    [1788, "David", "en-GB"],
-    [590, "Harriet", "en-GB"],
-    [591, "Fred", "en-GB"],
-    [3149, "Hugo", "en-GB"],
-    [3147, "Howard", "en-GB"],
-    [479, "Maryam", "ar"],
-    [3143, "Jordi", "ca"],
-    [481, "Heidi", "de"],
-    [483, "Elena", "es"],
-    [592, "Marie", "fr"],
-    [3137, "Manon", "fr"],
-    [589, "Lea", "fr"],
-    [3141, "Camille", "fr"],
-    [3139, "Ananya", "hi"],
-    [3153, "Himanshu", "hi"],
-    [3146, "Olivia", "hu"],
-    [482, "Lorenzo", "it"],
-    [3133, "Haruto", "ja"],
-    [3136, "Sung", "ko"],
-    [3135, "Jin", "ko"],
-    [3145, "Lotte", "nl"],
-    [3134, "Lars", "no"],
-    [3154, "Leon", "pl"],
-    [480, "Gabriela", "pt"],
-    [3155, "Irina", "ro"],
-    [3132, "Tatiana", "ru"],
-    [3138, "Oran", "tr"],
-    [3140, "Taras", "uk"],
-    [3144, "Huong", "vi"],
-    [3142, "Mei", "zh"]
-  ].map(([id, name, locale]) => ({ id: `voice_${id}`, name: `${name} (${locale})` }));
-  var voxtralStylePresets = [
-    ["en_paul", "Paul", "en-US", "neutral sad happy frustrated excited confident cheerful angry"],
-    ["gb_oliver", "Oliver", "en-GB", "neutral sad excited curious confident cheerful angry"],
-    ["gb_jane", "Jane", "en-GB", "neutral sarcasm confused shameful sad jealousy frustrated curious confident"],
-    ["fr_marie", "Marie", "fr-FR", "neutral sad happy excited curious angry"]
-  ].flatMap(([prefix, name, locale, styles]) => styles.split(" ").map((style) => ({
-    id: `${prefix}_${style}`,
-    name: `${name} — ${style.charAt(0).toUpperCase() + style.slice(1)} (${locale})`
-  })));
-  var OPENROUTER_TTS_MODELS = [
-    ...[
-      { id: DEFAULT_OPENROUTER_TTS_MODEL, name: "Google: Gemini 3.8 Flash TTS" },
-      { id: "google/gemini-3.8-flash-lite-tts", name: "Google: Gemini 3.8 Flash-Lite TTS" }
-    ].map((entry) => ({
-      ...entry,
-      responseFormat: (
-        /** @type {const} */
-        "wav"
-      ),
-      maxInput: 24e3,
-      voices: namedVoices(GOOGLE_TTS_VOICES)
-    })),
-    {
-      id: "elevenlabs/eleven-v4",
-      name: "ElevenLabs: Eleven v4",
-      responseFormat: "pcm",
-      maxInput: 1e4,
-      voices: namedVoices("george sarah adam alice bella bill brian callum charlie chris daniel eric harry jessica laura liam lily matilda river roger will".split(" "))
-    },
-    { id: "microsoft/mai-voice-2.1", name: "Microsoft AI: MAI-Voice-2.1", responseFormat: "pcm", maxInput: 6e3, voices: maiVoices },
-    {
-      id: "x-ai/grok-voice-tts-1.0",
-      name: "Grok Voice TTS 1.0",
-      responseFormat: "pcm",
-      maxInput: 15e3,
-      voices: namedVoices(["eve", "ara", "rex", "sal", "leo"])
-    },
-    {
-      id: "mistralai/voxtral-mini-tts-3-0",
-      name: "Mistral: Voxtral TTS 3",
-      responseFormat: "pcm",
-      maxInput: 4e3,
-      voices: [...voxtralVoices, ...voxtralStylePresets]
-    }
-  ];
-
   // scripts/utils/config.js
   var CONFIG = {
     // Content processing
@@ -3910,12 +3738,7 @@ var clipaibleArticleExtractor = (() => {
     PROCESSING_INACTIVITY_TIMEOUT_MS: 10 * 60 * 1e3,
     STATE_EXPIRY_MS: 7 * 24 * 60 * 60 * 1e3,
     // 7 days - stale state threshold (increased for very long operations like 1000-page PDFs)
-    // NOTE: STATE_SAVE_INTERVAL removed - keep-alive now uses only alarms (every 1 minute)
-    // Alarms can wake up terminated service workers, intervals cannot
-    // This reduces storage load by 90% while maintaining reliability
     // Long-running operations timeouts (for very large articles/audio files and large PDFs up to 1000 pages)
-    MAX_OPERATION_TIMEOUT_MS: 7 * 24 * 60 * 60 * 1e3,
-    // 7 days (168 hours) - initial maximum timeout estimate (supports PDFs up to 1000 pages)
     ABSOLUTE_MAX_OPERATION_TIMEOUT_MS: 10 * 24 * 60 * 60 * 1e3,
     // 10 days (240 hours) - absolute maximum (safety limit for stuck operations, supports even larger PDFs)
     OFFScreen_TTS_TIMEOUT_BASE: 60 * 1e3,
@@ -3924,17 +3747,7 @@ var clipaibleArticleExtractor = (() => {
     // 100ms per character
     OFFScreen_TTS_TIMEOUT_MAX: 7 * 24 * 60 * 60 * 1e3,
     // 7 days (168 hours) - initial estimate maximum (supports very long audio generation)
-    OFFScreen_TTS_HEARTBEAT_INTERVAL: 30 * 1e3,
-    // 30 seconds - heartbeat interval for timeout extension
-    OFFScreen_TTS_HEARTBEAT_EXTENSION: 30 * 60 * 1e3,
-    // 30 minutes - how much to extend timeout on each heartbeat
     // PDF processing timeouts (for very large PDFs up to 1000 pages)
-    PDF_TAB_LOAD_TIMEOUT_MS: 5 * 60 * 1e3,
-    // 5 minutes - timeout for tab load (increased from 30 seconds for very large PDFs)
-    PDF_PAGE_LOAD_TIMEOUT_MS: 5 * 60 * 1e3,
-    // 5 minutes - timeout for page load (increased from 5 seconds for very large PDFs)
-    PDF_PAGE_LOAD_FALLBACK_TIMEOUT_MS: 2 * 60 * 1e3,
-    // 2 minutes - fallback timeout for page load (increased from 2 seconds for very large PDFs)
     PDF_FIRST_PAGE_RENDER_TIMEOUT_MS: 10 * 60 * 1e3,
     // 10 minutes - timeout for first page render (longer for initialization)
     PDF_RENDER_TIMEOUT_MS: 5 * 60 * 1e3,
@@ -3942,35 +3755,21 @@ var clipaibleArticleExtractor = (() => {
     PDF_PARSE_TIMEOUT_MS: 5 * 60 * 1e3,
     // 5 minutes - timeout for PDF parsing (increased from 30 seconds for 1000-page PDFs)
     // Audio cleanup
-    AUDIO_CLEANUP_THRESHOLD_MS: 5 * 60 * 1e3,
-    // 5 minutes - threshold for stale audio cleanup
     // Worker inactivity timeout
     WORKER_INACTIVITY_TIMEOUT_MS: 5 * 60 * 1e3,
     // 5 minutes - timeout for worker inactivity
     // Offscreen TTS cleanup timeout
-    OFFScreen_TTS_CLEANUP_TIMEOUT_MS: 5 * 60 * 1e3,
-    // 5 minutes - timeout for offscreen TTS cleanup (enough time for audio to be used)
     // Keep-alive
     KEEP_ALIVE_INTERVAL: 1,
     // Minutes (>=1 min per MV3 requirement)
-    // OPTIMIZED: Removed intervals - alarms alone are sufficient and can wake terminated service workers
-    // This reduces storage operations by 90% (from 30+ per minute to 1 per minute)
     // State thresholds
     RESET_THRESHOLD_MS: 60 * 1e3,
     // 1 minute - threshold for resetting state on extension reload
-    SUMMARY_STALE_THRESHOLD_MS: 15 * 60 * 1e3,
-    // 15 minutes - threshold for stale summary generation flag
     SUMMARY_TIMEOUT_MS: 10 * 60 * 1e3,
     // 10 minutes - timeout for summary generation (will abort and show error)
-    KEY_THESES_STALE_THRESHOLD_MS: 15 * 60 * 1e3,
     KEY_THESES_TIMEOUT_MS: 10 * 60 * 1e3,
     MAX_UPDATE_QUEUE_SIZE: 100,
     // Maximum number of queued state updates (prevents memory leaks)
-    // Polling
-    POLL_INTERVAL_IDLE: 1e3,
-    // ms - polling interval when idle
-    POLL_INTERVAL_PROCESSING: 300,
-    // ms - polling interval when processing
     // Retry configuration
     RETRY_MAX_ATTEMPTS: 2,
     RETRY_DELAYS: [2e3, 5e3],
@@ -3985,26 +3784,14 @@ var clipaibleArticleExtractor = (() => {
     // ms - debounce delay for UI settings saves (popup)
     UI_ASYNC_DEFER_DELAY: 0,
     // ms - delay for deferring async work (0 = next tick)
-    UI_RETRY_DELAY: 100,
-    // ms - retry delay for failed saves
-    UI_CONTEXT_MENU_DELAY: 50,
-    // ms - delay for context menu operations
     // Storage
     STORAGE_SAVE_DEBOUNCE: 5e3,
     // ms - debounce for storage saves (background) - OPTIMIZED: increased from 500ms to 5s to reduce load
     STORAGE_SAVE_DEBOUNCE_AUDIO: 3e3,
     // ms - debounce for audio storage saves (longer to avoid blocking WASM operations)
     // TTS and Audio
-    TTS_DELAY: 200,
-    // ms - delay for TTS operations
-    TTS_VOICES_LOAD_DELAY: 1e3,
-    // ms - delay for loading TTS voices
-    OFFLINE_TTS_SETUP_DELAY: 300,
-    // ms - delay for offline TTS setup
-    OFFLINE_TTS_RETRY_DELAY: 100,
-    // ms - retry delay for offline TTS verification
-    OFFLINE_TTS_NEXT_TICK_DELAY: 0,
-    // ms - delay for next tick operations
+    OFFLINE_TTS_RETRY_DELAY: 300,
+    // ms - retry delay after native message delivery fails
     // Video Processing
     VIDEO_SUBTITLES_CHECK_INTERVAL: 200,
     // ms - interval for checking subtitle storage
@@ -4019,16 +3806,11 @@ var clipaibleArticleExtractor = (() => {
     // Extraction
     EXTRACTION_AUTOMATIC_TIMEOUT: 3e4,
     // ms - timeout for automatic extraction (30 seconds)
-    // Translation
-    TRANSLATION_RETRY_DELAYS: [2e3, 5e3, 1e4, 2e4, 3e4],
-    // ms - retry delays for translation
     // Default values
-    DEFAULT_AUDIO_VOICE: DEFAULT_OPENAI_TTS_VOICE,
     DEFAULT_AUDIO_SPEED: 1,
     // Default audio playback speed
     DEFAULT_AUDIO_FORMAT: "mp3",
     // Default audio format
-    DEFAULT_ELEVENLABS_MODEL: DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_RESPEECHER_VOICE: "samantha",
     // Default Respeecher English voice
     // Logging
@@ -5124,6 +4906,8 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     regions.push(...findSearchPreviewLists(root, ownsFragment));
+    regions.push(...findPublicationToolPanels(root));
+    regions.push(...findPublisherFundingLinks(root, ownsFragment));
     const headline = Array.from(root.querySelectorAll("h1")).find(isDocumentHeadline);
     if (!headline) return regions;
     const categoryLinks = [...root.querySelectorAll('a[href][rel~="category"]')];
@@ -5147,16 +4931,78 @@ var clipaibleArticleExtractor = (() => {
         }
       }
     }
+    const topic = headline.previousElementSibling;
+    const topicalLabel = topic && Array.from(topic.classList).some((name) => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
     for (const link of root.querySelectorAll("a[href]")) {
       if (compareDomOrder(link, headline) >= 0 || link.closest("p,blockquote,pre,figure,figcaption") || ownsFragment(link)) continue;
       if (link.matches('[rel~="tag"]')) {
         regions.push(link);
         continue;
       }
-      if (!/^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent))) continue;
+      const linkedTopic = topicalLabel && topic.contains(link) && !ownsFragment(topic) && (link === topic || topic.querySelectorAll("a[href]").length === 1) && normalize(topic.textContent) === normalize(link.textContent) && !topic.querySelector("img,picture,video,audio");
+      const bracketed = /^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent));
+      if (!linkedTopic && !bracketed) continue;
       try {
         const href = new URL(link.getAttribute("href"), link.baseURI);
-        if (href.origin === new URL(root.ownerDocument.URL).origin && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
+        if (href.origin !== new URL(root.ownerDocument.URL).origin) continue;
+        if (linkedTopic && /\/(?:tag|tags|category|topic|topics)\//i.test(href.pathname)) regions.push(topic);
+        if (bracketed && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
+      } catch {
+      }
+    }
+    return regions;
+  }
+  function findPublicationToolPanels(root) {
+    const panels = [];
+    const citationAction = /\bcite this (?:entry|article|page|paper|publication)\b/i;
+    const formatAction = /\b(?:pdf|print) (?:version|copy) of this (?:entry|article|page|paper|publication)\b/i;
+    const references = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"],[role~="doc-noteref"][href*="#"]'), getDocumentFragmentTarget);
+    for (const heading of root.querySelectorAll(PANEL_HEADING)) {
+      if (!/^(?:academic|citation|publication|article|entry) tools$/i.test(heading.textContent.trim())) continue;
+      const panel = heading.parentElement;
+      if (panel === root || panel.childElementCount !== 2 || panel.firstElementChild !== heading || panel.closest('[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-appendix"]') || references.some((target) => target && panel.contains(target))) continue;
+      const wrapper = panel.lastElementChild;
+      const table = wrapper.matches("table") ? wrapper : wrapper.firstElementChild;
+      if (!table?.matches("table") || wrapper.textContent.trim() !== table.textContent.trim() || table.querySelector("th,thead,caption")) continue;
+      const rows = Array.from(
+        /** @type {HTMLTableElement} */
+        table.rows
+      );
+      if (rows.length < 2 || !rows.every((row) => row.cells.length === 2 && !row.cells[0].textContent.trim() && row.cells[0].querySelector("img,svg") && row.cells[1].querySelector("a[href]"))) continue;
+      const labels = Array.from(table.querySelectorAll("a[href]"), (link) => link.textContent.trim());
+      if (labels.some((label) => citationAction.test(label)) && labels.some((label) => formatAction.test(label))) panels.push(panel);
+    }
+    return panels;
+  }
+  function findPublisherFundingLinks(root, ownsFragment) {
+    const regions = [];
+    for (const link of root.querySelectorAll("a[href]")) {
+      if (link.closest('p,blockquote,pre,figure,figcaption,li,table,[role~="doc-appendix"]') || ownsFragment(link)) continue;
+      const wrapper = link.parentElement;
+      if (!isSingleChildBlock(wrapper) || ownsFragment(wrapper) || link.querySelector("p,article,table,pre,blockquote")) continue;
+      const message = link.textContent.trim().replace(/\s+/g, " ");
+      if (!/\b(?:donat(?:e|ions?)|funding|fundraising|support)\b/i.test(message) || !/\b(?:please (?:read|help|consider|donate)|help (?:support|keep|fund)|needs? your support)\b/i.test(message)) continue;
+      try {
+        const destination = new URL(link.getAttribute("href"), link.baseURI);
+        if (/\/(?:giving|fundraising|donate|donations?)(?:\/|$)/i.test(destination.pathname)) regions.push(wrapper);
+      } catch {
+      }
+    }
+    const opening = Array.from(root.querySelectorAll("p")).find((paragraph) => paragraph.textContent.trim().length >= 80);
+    if (!opening) return regions;
+    for (const table of root.querySelectorAll("table")) {
+      if (table.contains(opening) || compareDomOrder(table, opening) >= 0 || ownsFragment(table) || table.querySelector("th,caption,thead,table")) continue;
+      const rows = (
+        /** @type {HTMLTableElement} */
+        table.rows
+      );
+      if (rows.length !== 1 || rows[0].cells.length !== 1 || !rows[0].cells[0].hasAttribute("bgcolor")) continue;
+      const links = table.querySelectorAll("a[href]");
+      const message = table.textContent.trim().replace(/\s+/g, " ");
+      if (links.length !== 1 || message.length > 200 || !/\b(?:get funded|(?:receive|secure|apply for) funding)\b/i.test(message)) continue;
+      try {
+        const destination = new URL(links[0].getAttribute("href"), links[0].baseURI);
+        if (/^https?:$/.test(destination.protocol) && destination.origin !== new URL(root.ownerDocument.URL).origin && /\/(?:apply|application)(?:[./-]|$)/i.test(destination.pathname)) regions.push(table);
       } catch {
       }
     }
@@ -5237,6 +5083,13 @@ var clipaibleArticleExtractor = (() => {
       return batch.adRoles.get(node);
     };
     const hasAuthoredAnchor = (node) => isReadingOwned(node, readingRoots) && (node.matches("h1,h2,h3,h4,h5,h6") || node.matches("section") && node.querySelector(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6"));
+    const ownsContentsHeading = (node) => {
+      if (!node.matches("div,section,h2,h3,h4,h5,h6")) return false;
+      const heading = node.matches("div,section") ? node.firstElementChild : node;
+      if (!heading?.matches("h2,h3,h4,h5,h6")) return false;
+      const headings = batch ? batch.contentsHeadings ??= new Set(readingRoots.flatMap(findContentsHeadings)) : new Set(readingRoots.flatMap(findContentsHeadings));
+      return headings.has(heading);
+    };
     const hasExactRole = (node, role2) => node.id.toLowerCase() === role2 || Array.from(node.classList).some((name) => name.toLowerCase() === role2);
     if (element.closest(INTERFACE_REGIONS) || isPublisherLinkAction(element)) return true;
     const control = element.closest('button,[role="button"],input,select,textarea');
@@ -5351,7 +5204,7 @@ var clipaibleArticleExtractor = (() => {
       if (selectedMedia && excluded2 === "overlay") continue;
       if (excluded2 === "ad" && !strongAdRole(element)) continue;
       const exactPanelId = id === excluded2 && !(authoredHeading && Array.from(element.ownerDocument.querySelectorAll(DOCUMENT_CONTENTS)).some((contents) => Array.from(contents.querySelectorAll('a[href*="#"]')).some((link) => getDocumentFragmentTarget(link) === element)));
-      if ((pattern.test(className) || exactPanelId || pattern.test(id) && !hasAuthoredAnchor(element) || className === excluded2 || className.startsWith(excluded2 + "-") || className.endsWith("-" + excluded2)) && !isEditorialLayoutLabel(element, element, excluded2) && !(excluded2 === "sidebar" && isReferencedReadingAside(element, readingRoots, tocRoots))) {
+      if ((pattern.test(className) || exactPanelId || pattern.test(id) && !hasAuthoredAnchor(element) || className === excluded2 || className.startsWith(excluded2 + "-") || className.endsWith("-" + excluded2)) && !isEditorialLayoutLabel(element, element, excluded2) && !(excluded2.startsWith("related") && ownsContentsHeading(element)) && !(excluded2 === "sidebar" && isReferencedReadingAside(element, readingRoots, tocRoots))) {
         return true;
       }
     }
@@ -5374,7 +5227,7 @@ var clipaibleArticleExtractor = (() => {
             return parentClass.split(/\s+/).includes(excluded2) || parentId === excluded2;
           }
           const matchingRole = role2.test(parentClass) || parentId === excluded2 || role2.test(parentId) && !hasAuthoredAnchor(parent);
-          if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
+          if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2.startsWith("related") && ownsContentsHeading(parent) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
           if (excluded2 === "overlay" && !parent.matches('aside,dialog,[role~="dialog"],[aria-modal="true"],[inert]') && selectedFlows.some((root) => parent.contains(root)) && Array.from(parent.querySelectorAll('h1,[itemprop~="headline"]')).some(isDocumentHeadline)) return false;
           if (excluded2 === "widget" && articleOwner && !parent.matches('aside,[role~="complementary"],form,[inert]') && selectedFlows.some((root) => articleOwner.contains(root))) {
             const bodyWrapper = articleOwner.contains(parent) && /(?:^|\s)widget[-_]+(?:body|content)(?:$|\s)/.test(parentClass) && !panelLabel.test(parentClass.replace(/(?:^|\s)widget[-_]+(?:body|content)(?=$|\s)/g, " ")) && selectedFlows.some((root) => root !== parent && parent.contains(root));
@@ -5628,11 +5481,18 @@ var clipaibleArticleExtractor = (() => {
         if (bold || italic) {
           const wrapper = clone.ownerDocument.createElement(bold ? "strong" : "em");
           wrapper.append(...el.childNodes);
-          el.replaceWith(wrapper);
           if (bold && italic) {
             const emphasis = clone.ownerDocument.createElement("em");
             emphasis.append(...wrapper.childNodes);
             wrapper.append(emphasis);
+          }
+          if (el.id) {
+            const anchor = clone.ownerDocument.createElement("span");
+            anchor.id = el.id;
+            anchor.append(wrapper);
+            el.replaceWith(anchor);
+          } else {
+            el.replaceWith(wrapper);
           }
         }
       }
@@ -5662,7 +5522,7 @@ var clipaibleArticleExtractor = (() => {
     }
     const emptyElements = clone.querySelectorAll("span:empty, div:empty");
     for (const empty of Array.from(emptyElements)) {
-      empty.remove();
+      if (!empty.id) empty.remove();
     }
     return clone.textContent?.trim() || clone.querySelector("math") ? (
       /** @type {HTMLElement} */
@@ -6495,6 +6355,20 @@ var clipaibleArticleExtractor = (() => {
     return { text: null, element: null };
   }
 
+  // scripts/extraction/extractor/translate.js
+  function getOriginalTextIfTranslated(element) {
+    if (!element) return null;
+    const originalText = element.getAttribute("data-original-text");
+    if (originalText && originalText.trim()) {
+      const currentText = element.textContent || /** @type {HTMLElement} */
+      element.innerText || "";
+      if (originalText.trim() !== currentText.trim()) {
+        return originalText.trim();
+      }
+    }
+    return null;
+  }
+
   // scripts/extraction/extractor/constants.js
   var CANDIDATE_SELECTOR = "article,section,main,aside,body,h1,h2,h3,h4,h5,h6,p,img,svg,canvas,iframe,video,audio,figure,figcaption,blockquote,pre,code,ul,ol,dl,dt,dd,table,td,th,div,hr";
   function flattenPatterns(patterns) {
@@ -6967,7 +6841,6 @@ var clipaibleArticleExtractor = (() => {
           consumed.add(slot);
           for (const child of slot.querySelectorAll("*")) consumed.add(child);
         }
-        incrementContentType(state.debugInfo, "code");
         processedCount++;
       }
       if (emittedShadowCode) continue;
@@ -7010,7 +6883,6 @@ var clipaibleArticleExtractor = (() => {
         }
         content.push(...graphicReferences(element, state, constants, win, baseUrl));
         for (const child of Array.from(element.querySelectorAll("*"))) consumed.add(child);
-        incrementContentType(state.debugInfo, graphic?.type === "image" ? "image" : "paragraph");
         processedCount++;
         continue;
       }
@@ -7035,7 +6907,6 @@ var clipaibleArticleExtractor = (() => {
           ...container.id && !content.some((item) => item.id === container.id) ? { id: container.id } : {}
         });
         for (const child of owned || []) consumed.add(child);
-        incrementContentType(state.debugInfo, "paragraph");
         processedCount++;
         continue;
       }
@@ -7063,7 +6934,6 @@ var clipaibleArticleExtractor = (() => {
             if (state.processedImages.size < 1e3) state.processedImages.add(key);
           }
           content.push(element.id && item.type !== "image" ? { ...item, id: element.id } : item);
-          incrementContentType(state.debugInfo, item.type);
           processedCount++;
         }
       } else if (tagName.match(/^h[1-6]$/)) {
@@ -7075,7 +6945,6 @@ var clipaibleArticleExtractor = (() => {
         const item = handleHeading(element, state, constants);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "heading");
           processedCount++;
         } else {
           skippedCount++;
@@ -7088,7 +6957,6 @@ var clipaibleArticleExtractor = (() => {
           if (tagName === "figcaption") {
             for (const child of element.querySelectorAll("*")) consumed.add(child);
           }
-          incrementContentType(state.debugInfo, "paragraph");
           processedCount++;
         } else {
           skippedCount++;
@@ -7099,7 +6967,6 @@ var clipaibleArticleExtractor = (() => {
           const html = originalText ? encodeOriginalText(element, originalText) : serializeReadingHtml(cloneFigureText(element), state.selectionExclusions, state.referenceRoots);
           if (html) {
             content.push({ type: "paragraph", text: html, html });
-            incrementContentType(state.debugInfo, "paragraph");
             processedCount++;
           }
           if (originalText) {
@@ -7129,7 +6996,6 @@ var clipaibleArticleExtractor = (() => {
             for (const child of Array.from(caption.querySelectorAll("*"))) consumed.add(child);
           }
           content.push(...images);
-          for (const _image of images) incrementContentType(state.debugInfo, "image");
           processedCount += images.length;
         } else skippedCount++;
         continue;
@@ -7137,7 +7003,6 @@ var clipaibleArticleExtractor = (() => {
         const item = handleImg(win, element, state, constants, baseUrl);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "image");
           processedCount++;
         } else {
           skippedCount++;
@@ -7146,7 +7011,6 @@ var clipaibleArticleExtractor = (() => {
         const item = handleBlockquote(unit, state.selectionExclusions, state.referenceRoots);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "quote");
           processedCount++;
         }
       } else if (tagName === "pre" || tagName === "code") {
@@ -7157,14 +7021,12 @@ var clipaibleArticleExtractor = (() => {
         const item = handleCode(element);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "code");
           processedCount++;
         }
       } else if (tagName === "ul" || tagName === "ol") {
         const item = handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "list");
           processedCount++;
         }
       } else if (tagName === "table") {
@@ -7181,14 +7043,12 @@ var clipaibleArticleExtractor = (() => {
         const item = handleTable(unit, state.selectionExclusions, state.referenceRoots, sourceCells);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "table");
           processedCount++;
         }
       } else if (isFlowContainer(element) || state.explicitFlowRoots?.has(element)) {
         const item = handleDiv(element, state, constants);
         if (item) {
           content.push(item);
-          incrementContentType(state.debugInfo, "paragraph");
           processedCount++;
         } else {
           skippedCount++;
@@ -7259,7 +7119,7 @@ var clipaibleArticleExtractor = (() => {
       return null;
     }
     const parent = element.parentElement;
-    if (parent) {
+    if (parent && !readingOwned) {
       const parentClass = String(parent.className || "").toLowerCase();
       const parentId = (parent.id || "").toLowerCase();
       if (parentClass.includes("related") || parentId.includes("related")) {
@@ -7758,27 +7618,21 @@ var clipaibleArticleExtractor = (() => {
     const win = window;
     const doc = document;
     const requestedUrl = new URL(baseUrl || win.location.href);
-    const currentUrl = new URL(win.location.href);
-    requestedUrl.hash = currentUrl.hash = "";
-    if (requestedUrl.href !== currentUrl.href) throw new Error("The page changed before extraction started.");
-    const debugInfo = enableDebugInfo ? createDebugInfo(win, doc, baseUrl) : null;
-    if (enableDebugInfo) {
-      logExtractionStart(baseUrl, enableDebugInfo);
-      logHtmlState(doc);
-    }
+    requestedUrl.hash = "";
+    const requireRequestedPage = (message = "The page changed during extraction.") => {
+      const currentUrl = new URL(win.location.href);
+      currentUrl.hash = "";
+      if (currentUrl.href !== requestedUrl.href) throw new Error(message);
+    };
+    requireRequestedPage("The page changed before extraction started.");
+    const debugInfo = enableDebugInfo ? createDebugInfo() : null;
     try {
       try {
         if (!selectors) await waitForContentLoad(doc);
-      } catch (e) {
-        pushDebugLog(debugInfo, "WAIT_FOR_CONTENT_SKIPPED", { error: String(e) });
+      } catch {
+        if (debugInfo) debugInfo.waitForContentFailed = true;
       }
-      const googleTranslateState = detectGoogleTranslateState(doc);
-      const firstParagraphCheck = checkFirstParagraph(doc);
-      if (debugInfo) {
-        debugInfo.googleTranslateState = googleTranslateState;
-        debugInfo.firstParagraphCheck = firstParagraphCheck;
-        pushDebugLog(debugInfo, "GOOGLE_TRANSLATE_STATE", googleTranslateState);
-      }
+      requireRequestedPage();
       const constants = {
         EXCLUDED_CLASSES: CONSTANTS.EXCLUDED_CLASSES,
         PAYWALL_CLASSES: CONSTANTS.PAYWALL_CLASSES,
@@ -7812,7 +7666,6 @@ var clipaibleArticleExtractor = (() => {
       const language = (doc.documentElement.lang || "").trim().toLowerCase().split(/[-_]/)[0];
       const detectedLanguage = /^[a-z]{2,3}$/.test(language) ? language === "ua" ? "uk" : language : void 0;
       const mainTitleText = normalizeHeadingForDedup(metadata.title);
-      pushDebugLog(debugInfo, "METADATA_EXTRACTED", metadata);
       const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
       const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) => isExcluded(win, el, constants, isSemanticReadingScope(el) ? [el] : []));
       const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
@@ -7825,8 +7678,9 @@ var clipaibleArticleExtractor = (() => {
         const standfirst = selection ? { element: selectedSubtitle || null, text: selectedSubtitle ? readArticleMetadataText(selectedSubtitle) : null } : extractStandfirst(mainContent, titleElement);
         const readingRoots = [.../* @__PURE__ */ new Set([...bodyRoots, ...media.roots, ...standfirst.element ? [standfirst.element] : []])];
         const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
+        const sourceContents = bodyRoots.flatMap(findSourceContents);
         const publisherIgnores = bodyRoots.flatMap((root) => Array.from(root.querySelectorAll(".instapaper_body .instapaper_ignore")));
-        const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions).concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, publisherIgnores);
+        const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions).concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, sourceContents, publisherIgnores);
         const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : void 0;
         const state = {
           processedImages: /* @__PURE__ */ new Set(),
@@ -7840,7 +7694,7 @@ var clipaibleArticleExtractor = (() => {
           selectionExclusions: [...selection?.exclusions || [], ...interfaceRegions],
           explicitFlowRoots,
           referenceRoots: readingRoots,
-          tocRoots: selection?.tocRoots,
+          tocRoots: [...selection?.tocRoots || [], ...sourceContents],
           featuredMediaRoots: media.featuredRoots,
           selectedIllustrations: media.selectedIllustrations,
           extractionDeadline,
@@ -7857,13 +7711,10 @@ var clipaibleArticleExtractor = (() => {
           debugInfo.foundElements = allElements.length;
           debugInfo.filteredElements = filteredElements.length;
         }
-        pushDebugLog(debugInfo, "READING_ROOTS_FOUND", {
-          bodyRoots: bodyRoots.length,
-          mediaRoots: media.roots.length,
-          candidates: sortedElements.length
-        });
         state.readingGraphics = await captureReadingGraphics(win, sortedElements, state, constants);
+        requireRequestedPage();
         for (const [figure, image] of await recoverDeferredFigureImages(sortedElements)) state.readingGraphics.set(figure, image);
+        requireRequestedPage();
         const content2 = parseElements(win, sortedElements, state, constants, baseUrl);
         const hasReadingContent2 = content2.some((item) => !["heading", "separator"].includes(item.type));
         if (hasReadingContent2 && !selection && !content2.some((item) => item.type === "image") && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
@@ -7885,7 +7736,6 @@ var clipaibleArticleExtractor = (() => {
       }
       if (!selection && !attempt?.hasReadingContent && !isEditorialOwner(primaryRoot)) {
         for (const root of findFallbackReadingRoots(win, doc, constants, primaryRoot ? [primaryRoot] : [])) {
-          pushDebugLog(debugInfo, "FALLBACK_READING_ROOT", { tagName: root.tagName, className: root.className });
           const alternative = await extractReadingRoots([root]);
           if (alternative.hasReadingContent) {
             attempt = alternative;
@@ -7894,6 +7744,7 @@ var clipaibleArticleExtractor = (() => {
           if (!attempt?.content.length) attempt = alternative;
         }
       }
+      requireRequestedPage();
       const content = attempt?.hasReadingContent ? attempt.content : [];
       const titleFragmentIds = content.length && metadata.title ? [...new Set(
         [titleElement, attempt?.bodyTitle].flatMap((element) => readTitleFragmentIds(element, mainTitleText, selection?.exclusions))
@@ -7905,7 +7756,6 @@ var clipaibleArticleExtractor = (() => {
         }
         debugInfo.contentTypes = contentTypes;
       }
-      pushDebugLog(debugInfo, "EXTRACTION_COMPLETE", { itemCount: content.length });
       return {
         title: metadata.title,
         ...titleFragmentIds.length ? { titleFragmentIds } : {},
@@ -7919,10 +7769,6 @@ var clipaibleArticleExtractor = (() => {
       };
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
-      pushDebugLog(debugInfo, "EXTRACTION_ERROR", {
-        message: err.message,
-        stack: err.stack
-      });
       return {
         title: doc.title || "",
         author: "",

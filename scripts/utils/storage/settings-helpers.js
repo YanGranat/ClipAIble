@@ -4,11 +4,10 @@
 // @ts-check
 
 import { getDefaultTtsVoice } from '../../api/tts-catalog.js';
-import { CONFIG } from '../config.js';
+import { readStoredAudioSpeed, readStoredVoiceId, readStoredVoiceMap } from './audio-preferences.js';
 import { resolveStoredModelSelection } from '../model-catalog.js';
 import { decryptApiKey } from '../security/encryption.js';
 import { VoiceValidator } from '../validation/voice-validator.js';
-import { log, logDebug, logWarn } from '../logging.js';
 
 /**
  * Determine provider and model from settings
@@ -35,7 +34,8 @@ export function getProviderApiKey(provider, settings) {
     'deepseek': settings.deepseek_api_key
   };
   
-  return keyMap[provider] || null;
+  const key = Object.hasOwn(keyMap, provider) ? keyMap[provider] : null;
+  return typeof key === 'string' && key ? key : null;
 }
 
 /**
@@ -66,109 +66,16 @@ export async function getDecryptedProviderApiKey(provider, settings) {
  * @returns {string} Voice string
  */
 export function getVoiceFromSettings(audioProvider, settings) {
-  const provider = String(audioProvider || 'openai');
-  
-  // CRITICAL: Log all voice-related settings for debugging
-  log('[ClipAIble Background] CRITICAL: Voice selection from settings', {
-    provider,
-    audio_provider: settings.audio_provider,
-    audio_voice_map: settings.audio_voice_map,
-    audio_voice_map_type: typeof settings.audio_voice_map,
-    audio_voice_map_keys: settings.audio_voice_map ? Object.keys(settings.audio_voice_map) : [],
-    audio_voice: settings.audio_voice,
-    audio_voice_type: typeof settings.audio_voice,
-    google_tts_voice: settings.google_tts_voice,
-    DEFAULT_AUDIO_VOICE: CONFIG.DEFAULT_AUDIO_VOICE
-  });
-  
-  if (provider === 'google') {
-    // Google TTS has its own voice setting
-    const googleVoice = String(settings.google_tts_voice || 'Callirrhoe');
-    logDebug('[ClipAIble Background] Using Google TTS voice', { googleVoice });
-    return googleVoice;
-  }
-  
-  // CRITICAL: Check if audio_voice_map has 'current' property (new format)
-  // or is a direct map (old format)
-  let voiceMap = {};
-  if (settings.audio_voice_map && typeof settings.audio_voice_map === 'object') {
-    // Check if it's the new format with 'current' property
-    if ('current' in settings.audio_voice_map && typeof settings.audio_voice_map.current === 'object') {
-      voiceMap = settings.audio_voice_map.current;
-      logDebug('[ClipAIble Background] Using audio_voice_map.current (new format)', {
-        voiceMap,
-        voiceMapKeys: Object.keys(voiceMap)
-      });
-    } else {
-      // Old format: direct map
-      voiceMap = settings.audio_voice_map;
-      logDebug('[ClipAIble Background] Using audio_voice_map directly (old format)', {
-        voiceMap,
-        voiceMapKeys: Object.keys(voiceMap)
-      });
-    }
-  }
-  
+  const provider = audioProvider || 'openai';
   const defaultVoice = getDefaultTtsVoice(provider, settings.qwen_model);
-  const legacyVoice = !settings.audio_provider || settings.audio_provider === provider ? settings.audio_voice : null;
-  let selectedVoice = voiceMap[provider] || legacyVoice || defaultVoice;
-  let finalVoice = String(selectedVoice);
-  
-  // Use VoiceValidator for validation
-  finalVoice = VoiceValidator.validate(provider, finalVoice, settings.google_tts_voice, defaultVoice);
-  
-  log('[ClipAIble Background] CRITICAL: Final voice selected from storage', {
-    timestamp: Date.now(),
-    provider,
-    voiceMap,
-    voiceMapProviderValue: voiceMap[provider],
-    audio_voice: settings.audio_voice,
-    selectedVoice,
-    finalVoice,
-    finalVoiceType: typeof finalVoice,
-    finalVoiceString: String(finalVoice),
-    isValidFormat: finalVoice && (finalVoice.includes('_') || finalVoice.includes('-')),
-    source: voiceMap[provider] ? 'voiceMap' : (settings.audio_voice ? 'audio_voice' : 'DEFAULT'),
-    VOICE_STRING: `VOICE="${String(finalVoice)}"`, // Explicit string for visibility
-    willBePassedToTTS: true,
-    storageLocation: 'getVoiceFromSettings'
-  });
-  
-  return finalVoice;
+  const voiceMap = readStoredVoiceMap(settings.audio_voice_map);
+  const legacyVoice = !settings.audio_provider || settings.audio_provider === provider ? readStoredVoiceId(settings.audio_voice) : '';
+  const voice = Object.hasOwn(voiceMap, provider) ? voiceMap[provider] : legacyVoice;
+  const googleVoice = readStoredVoiceId(settings.google_tts_voice);
+  return VoiceValidator.validate(provider, voice, googleVoice, defaultVoice);
 }
 
-/**
- * Get audio speed from settings
- * @param {Record<string, any>} settings - Settings object from storage
- * @returns {number} Audio speed (default: CONFIG.DEFAULT_AUDIO_SPEED)
- */
+/** @param {Record<string, any>} settings */
 export function getAudioSpeedFromSettings(settings) {
-  const audioSpeed = settings.audio_speed;
-  const speedStr = audioSpeed && typeof audioSpeed === 'string' ? audioSpeed : String(CONFIG.DEFAULT_AUDIO_SPEED);
-  const speed = parseFloat(speedStr);
-  return isNaN(speed) ? CONFIG.DEFAULT_AUDIO_SPEED : speed;
+  return readStoredAudioSpeed(settings.audio_speed);
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

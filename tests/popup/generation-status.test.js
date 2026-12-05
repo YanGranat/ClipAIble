@@ -3,7 +3,7 @@ import { initSummary } from '../../popup/core/summary.js';
 import { initKeyTheses } from '../../popup/core/key-theses.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
 
-vi.mock('../../scripts/locales.js', () => ({ tSync: key => key }));
+vi.mock('../../scripts/locales.js', () => ({ tSync: key => key, getUILanguage: async () => 'en' }));
 
 function element() {
   const classes = new Set();
@@ -43,8 +43,11 @@ describe('popup generation status', () => {
         set: vi.fn(async values => Object.assign(store, values)),
         remove: vi.fn(async keys => keys.forEach(key => delete store[key]))
       } },
-      tabs: { query: vi.fn(async () => [{ id: 7, url: 'https://example.org/article', title: 'Article' }]) },
-      scripting: { executeScript: vi.fn(async () => [{ result: { html: '<article>Text</article>', url: 'https://example.org/article' } }]) },
+      tabs: {
+        query: vi.fn(async () => [{ id: 7, url: 'https://example.org/article', title: 'Article' }]),
+        get: vi.fn(async id => ({ id, url: 'https://example.org/article', title: 'Article' }))
+      },
+      scripting: { executeScript: vi.fn(async () => [{ result: { sourceHtmlLength: 23, sourceContentType: 'text/html', url: 'https://example.org/article' } }]) },
       runtime: { sendMessage: vi.fn(async message => {
         const prefix = message.data?.autoGenerateKeyTheses ? 'key_theses' : 'summary';
         store[`${prefix}_generating`] = true;
@@ -57,9 +60,8 @@ describe('popup generation status', () => {
       t: vi.fn(async key => key), getUILanguage: vi.fn(async () => 'en'),
       log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), showToast: vi.fn(),
       decryptApiKey: vi.fn(async () => { throw new Error('Cannot decrypt'); }),
-      getProviderFromModel: () => 'openai', detectVideoPlatform: () => null,
-      markdownToHtmlFn: text => text, sanitizeMarkdownHtml: text => text,
-      CONFIG: { SUMMARY_STALE_THRESHOLD_MS: 900000 }
+      getProviderFromModel: () => 'openai',
+      markdownToHtmlFn: text => text, sanitizeMarkdownHtml: text => text
     };
   });
 
@@ -104,6 +106,40 @@ describe('popup generation status', () => {
       expect(store[flag]).toBe(true);
       expect(store[time]).toEqual(expect.any(Number));
       expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
+
+    it(`${name} keeps the clicked source and extraction settings while its credential loads`, async () => {
+      elements.apiKey.value = '****';
+      elements.apiKey.dataset.encrypted = 'synthetic-stored-key';
+      elements.useCache.checked = true;
+      let finishKey;
+      deps.decryptApiKey.mockImplementation(() => new Promise(resolve => { finishKey = resolve; }));
+      let tab = { id: 7, url: 'https://example.org/article', title: 'First article' };
+      chrome.tabs.query.mockImplementation(async () => [tab]);
+      chrome.scripting.executeScript.mockImplementation(async ({ target }) => [{ result: {
+        url: target.tabId === 7 ? 'https://example.org/article' : tab.url,
+        sourceContentType: 'text/html', sourceHtmlLength: 23, html: '<article>Text</article>'
+      } }]);
+      const result = initializer(deps)[method]();
+      await vi.waitFor(() => expect(finishKey).toBeTypeOf('function'));
+      tab = { id: 8, url: 'https://example.org/other', title: 'Other article' };
+      elements.modeSelect.value = 'extract';
+      elements.useCache.checked = false;
+      finishKey('synthetic-api-key');
+      await result;
+
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'extractContentOnly',
+        data: expect.objectContaining({ tabId: 7, url: 'https://example.org/article', mode: 'automatic', useCache: true, html: '', sourceHtmlLength: 23 }) }));
+    });
+
+    it(`${name} refuses content from a different page after navigation`, async () => {
+      elements.apiKey.value = 'synthetic-api-key';
+      chrome.scripting.executeScript.mockResolvedValue([{ result: {
+        url: 'https://example.org/other', sourceContentType: 'text/html', sourceHtmlLength: 23, html: '<article>Text</article>'
+      } }]);
+      await initializer(deps)[method]();
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+      expect(deps.showToast).toHaveBeenCalledWith('errorSourcePageChanged', 'error', { key: 'errorSourcePageChanged', params: {} });
     });
 
     it(`${name} preserves an admitted job after a lost response`, async () => {
@@ -152,7 +188,9 @@ describe('popup generation status', () => {
       elements.apiKey.value = 'synthetic-api-key';
       elements.apiProviderSelect.value = 'openrouter';
       elements.apiKey.dataset.provider = 'openrouter';
-      deps.detectVideoPlatform = () => ({ platform: 'youtube' });
+      const video = { id: 7, url: 'https://www.youtube.com/watch?v=sample-video', title: 'Sample video' };
+      chrome.tabs.query.mockResolvedValue([video]);
+      chrome.tabs.get.mockResolvedValue(video);
       chrome.tabs.sendMessage = vi.fn(async () => ({ success: true }));
       chrome.runtime.sendMessage.mockImplementation(async message => {
         if (message.action === 'extractYouTubeSubtitlesForSummary') return { result: { subtitles: [{ text: 'A useful explanation.' }] } };
@@ -167,6 +205,18 @@ describe('popup generation status', () => {
       });
       expect(store[flag]).toBe(true);
       expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
+
+    it(`${name} rejects captions if the active tab switches to a different video`, async () => {
+      elements.apiKey.value = 'synthetic-api-key';
+      const video = { id: 7, url: 'https://www.youtube.com/watch?v=sample-video', title: 'Sample video' };
+      chrome.tabs.query.mockResolvedValue([video]);
+      chrome.tabs.get.mockResolvedValueOnce({ ...video, url: `${video.url}&t=12s` })
+        .mockResolvedValueOnce({ ...video, url: 'https://www.youtube.com/watch?v=another-video' });
+      chrome.runtime.sendMessage.mockResolvedValue({ success: true, result: { subtitles: [{ text: 'Sample caption.' }] } });
+      await initializer(deps)[method]();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({ action: 'extractYouTubeSubtitlesForSummary', data: { tabId: 7 } });
+      expect(deps.showToast).toHaveBeenCalledWith('errorSourcePageChanged', 'error', { key: 'errorSourcePageChanged', params: {} });
     });
   }
 

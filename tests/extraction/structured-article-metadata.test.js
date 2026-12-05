@@ -34,7 +34,40 @@ describe('Current structured article metadata', () => {
     const other = { ...match, url: 'https://example.test/other', author: { name: 'Other Example' } };
     const extra = '<aside><a rel="author" href="/authors/related">Related Writer</a></aside>';
     expect(metadata([other, match], { extra }).author).toBe('Morgan Example');
-    expect(metadata([{ ...match, name: 'Another report' }], { extra }).author).toBe('Related Writer');
+    expect(metadata([{ ...match, name: 'Another report' }], { extra }).author).toBe('');
+  });
+
+  it('uses one headline byline when its author and date fields share a wrapper outside the reading body', () => {
+    const extra = '<section><h1>Observation report</h1><div class="record-author-date">' +
+      '<div class="byline">By <a href="/authors/morgan">Morgan Example</a></div>' +
+      '<time datetime="2024-04-17">17 April 2024</time></div></section>' +
+      '<aside><div class="byline"><a href="/authors/another">Another Writer</a></div></aside>';
+    expect(metadata({}, { extra, heading: '' }).author).toBe('Morgan Example');
+  });
+
+  it('recovers a stylesheet-hidden headline byline only from the same visible author profile', () => {
+    const extra = '<style>.alternate-layout {display:none}</style>' +
+      '<aside><a href="/authors/morgan"><span>By Morgan Example</span><span> Writer</span></a></aside>' +
+      '<aside><a href="/authors/other">Other Writer</a></aside>';
+    const heading = '<header><h1>Observation report</h1><div class="author-date alternate-layout">' +
+      '<div class="byline"><a href="/authors/morgan">Morgan Example</a></div></div></header>';
+    expect(metadata({}, { extra, heading }).author).toBe('Morgan Example');
+    expect(metadata({}, { extra, heading: heading.replace('alternate-layout"', 'alternate-layout" hidden') }).author).toBe('');
+    expect(metadata({}, { extra: extra.replace('/authors/morgan', '/authors/different'), heading }).author).toBe('');
+  });
+
+  it('keeps an explicit author link in the current article, even when its byline is in a sidebar', () => {
+    const extra = '<article><h2>Another report</h2><a rel="author" href="/authors/another">Another Writer</a></article>';
+    const heading = '<h1>Observation report</h1><aside><a rel="author alternate" href="/authors/casey">Casey Example</a></aside>';
+    expect(metadata({}, { extra, heading }).author).toBe('Casey Example');
+  });
+
+  it('retains every explicit coauthor in page order without borrowing a different article author', () => {
+    const heading = '<h1>Observation report</h1><address><a rel="author" href="/authors/morgan">Morgan Example</a></address>' +
+      '<address><a rel="author" href="/authors/casey">Casey Example</a></address>' +
+      '<address><a rel="author" href="/authors/morgan">Morgan Example</a></address>' +
+      '<article><h2>Earlier report</h2><a rel="author" href="/authors/another">Another Writer</a></article>';
+    expect(metadata({}, { heading }).author).toBe('Morgan Example, Casey Example');
   });
 
   it('reads the visible headline byline when publisher metadata names an editor', () => {

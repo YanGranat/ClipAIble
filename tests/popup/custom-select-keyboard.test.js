@@ -227,7 +227,17 @@ describe('custom select keyboard behavior', () => {
   });
 
   it('routes font selection through its existing save handler, including the empty default', async () => {
-    document.body.innerHTML = '<label for="fontFamily">Font</label><div id="fontFamilyContainer" class="custom-select"><div id="fontFamilyTrigger" class="custom-select-trigger"><span id="fontFamilyValue"></span></div><div id="fontFamilyOptions" class="custom-select-options"><div class="custom-select-option" data-value="">Default</div><div class="custom-select-option" data-value="Arial">Arial</div></div><input id="fontFamily" type="hidden" value="Arial"></div>';
+    document.body.innerHTML = `
+      <style>.font-segoe-ui { font-family: 'Segoe UI', sans-serif; } .font-arial { font-family: Arial, sans-serif; }</style>
+      <label for="fontFamily">Font</label>
+      <div id="fontFamilyContainer" class="custom-select">
+        <div id="fontFamilyTrigger" class="custom-select-trigger"><span id="fontFamilyValue"></span></div>
+        <div id="fontFamilyOptions" class="custom-select-options">
+          <div class="custom-select-option font-segoe-ui" data-value="">Default</div>
+          <div class="custom-select-option font-arial" data-value="Arial">Arial</div>
+        </div>
+        <input id="fontFamily" type="hidden" value="Arial">
+      </div>`;
     const elements = Object.fromEntries(['fontFamily', 'fontFamilyContainer', 'fontFamilyTrigger', 'fontFamilyOptions', 'fontFamilyValue'].map(id => [id, document.getElementById(id)]));
     const save = vi.fn();
     setupStyleHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: save });
@@ -237,5 +247,10 @@ describe('custom select keyboard behavior', () => {
     expect(elements.fontFamily.value).toBe('');
     expect(save).toHaveBeenCalledWith(STORAGE_KEYS.FONT_FAMILY, '');
     expect(elements.fontFamilyValue.textContent).toBe('Default');
+    expect(window.getComputedStyle(elements.fontFamilyValue).fontFamily).toContain('Segoe UI');
+
+    key('End'); key('Enter'); await flush();
+    expect(save).toHaveBeenLastCalledWith(STORAGE_KEYS.FONT_FAMILY, 'Arial');
+    expect(window.getComputedStyle(elements.fontFamilyValue).fontFamily).toContain('Arial');
   });
 });

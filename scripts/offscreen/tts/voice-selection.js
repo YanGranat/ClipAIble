@@ -3,7 +3,7 @@
 
 import { log, logError, logWarn } from '../../utils/logging.js';
 import { DEFAULT_VOICES, FALLBACK_VOICES } from '../utils/constants.js';
-import { normalizePiperVoiceId } from '../../api/piper-voices-mapping.js';
+import { findVoiceIdByName, normalizePiperVoiceId } from '../../api/piper-voices-mapping.js';
 
 // Re-export for convenience
 export { DEFAULT_VOICES, FALLBACK_VOICES };
@@ -54,11 +54,9 @@ export function isValidVoiceFormat(voiceId) {
  * @param {string} params.langCode - Language code
  * @param {string} params.messageId - Message ID for logging
  * @param {function(): Promise<any[]>} params.getVoicesWithWorker - Function to get voices
- * @param {typeof import('../worker/init.js').initTTSWorker} params.initTTSWorker - Function to init TTS worker
- * @param {Object} params.state - State object
  * @returns {Promise<{voiceId: string, isFallback: boolean}>} Selected voice
  */
-export async function selectVoice({ requestedVoice, langCode, messageId, getVoicesWithWorker, initTTSWorker, state }) {
+export async function selectVoice({ requestedVoice, langCode, messageId, getVoicesWithWorker }) {
   requestedVoice = normalizePiperVoiceId(requestedVoice);
   let voiceId = null;
   let isFallback = false;
@@ -85,9 +83,7 @@ export async function selectVoice({ requestedVoice, langCode, messageId, getVoic
         requestedVoice,
         langCode,
         messageId,
-        getVoicesWithWorker,
-        initTTSWorker,
-        state
+        getVoicesWithWorker
       });
       
       if (!voiceId) {
@@ -122,34 +118,13 @@ export async function selectVoice({ requestedVoice, langCode, messageId, getVoic
  * @param {string} params.langCode - Language code
  * @param {string} params.messageId - Message ID
  * @param {function(): Promise<any[]>} params.getVoicesWithWorker - Get voices function
- * @param {typeof import('../worker/init.js').initTTSWorker} params.initTTSWorker - Init worker function
- * @param {Object} params.state - State object
  * @returns {Promise<string|null>} Voice ID or null if not found
  */
-async function findVoiceByNameOrIndex({ requestedVoice, langCode, messageId, getVoicesWithWorker, initTTSWorker, state }) {
-  // First try voice mapping
-  try {
-    const { findVoiceIdByName, PIPER_VOICES_MAPPING } = await import(chrome.runtime.getURL('scripts/api/piper-voices-mapping.js'));
-    
-    const mappedVoiceId = findVoiceIdByName(requestedVoice, langCode);
-    if (mappedVoiceId) {
-      log(`[ClipAIble TTS] Found voice via mapping`, { messageId, requestedVoice, mappedVoiceId });
-      return mappedVoiceId;
-    }
-  } catch (err) {
-    logWarn(`[ClipAIble TTS] Voice mapping lookup failed`, { messageId, error: err.message });
-  }
-  
-  // Try to find in available voices
-  if (!state.getTTSWorker()) {
-    // Reset useWorker flag if it was set to false due to inactivity timeout
-    if (!state.shouldUseWorker()) {
-      state.setUseWorker(true);
-    }
-    await initTTSWorker();
-  }
-  if (!state.getTTSWorker()) {
-    return null;
+async function findVoiceByNameOrIndex({ requestedVoice, langCode, messageId, getVoicesWithWorker }) {
+  const mappedVoiceId = findVoiceIdByName(requestedVoice, langCode);
+  if (mappedVoiceId) {
+    log(`[ClipAIble TTS] Found voice via mapping`, { messageId, requestedVoice, mappedVoiceId });
+    return mappedVoiceId;
   }
   
   const availableVoices = await getVoicesWithWorker();

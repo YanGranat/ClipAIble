@@ -38,20 +38,6 @@ async function readSelectedPdf(file, expectedPdfUrl) {
  * @returns {Promise<ArrayBuffer|null>} PDF file data as ArrayBuffer, or null if user cancelled
  */
 export async function requestPdfFileSelection(expectedPdfUrl = null) {
-  log('[PDF File Picker] Requesting PDF file selection', { expectedPdfUrl });
-  
-  // Extract and log suggested path for user reference
-  let suggestedPath = null;
-  if (expectedPdfUrl && expectedPdfUrl.startsWith('file://')) {
-    suggestedPath = extractDirectoryFromFileUrl(expectedPdfUrl);
-    if (suggestedPath) {
-      log('[PDF File Picker] Suggested file location', { 
-        suggestedPath,
-        note: 'Due to browser security restrictions, file picker may not open in this directory automatically. Please navigate to this folder if needed.'
-      });
-    }
-  }
-  
   try {
     // Check if File System Access API is available
     if (typeof window !== 'undefined' && 'showOpenFilePicker' in window) {
@@ -61,7 +47,7 @@ export async function requestPdfFileSelection(expectedPdfUrl = null) {
       return await selectPdfFileViaInput(expectedPdfUrl);
     }
   } catch (error) {
-    logError('[PDF File Picker] Failed to select PDF file', error);
+    logError('Failed to select a PDF file', { name: error.name, code: error.translationKey });
     throw await localizePdfError(error, 'errorPdfDataUnavailable');
   }
 }
@@ -85,8 +71,8 @@ function extractDirectoryFromFileUrl(fileUrl) {
       return decodedPath.substring(0, lastBackslash);
     }
     return null;
-  } catch (error) {
-    logWarn('[PDF File Picker] Failed to extract directory from file URL', { fileUrl, error: error.message });
+  } catch {
+    logWarn('The PDF file address could not be decoded');
     return null;
   }
 }
@@ -131,31 +117,7 @@ function getStartInForPath(path) {
  */
 async function selectPdfFileViaFileSystemAccess(expectedPdfUrl) {
   try {
-    log('[PDF File Picker] Using File System Access API', { expectedPdfUrl });
-    
-    // Try to extract directory and determine startIn
-    let startIn = null;
-    let suggestedPath = null;
-    
-    if (expectedPdfUrl) {
-      suggestedPath = extractDirectoryFromFileUrl(expectedPdfUrl);
-      if (suggestedPath) {
-        startIn = getStartInForPath(suggestedPath);
-        log('[PDF File Picker] Extracted path from URL', { 
-          suggestedPath, 
-          startIn,
-          note: startIn ? 'Will try to open in standard directory' : 'Path is not in standard directory, cannot set startIn'
-        });
-      }
-    }
-    
-    // Show helpful message if we have path but cannot set startIn
-    if (suggestedPath && !startIn) {
-      log('[PDF File Picker] File is in non-standard directory', { 
-        suggestedPath,
-        note: 'Cannot set startIn for custom directories due to browser security restrictions'
-      });
-    }
+    const startIn = getStartInForPath(extractDirectoryFromFileUrl(expectedPdfUrl));
     
     const pickerOptions = {
       types: [{
@@ -184,21 +146,7 @@ async function selectPdfFileViaFileSystemAccess(expectedPdfUrl) {
     }
     
     const file = await fileHandle[0].getFile();
-    log('[PDF File Picker] File selected', { 
-      name: file.name, 
-      size: file.size,
-      type: file.type 
-    });
-    
-    // Read file as ArrayBuffer
-    const arrayBuffer = await readSelectedPdf(file, expectedPdfUrl);
-    
-    log('[PDF File Picker] File read successfully', { 
-      size: arrayBuffer.byteLength,
-      sizeMB: (arrayBuffer.byteLength / 1024 / 1024).toFixed(2)
-    });
-    
-    return arrayBuffer;
+    return await readSelectedPdf(file, expectedPdfUrl);
   } catch (error) {
     // User cancelled or error occurred
     if (error.name === 'AbortError' || error.message?.includes('cancel')) {
@@ -256,66 +204,6 @@ async function selectPdfFileViaInput(expectedPdfUrl) {
     // Add to DOM and trigger click
     document.body.appendChild(input);
     input.click();
-  });
-}
-
-/**
- * Request PDF file selection from popup context
- * Sends message to popup to show file picker
- * @param {string} expectedPdfUrl - Expected PDF URL (for validation, optional)
- * @returns {Promise<ArrayBuffer|null>} PDF file data as ArrayBuffer, or null if user cancelled
- */
-export async function requestPdfFileSelectionFromPopup(expectedPdfUrl = null) {
-  log('[PDF File Picker] Requesting PDF file selection from popup', { expectedPdfUrl });
-  
-  return new Promise((resolve, reject) => {
-    // Send message to popup to show file picker
-    chrome.runtime.sendMessage({
-      action: 'selectPdfFile',
-      expectedPdfUrl: expectedPdfUrl
-    }, (response) => {
-      if (chrome.runtime.lastError) {
-        logError('[PDF File Picker] Failed to send message to popup', chrome.runtime.lastError);
-        reject(createPdfError(chrome.runtime.lastError.message, 'errorPdfDataUnavailable'));
-        return;
-      }
-      
-      if (!response) {
-        log('[PDF File Picker] No response from popup - popup may be closed');
-        reject(createPdfError('No response from popup. Please keep the extension popup open and try again.', 'errorPdfDataUnavailable'));
-        return;
-      }
-      
-      if (response.cancelled) {
-        log('[PDF File Picker] User cancelled file selection in popup');
-        resolve(null);
-        return;
-      }
-      
-      if (response.success) {
-        if (response.pdfData) {
-          // Convert base64 to ArrayBuffer
-          const binaryString = atob(response.pdfData);
-          const bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-          }
-          const arrayBuffer = bytes.buffer;
-          
-          log('[PDF File Picker] PDF file selected and received from popup', {
-            size: arrayBuffer.byteLength,
-            sizeMB: (arrayBuffer.byteLength / 1024 / 1024).toFixed(2)
-          });
-          
-          resolve(arrayBuffer);
-        } else {
-          log('[PDF File Picker] No PDF data in response');
-          resolve(null);
-        }
-      } else {
-        reject(createPdfError(response.error || 'Failed to select PDF file', response.translationKey || 'errorPdfDataUnavailable', response.translationParams || {}));
-      }
-    });
   });
 }
 

@@ -7,7 +7,6 @@ import { cleanHeadingText, stripObjMarkers, normalizeHeadingForDedup, isRealHead
 import { compileClassExclusions, isIcon, isExcluded, isNavigationParagraph, readControlLabelIds, shouldSkipStronglyExcluded, isSubscriptionFormContent, semanticClassNames } from './filters.js';
 import { extractBestImageUrl, isCollapsedImageLayer, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems } from './images.js';
 import { getOriginalTextIfTranslated } from './translate.js';
-import { pushDebugLog, incrementContentType } from './debug.js';
 import { serializeReadingHtml, encodeOriginalText, preserveClonedMathInputs, preserveRangeMathInputs } from './inline-content.js';
 import { CANDIDATE_SELECTOR } from './constants.js';
 import { isDocumentHeadline, isReadingOwned, isLayoutTable, isFlowContainer, isReferencedReadingAside } from './reading-context.js';
@@ -357,7 +356,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
         consumed.add(slot);
         for (const child of slot.querySelectorAll('*')) consumed.add(child);
       }
-      incrementContentType(state.debugInfo, 'code');
       processedCount++;
     }
     if (emittedShadowCode) continue;
@@ -389,7 +387,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       }
       content.push(...graphicReferences(element, state, constants, win, baseUrl));
       for (const child of Array.from(element.querySelectorAll('*'))) consumed.add(child);
-      incrementContentType(state.debugInfo, graphic?.type === 'image' ? 'image' : 'paragraph');
       processedCount++;
       continue;
     }
@@ -408,7 +405,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
           html: container.tagName === 'DT' ? `<strong>${html}</strong>` : html,
           ...(container.id && !content.some(item => item.id === container.id) ? { id: container.id } : {}) });
         for (const child of owned || []) consumed.add(child);
-        incrementContentType(state.debugInfo, 'paragraph');
         processedCount++;
       continue;
     }
@@ -435,7 +431,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
           if (state.processedImages.size < 1000) state.processedImages.add(key);
         }
         content.push(element.id && item.type !== 'image' ? { ...item, id: element.id } : item);
-        incrementContentType(state.debugInfo, item.type);
         processedCount++;
       }
     } else if (tagName.match(/^h[1-6]$/)) {
@@ -450,7 +445,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       const item = handleHeading(element, state, constants);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'heading');
         processedCount++;
       } else {
         // Log why heading was rejected by handleHeading
@@ -465,7 +459,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
         if (tagName === 'figcaption') {
           for (const child of element.querySelectorAll('*')) consumed.add(child);
         }
-        incrementContentType(state.debugInfo, 'paragraph');
         processedCount++;
       } else {
         skippedCount++;
@@ -477,7 +470,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
           serializeReadingHtml(cloneFigureText(element), state.selectionExclusions, state.referenceRoots);
         if (html) {
           content.push({ type: 'paragraph', text: html, html });
-          incrementContentType(state.debugInfo, 'paragraph');
           processedCount++;
         }
         if (originalText) {
@@ -508,7 +500,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
           for (const child of Array.from(caption.querySelectorAll('*'))) consumed.add(child);
         }
         content.push(...images);
-        for (const _image of images) incrementContentType(state.debugInfo, 'image');
         processedCount += images.length;
       } else skippedCount++;
       continue;
@@ -516,7 +507,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       const item = handleImg(win, element, state, constants, baseUrl);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'image');
         processedCount++;
       } else {
         skippedCount++;
@@ -525,7 +515,6 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       const item = handleBlockquote(unit, state.selectionExclusions, state.referenceRoots);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'quote');
         processedCount++;
       }
     } else if (tagName === 'pre' || tagName === 'code') {
@@ -537,14 +526,12 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       const item = handleCode(element);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'code');
         processedCount++;
       }
     } else if (tagName === 'ul' || tagName === 'ol') {
       const item = handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'list');
         processedCount++;
       }
     } else if (tagName === 'table') {
@@ -557,14 +544,12 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       const item = handleTable(unit, state.selectionExclusions, state.referenceRoots, sourceCells);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'table');
         processedCount++;
       }
     } else if (isFlowContainer(element) || state.explicitFlowRoots?.has(element)) {
       const item = handleDiv(element, state, constants);
       if (item) {
         content.push(item);
-        incrementContentType(state.debugInfo, 'paragraph');
         processedCount++;
       } else {
         skippedCount++;
@@ -674,9 +659,8 @@ export function handleHeading(element, state, constants) {
     return null;
   }
   
-  // Skip related articles section
   const parent = element.parentElement;
-  if (parent) {
+  if (parent && !readingOwned) {
     const parentClass = String(parent.className || '').toLowerCase();
     const parentId = (parent.id || '').toLowerCase();
     if (parentClass.includes('related') || parentId.includes('related')) {

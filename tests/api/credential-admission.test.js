@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callAI, callAIWithImage, callAIWithImageAndHistory } from '../../scripts/api/index.js';
+import { translateImageWithGemini } from '../../scripts/api/gemini.js';
 import { detectContentLanguage } from '../../scripts/translation/detection.js';
 import { translateBatch, translateText } from '../../scripts/translation/text.js';
 
@@ -13,6 +14,7 @@ describe('request credential admission', () => {
     ['text', () => callAI('', 'Sample', 'ENC:synthetic', 'gpt-6.1-sol', false, { provider: 'openai' })],
     ['image', () => callAIWithImage('', 'Sample', 'data:image/png;base64,c2FtcGxl', 'ENC:synthetic', 'gpt-6.1-sol', false, { provider: 'openai' })],
     ['history', () => callAIWithImageAndHistory('', 'Sample', 'data:image/png;base64,c2FtcGxl', [], 'ENC:synthetic', 'gpt-6.1-sol', false, { provider: 'openai' })],
+    ['Gemini image translation', () => translateImageWithGemini('data:image/png;base64,c2FtcGxl', 'French', 'ENC:synthetic')],
     ['language detection', () => detectContentLanguage([{ type: 'paragraph', text: 'Source reading' }], 'ENC:synthetic', 'gpt-6.1-sol', { provider: 'openai' })],
     ['translation', () => translateText('Source reading', 'French', 'ENC:synthetic', 'gpt-6.1-sol', { provider: 'openai' })],
     ['batch translation', () => translateBatch(['Source A', 'Source B'], 'French', 'ENC:synthetic', 'gpt-6.1-sol', { provider: 'openai' })]

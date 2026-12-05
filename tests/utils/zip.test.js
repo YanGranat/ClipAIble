@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { inflateRawSync } from 'node:zlib';
-import JSZip from '../../lib/jszip-wrapper.js';
+import ZipWriter from '../../lib/zip-writer.js';
 
 function entries(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -38,7 +38,7 @@ function entries(bytes) {
 }
 
 it('writes real raw DEFLATE entries while keeping the EPUB mimetype first and stored', async () => {
-  const zip = new JSZip();
+  const zip = new ZipWriter();
   const text = 'Independent text with repeated measurements. '.repeat(300);
   zip.file('OEBPS/chapter.xhtml', text);
   zip.file('mimetype', 'application/epub+zip');
@@ -54,7 +54,7 @@ it('writes real raw DEFLATE entries while keeping the EPUB mimetype first and st
 });
 
 it('writes the standard CRC vector and empty files without losing binary view offsets', async () => {
-  const zip = new JSZip();
+  const zip = new ZipWriter();
   zip.file('crc.txt', '123456789');
   zip.file('empty.txt', '');
   zip.file('view.bin', new Uint8Array([99, 1, 2, 3, 99]).subarray(1, 4));
@@ -67,8 +67,17 @@ it('writes the standard CRC vector and empty files without losing binary view of
   expect(files[3].data).toEqual(new Uint8Array([1, 2, 3]));
 });
 
+it('writes the same entry bytes to a Blob and a byte array', async () => {
+  const zip = new ZipWriter().file('mimetype', 'application/epub+zip')
+    .file('OEBPS/content.xhtml', '<p>All seven sections are present.</p>');
+  const options = { compression: 'DEFLATE' };
+  const blob = await zip.generateAsync({ ...options, type: 'blob', mimeType: 'application/epub+zip' });
+  expect(blob.type).toBe('application/epub+zip');
+  expect(new Uint8Array(await blob.arrayBuffer())).toEqual(await zip.generateAsync(options));
+});
+
 it('supports per-file compression without retaining a previous generation setting', async () => {
-  const zip = new JSZip();
+  const zip = new ZipWriter();
   zip.file('compressed.txt', 'Repeated text. '.repeat(20), { compression: 'DEFLATE' });
   zip.file('default.txt', 'Ordinary text');
   expect(entries(await zip.generateAsync()).map(file => file.method)).toEqual([8, 0]);
@@ -77,7 +86,7 @@ it('supports per-file compression without retaining a previous generation settin
 });
 
 it('rejects unsupported content and compression instead of writing an empty or mislabeled entry', async () => {
-  expect(() => new JSZip().file('entry', {})).toThrow(TypeError);
-  const zip = new JSZip().file('entry', 'content', { compression: 'UNKNOWN' });
+  expect(() => new ZipWriter().file('entry', {})).toThrow(TypeError);
+  const zip = new ZipWriter().file('entry', 'content', { compression: 'UNKNOWN' });
   await expect(zip.generateAsync()).rejects.toThrow('Unsupported ZIP compression');
 });

@@ -9,7 +9,6 @@ vi.mock('../../scripts/utils/error-handler.js', async importOriginal => ({ ...(a
 vi.mock('../../scripts/state/processing.js', () => ({ getProcessingState: () => ({ isProcessing: true }), setError: vi.fn() }));
 vi.mock('../../scripts/translation/index.js', () => ({ generateSummary: vi.fn(), generateKeyTheses: vi.fn() }));
 vi.mock('../../scripts/processing/pdf.js', () => ({ processPdfDocument: vi.fn() }));
-vi.mock('../../scripts/api/index.js', () => ({ getProviderFromModel: () => 'openai' }));
 vi.mock('../../scripts/utils/pdf.js', async importOriginal => ({ ...(await importOriginal()), getOriginalPdfUrl: vi.fn() }));
 vi.mock('../../scripts/locales.js', () => ({ getUILanguage: async () => 'en', tSync: key => key }));
 vi.mock('../../scripts/background/popup-connection.js', () => ({ isPopupOpen: () => true }));
@@ -36,7 +35,10 @@ it('shares one extraction between two explicitly requested generation kinds', as
   expect(extract).toHaveBeenCalledTimes(1);
   expect(stored).toMatchObject({ summary_generating: true, key_theses_generating: true });
   release(result);
-  await vi.waitFor(() => expect(stored).toMatchObject({ summary_text: 'Summary', key_theses_text: 'Theses', summary_generating: false, key_theses_generating: false }));
+  await vi.waitFor(() => expect(stored).toMatchObject({
+    summary_text: 'Summary', key_theses_text: 'Theses', summary_article_title: result.title, key_theses_article_title: result.title,
+    summary_generating: false, key_theses_generating: false
+  }));
   expect(generateSummary).toHaveBeenCalledTimes(1);
   expect(generateKeyTheses).toHaveBeenCalledTimes(1);
   expect(generateSummary.mock.calls[0][0]).toMatchObject({ provider: 'openrouter', contentItems: result.content });
@@ -92,6 +94,23 @@ it('returns pure extraction without starting generation', async () => {
   expect(respond).toHaveBeenCalledWith({ success: true, result });
   expect(generateSummary).not.toHaveBeenCalled();
   expect(generateKeyTheses).not.toHaveBeenCalled();
+});
+
+it('continues Automatic extraction from the live tab without a serialized HTML message', async () => {
+  const respond = vi.fn();
+  const extract = vi.fn().mockResolvedValue(result);
+  const live = { ...data, mode: 'automatic', html: '', tabId: 5, sourceHtmlLength: 10 * 1024 * 1024 };
+  handleExtractContentOnly({ data: live }, {}, respond, vi.fn(), vi.fn(), extract, vi.fn(), vi.fn());
+  await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ success: true, result }));
+  expect(extract).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ html: '', tabId: 5, sourceHtmlLength: live.sourceHtmlLength }));
+});
+
+it('reports that OCR requires a PDF without handing an HTML source to AI Extract', () => {
+  const respond = vi.fn();
+  const extract = vi.fn();
+  handleExtractContentOnly({ data: { ...data, mode: 'ocr', sourceContentType: 'text/html' } }, {}, respond, vi.fn(), extract, vi.fn(), vi.fn(), vi.fn());
+  expect(respond).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ translationKey: 'errorPdfOcrSource' }));
+  expect(extract).not.toHaveBeenCalled();
 });
 
 it('keeps independent extraction errors out of the current document state', async () => {

@@ -3,11 +3,11 @@ import { JSDOM } from 'jsdom';
 import { initOrchestration } from '../../scripts/background/orchestration.js';
 import { handleProcessArticle } from '../../scripts/message-handlers/processing.js';
 import { validateAndInitializeProcessing, handleStandardArticleProcessing, handleVideoPageProcessing } from '../../scripts/utils/processing/processing-helpers.js';
-import { checkCancellation, updateProgress, getUILanguageCached, handleTranslation, handleAbstractGeneration, detectEffectiveLanguage } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { checkCancellation, updateProgress, handleTranslation, handleAbstractGeneration, detectEffectiveLanguage } from '../../scripts/utils/processing/pipeline-helpers.js';
+import { getUILanguageCached } from '../../scripts/utils/ui-language.js';
 import { processWithoutAI, processWithSelectorMode, processWithExtractMode } from '../../scripts/processing/modes.js';
 import { processVideoPage } from '../../scripts/processing/video.js';
-import { getProcessingState, getProcessingRunId, startProcessing, resetState, cancelProcessing, setError, updateState, ERROR_CODES, PROCESSING_STAGES } from '../../scripts/state/processing.js';
-import { CONFIG } from '../../scripts/utils/config.js';
+import { getProcessingState, getProcessingRunId, startProcessing, resetState, cancelProcessing, setError, updateState, PROCESSING_STAGES } from '../../scripts/state/processing.js';
 import { tSync } from '../../scripts/locales.js';
 import { DocumentGeneratorFactory } from '../../scripts/generation/factory.js';
 
@@ -32,7 +32,7 @@ beforeEach(async () => {
   for (const process of [processWithoutAI, processWithSelectorMode, processWithExtractMode]) process.mockResolvedValue(structuredClone(content));
   generate = vi.spyOn(DocumentGeneratorFactory, 'generate').mockResolvedValue({ success: true });
   deps = {
-    log: vi.fn(), logWarn: vi.fn(), CONFIG, getProcessingState, setError, updateState, ERROR_CODES, PROCESSING_STAGES,
+    log: vi.fn(), logWarn: vi.fn(), setError, updateState, PROCESSING_STAGES,
     validateAndInitializeProcessing, handlePdfPageProcessing: vi.fn(async () => true), handleVideoPageProcessing: vi.fn(async () => true),
     handleStandardArticleProcessing, checkCancellation, updateProgress, getUILanguageCached, handleTranslation, handleAbstractGeneration,
     detectEffectiveLanguage, translateContent: vi.fn(async result => result), translateImages: vi.fn(async items => items),

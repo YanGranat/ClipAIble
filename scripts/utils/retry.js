@@ -1,6 +1,6 @@
 // @ts-check
 import { CONFIG } from './config.js';
-import { createApiError } from '../api/http-errors.js';
+import { createApiError, getErrorHttpStatus, isNetworkFailure } from '../api/http-errors.js';
 
 const exhaustedErrors = new WeakSet();
 const terminalCodes = new Set(['AI_RESPONSE_TRUNCATED', 'AI_RESPONSE_REFUSED', 'AI_RESPONSE_INCOMPLETE', 'AI_TRANSLATION_INVALID']);
@@ -25,10 +25,9 @@ function terminal(error) {
 function defaultRetry(error, statuses) {
   if (terminal(error)) return false;
   if (error?.retryable === true) return true;
-  const status = error?.status || error?.statusCode || error?.response?.status;
+  const status = getErrorHttpStatus(error);
   if (status) return statuses.includes(status);
-  return CONFIG.RETRY_NETWORK_ERRORS && (error instanceof TypeError || error?.name === 'NetworkError' ||
-    ['ECONNRESET', 'ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error?.code));
+  return CONFIG.RETRY_NETWORK_ERRORS && isNetworkFailure(error);
 }
 function exhaust(error) {
   if (error && typeof error === 'object') {
@@ -38,29 +37,24 @@ function exhaust(error) {
   return error;
 }
 /** One cancellable wait owns its timer and abort listener. */
-function waitFor(ms, options) {
+function waitFor(ms, signal) {
   return new Promise((resolve, reject) => {
-    let done = false, checking = false;
-    const finish = error => {
-      if (done) return;
-      done = true;
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve(undefined);
+    }, ms);
+    const abort = () => {
       clearTimeout(timer);
-      clearInterval(poll);
-      options.signal?.removeEventListener('abort', abort);
-      error ? reject(error) : resolve();
+      reject(abortError(signal));
     };
-    const abort = () => finish(abortError(options.signal));
-    const timer = setTimeout(() => finish(), ms);
-    const poll = options.checkCancelled ? setInterval(async () => {
-      if (checking || done) return;
-      checking = true;
-      try { await checkActive(options); } catch (error) { finish(error); }
-      finally { checking = false; }
-    }, 50) : undefined;
-    options.signal?.addEventListener('abort', abort, { once: true });
-    if (options.signal?.aborted) abort();
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) {
+      signal.removeEventListener('abort', abort);
+      abort();
+    }
   });
 }
+
 /**
  * A transport owns retries for its complete HTTP response, within one deadline.
  * @template T
@@ -120,7 +114,7 @@ export async function callWithRetry(fn, options = {}) {
           delay = Math.max(0, Math.floor(delay));
           if (delay > maximumDelay || delay >= deadline - Date.now()) throw exhaust(error);
           options.onRetry?.(attempt + 1, delay);
-          await waitFor(delay, { signal: controller.signal, checkCancelled: options.checkCancelled });
+          await waitFor(delay, controller.signal);
         }
       }
     })();

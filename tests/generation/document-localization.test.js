@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { inflateRawSync } from 'node:zlib';
 import { buildHtmlForPdf } from '../../scripts/generation/html-builder.js';
-import { getDocumentLanguageTag, getLocaleFromLanguage, PDF_LOCALIZATION } from '../../scripts/utils/config.js';
+import { formatDateForDisplay, getDocumentLocalization, getDocumentLanguageTag, getLocaleFromLanguage, PDF_LOCALIZATION } from '../../scripts/utils/config.js';
 import { generateEpub } from '../../scripts/generation/epub.js';
 import { generateFb2 } from '../../scripts/generation/fb2.js';
 
@@ -49,6 +49,20 @@ describe('document language and metadata', () => {
   it('uses natural Ukrainian and Russian abstract headings', () => {
     expect(PDF_LOCALIZATION.ru.abstract).toBe('Краткое содержание');
     expect(PDF_LOCALIZATION.ua.abstract).toBe('Стислий виклад');
+  });
+
+  it.each(['uk', 'ua', 'uk-UA', 'ua_UA'])('uses the same Ukrainian metadata and word forms for %s', language => {
+    expect(getDocumentLocalization(language)).toBe(PDF_LOCALIZATION.ua);
+    expect(getLocaleFromLanguage(language)).toBe('uk-UA');
+    expect(formatDateForDisplay('2026-04-04', language)).toContain('квітня');
+    expect(build('слово '.repeat(21), language).querySelector('.word-count').textContent).toBe('21 слово');
+  });
+
+  it('preserves regional formatting and resolves document labels through the primary language', () => {
+    expect(getDocumentLocalization('fr-CA')).toBe(PDF_LOCALIZATION.fr);
+    expect(getLocaleFromLanguage('pt_BR')).toBe('pt-BR');
+    expect(formatDateForDisplay('2026-04-04', 'pt_BR')).toContain('abril');
+    expect(formatDateForDisplay('2026-04-04', 'invalid_locale_')).toBe('April 4, 2026');
   });
 
   it.each([['zh','猫和狗','3 词'],['ja','猫と犬','3 語'],['zh','English 猫和狗','4 词'],['zh','mother-in-law猫','2 词'],['ja','スーパー','1 語'],['ja','か\u3099','1 語'],['zh','猫，😀狗','2 词'],['en','mother-in-law co-operate 42','3 words'],['invalid locale','猫和狗','3 words'],['__proto__','猫和狗','3 words'],['constructor','猫和狗','3 words']])('counts %s content without losing its word boundaries', (language,text,expected) => {

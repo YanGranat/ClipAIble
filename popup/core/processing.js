@@ -6,14 +6,14 @@ import { isValidProcessingRunId, getProcessingPhase } from '../../scripts/state/
 import { DEFAULT_ELEVENLABS_TTS_MODEL } from '../../scripts/api/tts-catalog.js';
 import { t, tSync } from '../../scripts/locales.js';
 import { getUserFriendlyError, getUserFriendlyErrorDescriptor, createUserFriendlyError } from '../../scripts/utils/error-messages.js';
-import { isChromePdfViewer, isDirectLocalPdf, isPdfTabWithoutContent } from '../../scripts/utils/pdf.js';
-import { getExportPageIssue, getExportSelectionIssue, inspectExportRequirements, readExportOptions } from './export-readiness.js';
+import { captureExportSource } from '../../scripts/extraction/export-source.js';
+import { getActiveExportTab, getExportPageIssue, getExportSelectionIssue, inspectExportRequirements, readExportCredentials, readExportOptions } from './export-readiness.js';
 import { readOpenRouterSpeechControls } from '../settings/openrouter-speech.js';
 
 /**
  * Initialize processing module
  * @param {Object} deps - Dependencies
- * @param {Record<string, HTMLElement|null> & Partial<Record<'apiProviderSelect'|'mainFormatSelect'|'outputFormat'|'imageTranslationProvider'|'geminiImageModel'|'qwenModel'|'qwenRegion'|'audioProvider'|'languageSelect'|'modeSelect', HTMLSelectElement>> & Partial<Record<'qwenWorkspaceId'|'generateAbstract'|'translateImages', HTMLInputElement>>} deps.elements - DOM elements
+ * @param {Record<string, HTMLElement|null> & Partial<Record<'apiProviderSelect'|'mainFormatSelect'|'imageTranslationProvider'|'geminiImageModel'|'qwenModel'|'qwenRegion'|'audioProvider'|'languageSelect'|'modeSelect', HTMLSelectElement>> & Partial<Record<'qwenWorkspaceId'|'generateAbstract'|'translateImages', HTMLInputElement>>} deps.elements - DOM elements
  * @param {typeof import('../../scripts/locales.js').t} deps.t - Translation function
  * @param {function(...*): void} deps.logError - Error logging function
  * @param {function(...*): void} deps.log - Log function
@@ -31,7 +31,6 @@ import { readOpenRouterSpeechControls } from '../settings/openrouter-speech.js';
  * @param {() => void} [deps.notePreparation] - Own popup status until worker admission
  * @param {(failed: boolean) => void} [deps.finishPreparation] - Return status ownership after a local attempt
  * @param {Object} deps.stateRefs - State references object
- * @param {import('../../scripts/types.js').SettingsModule} [deps.settingsModule] - Settings module (optional, for getVoiceIdByIndex)
  * @returns {Object} Processing functions (handleSavePdf, handleCancel, handleGenerateSummary, etc.)
  */
 export function initProcessing(deps) {
@@ -54,8 +53,7 @@ export function initProcessing(deps) {
     noteProcessingAdmission,
     notePreparation,
     finishPreparation,
-    stateRefs,
-    settingsModule
+    stateRefs
   } = deps;
 
   let cancellingRunId = null;
@@ -221,27 +219,53 @@ export function initProcessing(deps) {
     return 'scriptExecutionFailed';
   }
 
-  function sourcePageChanged() {
-    return Object.assign(new Error('The page changed before its content could be captured.'), {
-      translationKey: 'errorSourcePageChanged', translationParams: {}
-    });
-  }
-
   // Handle the document save action.
   async function handleSavePdf() {
     const attempt = ++latestSaveAttempt;
-    const settings = Object.fromEntries(Object.entries(elements).map(([key, element]) => {
-      if (!element || !('value' in element)) return [key, null];
-      const input = /** @type {HTMLInputElement & HTMLSelectElement} */ (element);
-      return [key, { value: input.value, checked: input.checked, disabled: input.disabled,
-        dataset: { ...input.dataset }, selectedIndex: input.selectedIndex,
-        options: input.options ? Array.from(input.options, option => ({ value: option.value,
-          textContent: option.textContent, dataset: { ...option.dataset }, disabled: option.disabled ||
-            (option.parentElement?.tagName === 'OPTGROUP' && /** @type {HTMLOptGroupElement} */ (option.parentElement).disabled) })) : [] }];
-    }));
-    const options = readExportOptions(settings, getProviderFromModel, settingsModule?.getVoiceIdByIndex);
+    const options = readExportOptions(elements, getProviderFromModel);
     const { provider, model, mode, outputFormat, language, generateAbstract, translateImages,
       imageTranslationProvider, geminiImageModel, audioProvider, audioVoice } = options;
+    const inputs = readExportCredentials(elements);
+    const settings = /** @type {Record<string, HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement>} */ (elements);
+    const documentOptions = {
+      ...(mode === 'ocr' ? { ocrLanguage: settings.pdfOcrLanguage?.value } : {}),
+      useCache: settings.useCache?.checked ?? false,
+      generateToc: settings.generateToc?.checked ?? false,
+      pageMode: settings.pageMode?.value ?? 'single',
+      fontFamily: settings.fontFamily?.value ?? 'Arial',
+      fontSize: settings.fontSize?.value ?? '12pt',
+      bgColor: settings.bgColor?.value ?? '#ffffff',
+      textColor: settings.textColor?.value ?? '#000000',
+      headingColor: settings.headingColor?.value ?? '#000000',
+      linkColor: settings.linkColor?.value ?? '#0066cc',
+      stylePreset: settings.stylePreset?.value ?? 'dark'
+    };
+    const audioOptions = outputFormat === 'audio' ? {
+      audioProvider,
+      audioVoice,
+      audioSpeed: parseFloat(settings.audioSpeed?.value ?? '1.0'),
+      audioFormat: 'mp3',
+      elevenlabsApiKey: options.elevenlabsApiKey,
+      elevenlabsModel: settings.elevenlabsModel?.value ?? DEFAULT_ELEVENLABS_TTS_MODEL,
+      elevenlabsFormat: settings.elevenlabsFormat?.value ?? 'mp3_44100_192',
+      elevenlabsStability: parseFloat(settings.elevenlabsStability?.value ?? '0.5'),
+      elevenlabsSimilarity: parseFloat(settings.elevenlabsSimilarity?.value ?? '0.75'),
+      elevenlabsStyle: parseFloat(settings.elevenlabsStyle?.value ?? '0'),
+      elevenlabsSpeakerBoost: settings.elevenlabsSpeakerBoost?.checked ?? true,
+      openaiInstructions: settings.openaiInstructions?.value.trim() ?? null,
+      googleTtsModel: options.googleTtsModel,
+      googleTtsVoice: options.googleTtsVoice,
+      googleTtsPrompt: settings.googleTtsPrompt?.value.trim() ?? null,
+      respeecherTemperature: parseFloat(settings.respeecherTemperature?.value ?? '1.0'),
+      respeecherRepetitionPenalty: parseFloat(settings.respeecherRepetitionPenalty?.value ?? '1.0'),
+      respeecherTopP: parseFloat(settings.respeecherTopP?.value ?? '1.0'),
+      googleTtsApiKey: options.googleTtsApiKey,
+      qwenApiKey: options.qwenApiKey,
+      qwenModel: options.qwenModel,
+      qwenWorkspaceId: options.qwenWorkspaceId,
+      qwenRegion: options.qwenRegion,
+      respeecherApiKey: options.respeecherApiKey
+    } : null;
     const openrouterTtsOptions = outputFormat === 'audio' && audioProvider === 'openrouter'
       ? readOpenRouterSpeechControls(elements, options.openrouterTtsModel, options.openrouterTtsVoice) : undefined;
     let preparing = false;
@@ -261,12 +285,12 @@ export function initProcessing(deps) {
       };
       const selectionIssue = getExportSelectionIssue(options);
       if (selectionIssue) await failIf(selectionIssue);
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = await getActiveExportTab();
       if (!currentProvider()) return;
       const pageIssue = getExportPageIssue(tab);
       if (pageIssue) await failIf(pageIssue);
       const { issue, apiKey, imageApiKey, openrouterTtsApiKey, audioPreparationPrompt } =
-        await inspectExportRequirements(options, settings, decryptApiKey, t, tab.url);
+        await inspectExportRequirements(options, inputs, decryptApiKey, t, tab.url);
       if (!currentProvider()) return;
       if (issue) await failIf(issue);
 
@@ -287,278 +311,42 @@ export function initProcessing(deps) {
         /** @type {HTMLButtonElement} */ (elements.savePdfBtn).disabled = true;
       }
 
-      log('=== handleSavePdf: Waiting 500ms for dynamic content ===', {
-        timestamp: Date.now()
-      });
-
-      // Wait a bit for dynamic content to load (Notion, React apps, etc.)
-      await new Promise(resolve => setTimeout(resolve, 500));
-      
-      // Try to get HTML via content script message first (faster and more reliable)
-      let pageData = null;
-      if (isDirectLocalPdf(tab.url) || isChromePdfViewer(tab.url)) {
-        const currentTab = await chrome.tabs.get(tab.id);
-        if (currentTab.url !== tab.url) throw sourcePageChanged();
-        // PDF processing acquires its own bytes, including file selection when needed.
-        pageData = { html: '', images: [], url: tab.url, title: tab.title || '', sourceContentType: 'application/pdf' };
-      }
-      if (!pageData) {
-        try {
-          log('=== handleSavePdf: Trying to get HTML via content script message ===', {
-            tabId: tab.id,
-            timestamp: Date.now()
-          });
-
-          const contentResponse = await chrome.tabs.sendMessage(tab.id, { action: 'extractContent' });
-          if (contentResponse && contentResponse.html) {
-            log('=== handleSavePdf: Got HTML via content script ===', {
-              htmlLength: contentResponse.html?.length || 0,
-              timestamp: Date.now()
-            });
-            pageData = contentResponse;
-          }
-        } catch (contentError) {
-          log('=== handleSavePdf: Content script not available, will use executeScript ===', {
-            error: contentError?.message,
-            timestamp: Date.now()
-          });
-        }
-      }
-
-      // If content script didn't work, use executeScript
-      if (!pageData) {
-        log('=== handleSavePdf: About to execute extractPageContent script ===', {
-          tabId: tab.id,
-          timestamp: Date.now()
-        });
-
-        // Inject content script and get page HTML with timeout
-        // Use inline function to ensure proper serialization
-        let htmlResult, captureError;
-        try {
-          let timeoutId = null;
-          const timeoutPromise = new Promise((_, reject) => {
-            // Timeout error will be converted to user-friendly message in catch block
-            timeoutId = setTimeout(() => reject(new Error('extractPageContent timeout after 5 seconds')), 5000);
-          });
-          
-          const scriptPromise = chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            args: [mode === 'extract'],
-            func: function(useDocumentTitle) {
-              try {
-                // Always use full HTML - let AI figure out what's important
-                const html = document.documentElement.outerHTML;
-                
-                // Get title from various sources
-                let pageTitle = document.title.trim();
-                const h1 = useDocumentTitle && pageTitle ? null : document.querySelector('h1');
-                if (h1) {
-                  // Clean title from Wikipedia edit section spans
-                  const titleMain = h1.querySelector('.mw-page-title-main');
-                  if (titleMain) {
-                    pageTitle = titleMain.textContent.trim();
-                  } else {
-                    const clone = /** @type {Element} */ (h1.cloneNode(true));
-                    clone.querySelectorAll('.mw-editsection, [class*="edit-section"], [class*="editsection"]').forEach(el => el.remove());
-                    const cleanTitle = clone.textContent.trim();
-                    if (cleanTitle) pageTitle = cleanTitle;
-                  }
-                }
-                
-                const images = Array.from(document.querySelectorAll('img')).map(img => ({
-                  src: img.src,
-                  alt: img.alt || '',
-                  width: img.naturalWidth,
-                  height: img.naturalHeight
-                }));
-
-                return {
-                  html: html,
-                  sourceContentType: document.contentType,
-                  images: images,
-                  url: window.location.href,
-                  title: pageTitle
-                };
-              } catch (e) {
-                return {
-                  html: '',
-                  images: [],
-                  url: window.location.href,
-                  title: document.title,
-                  sourceContentType: document.contentType,
-                  error: e.message
-                };
-              }
-            }
-          });
-          
-          try {
-            htmlResult = await Promise.race([scriptPromise, timeoutPromise]);
-            // Clear timeout if script completed successfully
-            if (timeoutId) {
-              clearTimeout(timeoutId);
-              timeoutId = null;
-            }
-          } catch (error) {
-            // Clear timeout on error too
-            if (timeoutId) {
-              clearTimeout(timeoutId);
-              timeoutId = null;
-            }
-            throw error;
-          }
-          
-          log('=== handleSavePdf: extractPageContent script executed ===', {
-            hasResult: !!htmlResult,
-            hasFirstResult: !!htmlResult?.[0],
-            timestamp: Date.now()
-          });
-          
-          if (htmlResult && htmlResult[0]?.result) {
-            pageData = htmlResult[0].result;
-          }
-        } catch (scriptError) {
-          captureError = scriptError;
-        }
-        if (!pageData?.sourceContentType && !pageData?.html && await isPdfTabWithoutContent(tab)) {
-          const currentTab = await chrome.tabs.get(tab.id);
-          if (currentTab.url !== tab.url) throw sourcePageChanged();
-          pageData = { html: '', images: [], url: tab.url, title: tab.title || '', sourceContentType: 'application/pdf' };
-        } else if (captureError) {
-          logError('=== handleSavePdf: extractPageContent script FAILED ===', {
-            error: captureError?.message || String(captureError),
-            errorStack: captureError?.stack,
-            tabId: tab.id,
-            chromeRuntimeLastError: chrome.runtime.lastError?.message,
-            timestamp: Date.now()
-          });
-          const friendly = await createUserFriendlyError('scriptExecutionFailed', { error: captureError });
-          throw Object.assign(new Error(friendly.message), friendly);
-        }
-      }
-      
-      if (!pageData?.html && pageData?.sourceContentType !== 'application/pdf') {
-        const friendly = await createUserFriendlyError('noContentExtracted', {
-          error: { message: 'No HTML data received from page' }
-        });
-        throw Object.assign(new Error(friendly.message), friendly);
-      }
-
-      log('=== handleSavePdf: Page data extracted ===', {
-        hasPageData: !!pageData,
-        hasHtml: !!pageData?.html,
-        htmlLength: pageData?.html?.length || 0,
-        url: pageData?.url,
-        title: pageData?.title,
-        tabUrl: tab.url,
-        urlsMatch: pageData?.url === tab.url,
-        timestamp: Date.now()
-      });
-      
-      if (pageData.metadata && !pageData.url) {
-        pageData.url = pageData.metadata.url;
-        if (pageData.metadata.title) pageData.title = pageData.metadata.title;
-      }
-      const actualUrl = pageData.url || pageData.metadata?.url;
-      if (!actualUrl) {
-        log('handleSavePdf: pageNotReady - no URL in page data', { hasPageData: !!pageData, pageDataKeys: pageData ? Object.keys(pageData) : [], hasMetadata: !!pageData?.metadata, metadataKeys: pageData?.metadata ? Object.keys(pageData.metadata) : [] });
-        const friendly = await createUserFriendlyError('pageNotReady', {
-          error: { message: 'No page URL found' }
-        });
-        throw Object.assign(new Error(friendly.message), friendly);
-      }
-      
-      if (!isChromePdfViewer(actualUrl) && /^(?:chrome|chrome-extension|edge|about):/.test(actualUrl)) {
-        log('handleSavePdf: pageNotReady - actual URL is restricted', { actualUrl });
-        const friendly = await createUserFriendlyError('pageNotReady', {
-          blockedPage: true,
-          error: { message: 'Cannot extract content from browser internal pages' }
-        });
-        throw Object.assign(new Error(friendly.message), friendly);
-      }
-      
-      if (tab.url && actualUrl !== tab.url) {
-        throw sourcePageChanged();
-      }
-
-      log('=== handleSavePdf: About to send processArticle message ===', {
-        mode,
-        outputFormat,
-        hasApiKey: !!apiKey,
-        hasTabId: !!tab.id,
-        tabId: tab.id,
-        timestamp: Date.now()
-      });
+      // AI snapshots keep their existing settling window. Automatic waits in the live extractor.
+      if (mode === 'selector' || mode === 'extract') await new Promise(resolve => setTimeout(resolve, 500));
+      const source = await captureExportSource(tab, mode);
 
       if (!currentProvider()) return;
       const response = await chrome.runtime.sendMessage({
         action: 'processArticle',
         data: {
           // Automatic extraction reads the live tab; PDF processing acquires its own file bytes.
-          html: mode === 'automatic' ? '' : pageData.html,
-          ...(mode === 'automatic' ? { sourceHtmlLength: pageData.html?.length ?? 0 } : {}),
-          sourceContentType: pageData.sourceContentType,
-          url: actualUrl,
-          title: pageData.title || tab.title,
-          apiKey: apiKey,
-          provider: provider,
+          html: source.html ?? '',
+          ...(source.sourceHtmlLength === undefined ? {} : { sourceHtmlLength: source.sourceHtmlLength }),
+          sourceContentType: source.sourceContentType,
+          url: source.url,
+          title: source.title || tab.title,
+          apiKey,
+          provider,
           googleApiKey: imageTranslationProvider === 'gemini' ? imageApiKey : '',
           imageTranslationProvider,
           ...(translateImages && imageTranslationProvider === 'gemini' ? { geminiImageModel } : {}),
           ...(translateImages && imageTranslationProvider === 'openrouter' ? { openrouterImageModel: options.openrouterImageModel } : {}),
           imageApiKey,
-          model: model,
+          model,
           mode,
-          ...(mode === 'ocr' ? { ocrLanguage: settings.pdfOcrLanguage?.value } : {}),
-          useCache: settings.useCache ? settings.useCache.checked : false,
+          ...documentOptions,
           outputFormat,
-          generateToc: settings.generateToc ? settings.generateToc.checked : false,
           generateAbstract,
-          pageMode: settings.pageMode ? settings.pageMode.value : 'single',
           language,
-          translateImages: translateImages,
-          fontFamily: settings.fontFamily ? settings.fontFamily.value : 'Arial',
-          fontSize: settings.fontSize ? settings.fontSize.value : '12pt',
-          bgColor: settings.bgColor ? settings.bgColor.value : '#ffffff',
-          textColor: settings.textColor ? settings.textColor.value : '#000000',
-          headingColor: settings.headingColor ? settings.headingColor.value : '#000000',
-          linkColor: settings.linkColor ? settings.linkColor.value : '#0066cc',
-          stylePreset: settings.stylePreset ? settings.stylePreset.value : 'dark',
+          translateImages,
           tabId: tab.id,
-          // Narration settings are used only for audio exports.
-          ...(outputFormat === 'audio' ? {
-          audioProvider,
-          audioPreparationPrompt,
-          audioVoice,
-          audioSpeed: parseFloat(settings.audioSpeed ? settings.audioSpeed.value : '1.0'),
-          audioFormat: 'mp3',
-          elevenlabsApiKey: options.elevenlabsApiKey,
-          elevenlabsModel: settings.elevenlabsModel ? settings.elevenlabsModel.value : DEFAULT_ELEVENLABS_TTS_MODEL,
-          elevenlabsFormat: settings.elevenlabsFormat ? settings.elevenlabsFormat.value : 'mp3_44100_192',
-          elevenlabsStability: settings.elevenlabsStability ? parseFloat(settings.elevenlabsStability.value) : 0.5,
-          elevenlabsSimilarity: settings.elevenlabsSimilarity ? parseFloat(settings.elevenlabsSimilarity.value) : 0.75,
-          elevenlabsStyle: settings.elevenlabsStyle ? parseFloat(settings.elevenlabsStyle.value) : 0.0,
-          elevenlabsSpeakerBoost: settings.elevenlabsSpeakerBoost ? settings.elevenlabsSpeakerBoost.checked : true,
-          openaiInstructions: settings.openaiInstructions ? settings.openaiInstructions.value.trim() : null,
-          ...(audioProvider === 'openrouter' ? {
+          ...audioOptions,
+          ...(audioOptions ? { audioPreparationPrompt } : {}),
+          ...(audioOptions && audioProvider === 'openrouter' ? {
             openrouterTtsApiKey,
             openrouterTtsModel: options.openrouterTtsModel,
             openrouterTtsVoice: options.openrouterTtsVoice,
             openrouterTtsOptions
-          } : {}),
-          googleTtsModel: options.googleTtsModel,
-          googleTtsVoice: options.googleTtsVoice,
-          googleTtsPrompt: settings.googleTtsPrompt ? settings.googleTtsPrompt.value.trim() : null,
-          respeecherTemperature: settings.respeecherTemperature ? parseFloat(settings.respeecherTemperature.value) : 1.0,
-          respeecherRepetitionPenalty: settings.respeecherRepetitionPenalty ? parseFloat(settings.respeecherRepetitionPenalty.value) : 1.0,
-          respeecherTopP: settings.respeecherTopP ? parseFloat(settings.respeecherTopP.value) : 1.0,
-          googleTtsApiKey: options.googleTtsApiKey,
-          qwenApiKey: options.qwenApiKey,
-          qwenModel: options.qwenModel,
-          qwenWorkspaceId: options.qwenWorkspaceId,
-          qwenRegion: options.qwenRegion,
-          respeecherApiKey: options.respeecherApiKey
           } : {})
         }
       });
@@ -575,18 +363,6 @@ export function initProcessing(deps) {
         started: response?.started,
         timestamp: Date.now()
       });
-
-      if (chrome.runtime.lastError) {
-        logError('=== handleSavePdf: chrome.runtime.lastError after sendMessage ===', {
-          error: chrome.runtime.lastError.message,
-          timestamp: Date.now()
-        });
-        // Use user-friendly error message for communication failures
-        const friendly = await createUserFriendlyError('scriptExecutionFailed', {
-          error: { message: chrome.runtime.lastError?.message || 'Failed to communicate with background script' }
-        });
-        throw Object.assign(new Error(friendly.message), friendly);
-      }
 
       if (response?.started === false && response.busy === true && isValidProcessingRunId(response.activeRunId)) {
         if (attempt !== latestSaveAttempt) return;

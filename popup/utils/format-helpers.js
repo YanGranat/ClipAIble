@@ -1,15 +1,7 @@
 // @ts-check
 // Format helper functions for popup
 
-import { escapeHtml as escapeHtmlUtil } from '../../scripts/utils/html/html.js';
 import { getLocaleTag } from '../../scripts/locales.js';
-
-/**
- * Convert markdown to HTML
- * @param {string} markdown - Markdown text
- * @returns {string} HTML string
- */
-export { markdownToHtml } from '../../scripts/utils/html/html.js';
 
 /**
  * Format seconds to MM:SS
@@ -17,19 +9,10 @@ export { markdownToHtml } from '../../scripts/utils/html/html.js';
  * @returns {string} Formatted time string
  */
 export function formatTime(seconds) {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const elapsed = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const mins = Math.floor(elapsed / 60);
+  const secs = elapsed % 60;
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-}
-
-/**
- * Escape HTML to prevent XSS attacks
- * @deprecated Use escapeHtmlUtil from scripts/utils/html.js directly instead. This wrapper is kept for backward compatibility.
- * @param {string} text - Text to escape
- * @returns {string} Escaped HTML string
- */
-export function escapeHtml(text) {
-  return escapeHtmlUtil(text);
 }
 
 /**

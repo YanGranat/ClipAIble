@@ -19,6 +19,21 @@ const REQUEST_PARAMETERS = new Set([
   'size', 'quality', 'output_format', 'tools', 'n'
 ]);
 
+const NETWORK_CODES = new Set(['ECONNRESET', 'ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN']);
+
+/** @param {any} error @param {unknown} [fallback] */
+export function getErrorHttpStatus(error, fallback) {
+  const value = Number(error?.status ?? error?.statusCode ?? error?.response?.status ?? fallback);
+  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+}
+
+/** @param {any} error */
+export function isNetworkFailure(error) {
+  if (error?.code === 'network_error' || error?.name === 'NetworkError' || NETWORK_CODES.has(error?.code)) return true;
+  return error?.name === 'TypeError' &&
+    /^(failed to fetch|networkerror when attempting to fetch resource|network request failed|load failed)[.!]?$/i.test(error.message);
+}
+
 export function isApiBoundaryError(error) {
   return Boolean(error?.translationKey || error?.retryable === false || error?.retryExhausted ||
     ['AbortError', 'TimeoutError'].includes(error?.name));

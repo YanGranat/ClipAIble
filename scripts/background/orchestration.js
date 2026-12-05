@@ -1,4 +1,5 @@
 // @ts-check
+import { ERROR_CODES } from '../utils/error-codes.js';
 import { AUDIO_PREPARATION_PROMPT_KEY, loadPromptOverrides, readPromptOverrides } from '../settings/prompt-catalog.js';
 // Article processing orchestration for background service worker
 // Uses dependency injection pattern for better testability and modularity
@@ -20,7 +21,6 @@ export function initOrchestration(deps) {
     log,
     logWarn,
     setError,
-    ERROR_CODES,
     PROCESSING_STAGES,
     validateAndInitializeProcessing,
     handlePdfPageProcessing,
@@ -75,7 +75,6 @@ export function initOrchestration(deps) {
     return false;
   }
   if (isCancelled(data.processingRunId)) return false;
-  const processingStartTime = Date.now();
   
   log('Starting article processing', {
     mode: data.mode,
@@ -88,7 +87,6 @@ export function initOrchestration(deps) {
     htmlLength: data.html?.length || 0
   });
   
-  const processingStartTimeRef = { current: processingStartTime };
   
   // Check if this is a PDF page
   // Get tab URL to check for Chrome PDF viewer
@@ -130,8 +128,7 @@ export function initOrchestration(deps) {
       { ...data, url: pdfUrl },
       pdfUrl,
       stopKeepAlive,
-      continueProcessingPipeline,
-      processingStartTimeRef
+      continueProcessingPipeline
     );
   }
   
@@ -154,8 +151,7 @@ export function initOrchestration(deps) {
       data,
       videoInfo,
       stopKeepAlive,
-      continueProcessingPipeline,
-      processingStartTimeRef
+      continueProcessingPipeline
     );
   }
   
@@ -165,8 +161,7 @@ export function initOrchestration(deps) {
     data,
     stopKeepAlive,
     continueProcessingPipeline,
-    extractFromPageInlined,
-    processingStartTimeRef
+    extractFromPageInlined
   );
 }
 

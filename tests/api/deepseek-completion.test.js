@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callDeepSeekAPI, callDeepSeekAPIWithImage, callDeepSeekAPIWithImageAndHistory } from '../../scripts/api/deepseek.js';
+import { log, logDebug, logError, logWarn } from '../../scripts/utils/logging.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logDebug: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
 vi.mock('../../scripts/utils/retry.js', () => ({ callWithRetry: (operation, options = {}) => operation({ signal: new AbortController().signal, deadline: Date.now() + (options.timeoutMs ?? 600000) }) }));
-vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({ getUILanguageCached: async () => 'en' }));
+vi.mock('../../scripts/utils/ui-language.js', () => ({ getUILanguageCached: async () => 'en' }));
 vi.mock('../../scripts/locales.js', () => ({ tSync: key => key }));
 vi.mock('../../scripts/utils/error-handler.js', () => ({ handleError: async error => ({ message: error.message, userMessage: error.message }) }));
 
@@ -61,6 +62,50 @@ describe('DeepSeek response completion', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(stream)));
     await expect(textCall()).resolves.toBe('Complete.');
     expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not parse partial lines buffered after the terminal event', async () => {
+    const body = delta('Complete text.') + finish('stop') + 'data: [DONE]\n\ndata: {partial';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body)));
+    await expect(textCall()).resolves.toBe('Complete text.');
+  });
+
+  it('decodes data-only events split across UTF-8 and CRLF boundaries', async () => {
+    const body = ': heartbeat\r\ndata:{\r\ndata:"choices":[{"delta":{"content":"A café"}}]\r\ndata:}\r\n\r\ndata:[DONE]\r\n\r\n';
+    const bytes = new TextEncoder().encode(body);
+    const stream = new ReadableStream({ start(controller) {
+      for (let offset = 0; offset < bytes.length; offset++) controller.enqueue(bytes.subarray(offset, offset + 1));
+      controller.close();
+    } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream)));
+    await expect(textCall()).resolves.toBe('A café');
+  });
+
+  it('does not return a partial response followed by a provider error', async () => {
+    const body = delta('Partial answer.') + event({ error: { code: 503, message: 'Service unavailable' } }) + 'data: [DONE]\n\n';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body)));
+    await expect(textCall()).rejects.toMatchObject({ code: 'provider_error', status: 503, retryable: false });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('omits complete article text and malformed stream fragments from diagnostics', async () => {
+    const article = 'Sample article body marked for local comparison';
+    const badEvent = 'Sample malformed event marked for local comparison';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(delta(article) + finish('stop') + 'data: [DONE]\n\n'))
+      .mockResolvedValueOnce(new Response(delta(article) + 'data: ' + badEvent + '\n\n')));
+    await expect(textCall()).resolves.toBe(article);
+    await expect(textCall()).rejects.toThrow();
+    const captured = JSON.stringify([log, logDebug, logError, logWarn].flatMap(spy => spy.mock.calls));
+    expect(captured).not.toContain(article);
+    expect(captured).not.toContain(badEvent);
+  });
+
+  it('does not turn an incomplete JSON object into a generated result', async () => {
+    const invalid = '{"title":"Sample","opening":"Incomplete';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(delta(invalid) + finish('stop') + 'data: [DONE]\n\n'))
+      .mockResolvedValueOnce(reply(invalid)));
+    await expect(textCall(true)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a truncated nonstreaming JSON retry', async () => {

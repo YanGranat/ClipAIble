@@ -19,6 +19,7 @@ import { getGrokRequestConfig } from '../api/grok.js';
 import { getOpenRouterRequestConfig } from '../api/openrouter.js';
 import { imageToBase64 } from '../utils/images.js';
 import { decryptApiKey } from '../utils/encryption.js';
+import { isEncrypted, isMaskedKey } from '../utils/security/encryption.js';
 import { PROCESSING_STAGES } from '../state/processing.js';
 import { handleError } from '../utils/error-handler.js';
 import { checkCancellation } from '../utils/pipeline-helpers.js';
@@ -27,14 +28,30 @@ import { translateImageWithOpenAI } from '../api/openai-images.js';
 import { translateImageWithOpenRouter } from '../api/openrouter-images.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, IMAGE_TRANSLATION_PROVIDERS, OPENAI_IMAGE_DETECTION_MODEL, OPENROUTER_IMAGE_DETECTION_MODEL, getImageTranslationApiKey, supportsImageTranslation } from '../api/image-translation-catalog.js';
 
-const IMAGE_EDITORS = Object.freeze({
-  gemini: translateImageWithGemini, openai: translateImageWithOpenAI, openrouter: translateImageWithOpenRouter
+const IMAGE_ROUTES = Object.freeze({
+  gemini: { label: 'Google', edit: translateImageWithGemini, detectionModel: null },
+  openai: { label: 'OpenAI', edit: translateImageWithOpenAI, detectionModel: OPENAI_IMAGE_DETECTION_MODEL },
+  openrouter: { label: 'OpenRouter', edit: translateImageWithOpenRouter, detectionModel: OPENROUTER_IMAGE_DETECTION_MODEL }
 });
 
 async function checkImageOwner(options) {
   if (options.signal?.aborted) throw options.signal.reason;
   await options.checkCancelled?.();
   if (options.signal?.aborted) throw options.signal.reason;
+}
+
+async function readImageCredential(value, check, requiredError) {
+  const key = typeof value === 'string' ? value.trim() : '';
+  if (!key || isMaskedKey(key)) throw requiredError();
+
+  let plainKey = key;
+  try {
+    if (key.startsWith('ENC:') || isEncrypted(key)) plainKey = await decryptApiKey(key);
+  } finally {
+    await check();
+  }
+  if (!plainKey || plainKey.startsWith('ENC:') || isMaskedKey(plainKey)) throw requiredError();
+  return plainKey;
 }
 
 function requireDetectionResponse(response) {
@@ -252,38 +269,20 @@ export async function translateImages(content, sourceLang, targetLang, apiKey, g
   if (!IMAGE_TRANSLATION_PROVIDERS.includes(provider)) throw Object.assign(new Error('Unsupported image translation provider'), {
     translationKey: 'errorImageProviderUnsupported', translationParams: { provider: String(provider) }
   });
-  let decryptedApiKey = apiKey;
-  let editKey = getImageTranslationApiKey({ ...options, googleApiKey });
-  let detectionModel = model;
-  let detectionOptions = options;
-  if (provider === 'openai' || provider === 'openrouter') {
-    const providerLabel = provider === 'openai' ? 'OpenAI' : 'OpenRouter';
-    if (typeof editKey !== 'string' || !editKey.trim() || editKey.startsWith('****')) throw Object.assign(new Error('Image translation API key required'), {
-      translationKey: 'errorImageKeyRequired', translationParams: { provider: providerLabel }
-    });
-    if (editKey.startsWith('ENC:')) editKey = await decryptApiKey(editKey);
-    await check();
-    if (!editKey || editKey.startsWith('ENC:') || editKey.startsWith('****')) throw Object.assign(new Error('Image translation API key required'), {
-      translationKey: 'errorImageKeyRequired', translationParams: { provider: providerLabel }
-    });
-    decryptedApiKey = editKey;
-    detectionModel = provider === 'openai' ? OPENAI_IMAGE_DETECTION_MODEL : OPENROUTER_IMAGE_DETECTION_MODEL;
-    detectionOptions = { ...options, provider, imageDetail: 'high' };
-  } else {
-    try {
-      decryptedApiKey = await decryptApiKey(apiKey);
-    } catch (error) {
-      await check();
-      log('API key decryption failed for image detection, using as-is', error);
-    }
-    await check();
-    if (editKey) {
-      try { editKey = await decryptApiKey(editKey); }
-      catch (error) { await check(); log('Image API key decryption failed, using as-is', error); }
-      await check();
-    }
-    if (!editKey) return content;
-  }
+  const route = IMAGE_ROUTES[provider];
+  const usesArticleDetector = !route.detectionModel;
+  const storedEditKey = getImageTranslationApiKey({ ...options, googleApiKey });
+  if (usesArticleDetector && !storedEditKey) return content;
+  const editKey = await readImageCredential(storedEditKey, check, () => Object.assign(new Error('Image translation API key required'), {
+    translationKey: 'errorImageKeyRequired', translationParams: { provider: route.label }
+  }));
+  const detectionKey = usesArticleDetector
+    ? await readImageCredential(apiKey, check, () => Object.assign(new Error('Image detection API key required'), {
+      translationKey: 'errorNoApiKey', translationParams: {}
+    }))
+    : editKey;
+  const detectionModel = route.detectionModel || model;
+  const detectionOptions = usesArticleDetector ? options : { ...options, provider, imageDetail: 'high' };
   
   const imageIndices = [];
   for (let i = 0; i < content.length; i++) {
@@ -331,7 +330,7 @@ export async function translateImages(content, sourceLang, targetLang, apiKey, g
       }
       
       if (provider === 'openrouter') imageBase64 = readRasterDataUrl(imageBase64).dataUrl;
-      const needsTranslation = await detectImageText(imageBase64, langName, decryptedApiKey, detectionModel, detectionOptions);
+      const needsTranslation = await detectImageText(imageBase64, langName, detectionKey, detectionModel, detectionOptions);
       await check();
       
       if (!needsTranslation) {
@@ -351,7 +350,7 @@ export async function translateImages(content, sourceLang, targetLang, apiKey, g
         });
       }
       
-      const translatedImage = await IMAGE_EDITORS[provider](imageBase64, langName, editKey, options);
+      const translatedImage = await route.edit(imageBase64, langName, editKey, options);
       
       await check();
       if (translatedImage) {

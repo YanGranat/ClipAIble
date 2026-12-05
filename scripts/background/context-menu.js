@@ -1,339 +1,84 @@
 // @ts-check
-// Context menu and storage change handlers for background service worker
-// Uses dependency injection pattern for better testability and modularity
 
-import { validateDeps } from '../utils/di-validation.js';
+import { logError, logWarn } from '../utils/logging.js';
+import { tSync } from '../locales.js';
 
-/**
- * Initialize context menu module with dependencies
- * @param {import('../types.js').ContextMenuDeps} deps - Dependencies object
- * @returns {Object} Context menu functions
- */
-export function initContextMenu(deps) {
-  // CRITICAL: Validate DI dependencies to prevent runtime errors
-  validateDeps(deps, 'ContextMenuDeps', 'context-menu');
+const parentId = 'clipaible-save-as';
+const items = [
+  { id: 'save-as-pdf', label: 'saveAsPdf', format: 'pdf' },
+  { id: 'save-as-epub', label: 'saveAsEpub', format: 'epub' },
+  { id: 'save-as-fb2', label: 'saveAsFb2', format: 'fb2' },
+  { id: 'save-as-markdown', label: 'saveAsMarkdown', format: 'markdown' },
+  { id: 'save-as-audio', label: 'saveAsAudio', format: 'audio' }
+];
 
-  const {
-    log,
-    logError,
-    logWarn,
-    logDebug,
-    CONFIG,
-    handleError,
-    getUILanguage,
-    updateContextMenuWithLang,
-    handleQuickSave
-  } = deps;
-
-  // Format mapping for context menu items
-  const FORMAT_MENU_IDS = {
-    'save-as-pdf': 'pdf',
-    'save-as-epub': 'epub',
-    'save-as-fb2': 'fb2',
-    'save-as-markdown': 'markdown',
-    'save-as-audio': 'audio'
-  };
-
-  // Flag to prevent concurrent context menu updates
-  let isUpdatingContextMenu = false;
-  let contextMenuUpdatePending = false;
-
-  /**
-   * Create or update context menu with localization
-   * @returns {Promise<void>}
-   */
-  async function updateContextMenu() {
-    // Prevent concurrent calls
-    if (isUpdatingContextMenu) {
-      contextMenuUpdatePending = true;
-      return;
-    }
-    
-    isUpdatingContextMenu = true;
-    
-    try {
-      do {
-        contextMenuUpdatePending = false;
-        try {
-          const lang = await getUILanguage();
-          await updateContextMenuWithLang(lang);
-        } catch (error) {
-          logError('Failed to update context menu', error);
-        }
-      } while (contextMenuUpdatePending);
-    } finally {
-      isUpdatingContextMenu = false;
-    }
-  }
-
-  /**
-   * Cleanup stale audio files from storage (protection against SW restart)
-   * @returns {Promise<void>}
-   */
-  async function cleanupStaleAudio() {
-    try {
-      log('[ClipAIble Cleanup] Starting stale audio cleanup...');
-      const data = await chrome.storage.local.get(null);
-      const now = Date.now();
-      const toRemove = [];
-      const CLEANUP_THRESHOLD = CONFIG.AUDIO_CLEANUP_THRESHOLD_MS;
-      
-      Object.keys(data).forEach(key => {
-        if (key.startsWith('clipaible_audio_') && key.endsWith('_meta')) {
-          // This is a metadata key, check if it's stale
-          const meta = data[key];
-          if (meta && typeof meta === 'object' && 'timestamp' in meta && typeof meta.timestamp === 'number') {
-            if ((now - meta.timestamp) > CLEANUP_THRESHOLD) {
-              // Extract base storage key (remove _meta suffix)
-              const baseKey = key.replace('_meta', '');
-              toRemove.push(key, baseKey);
-              log('[ClipAIble Cleanup] Found stale audio', {
-                baseKey,
-                age: now - meta.timestamp,
-                size: 'size' in meta && typeof meta.size === 'number' ? meta.size : undefined
-              });
-            }
-          }
-        } else if (key.startsWith('clipaible_audio_') && !key.endsWith('_meta')) {
-          // This is an audio key without metadata - check if metadata exists
-          const metaKey = `${key}_meta`;
-          if (!data[metaKey]) {
-            // No metadata - likely orphaned, remove it
-            toRemove.push(key);
-            log('[ClipAIble Cleanup] Found orphaned audio without metadata', { key });
-          }
-        }
-      });
-      
-      if (toRemove.length > 0) {
-        await chrome.storage.local.remove(toRemove);
-        log('[ClipAIble Cleanup] Cleanup completed', {
-          removedKeys: toRemove.length,
-          removedAudioFiles: toRemove.filter(k => !k.endsWith('_meta')).length
-        });
-      } else {
-        log('[ClipAIble Cleanup] No stale audio found');
-      }
-    } catch (error) {
-      logError('[ClipAIble Cleanup] Failed to cleanup stale audio', error);
-    }
-  }
-
-  /**
-   * Initialize context menu listeners and handlers
-   * @param {function(import('../types.js').ProcessingData): Promise<boolean>} startArticleProcessing - Function to start article processing (already wrapped with extractFromPageInlined)
-   */
-  function initContextMenuListeners(startArticleProcessing) {
-    // Initialize context menu on install
-    try {
-      chrome.runtime.onStartup.addListener(() => {
-      log('[ClipAIble] Extension startup detected');
-      cleanupStaleAudio();
+/** Chrome 116 reports context menu changes through native callbacks. */
+function awaitMenuOperation(operation) {
+  return new Promise((resolve, reject) => {
+    operation(() => {
+      const error = chrome.runtime.lastError;
+      if (error) reject(new Error(error.message || 'Context menu update failed'));
+      else resolve(undefined);
     });
-
-    chrome.runtime.onInstalled.addListener(() => {
-      // Cleanup stale audio on install/update
-      cleanupStaleAudio();
-      
-      updateContextMenu()
-        .catch(async error => {
-          const normalized = await handleError(error, {
-            source: 'contextMenu',
-            errorType: 'contextMenuUpdateFailed',
-            logError: true,
-            createUserMessage: true, // Use centralized user-friendly message
-            context: { operation: 'onInstalled' }
-          });
-          logError('Failed to update context menu on install', normalized);
-        });
-    });
-    } catch (error) {
-      logError('Failed to register runtime.onInstalled listener', error);
-    }
-
-    // Update context menu when extension starts (in case language changed)
-    // Use setTimeout to avoid blocking service worker initialization
-    setTimeout(() => {
-      updateContextMenu()
-        .catch(async error => {
-          const normalized = await handleError(error, {
-            source: 'contextMenu',
-            errorType: 'contextMenuUpdateFailed',
-            logError: true,
-            createUserMessage: false,
-            context: { operation: 'onStartup' }
-          });
-          logError('Failed to update context menu on startup', normalized);
-        });
-    }, 0);
-
-    // Update context menu when UI language changes
-    try {
-      chrome.storage.onChanged.addListener((changes, areaName) => {
-      // DETAILED LOGGING: Storage changed event received
-      if (areaName === 'local' && (changes.audio_voice_map || changes.audio_voice)) {
-        const timestamp = Date.now();
-        // Only log storage changes if verbose (reduces log volume)
-        if (CONFIG?.VERBOSE_LOGGING) {
-          log('[ClipAIble Background] Storage changed', {
-            hasAudioVoiceMap: !!changes.audio_voice_map,
-            hasAudioVoice: !!changes.audio_voice
-          });
-        }
-      }
-      
-      if (areaName === 'local') {
-        
-        // DETAILED LOGGING: Voice selection changed in storage
-        if (changes.audio_voice_map) {
-          const oldValue = changes.audio_voice_map.oldValue;
-          const newValue = changes.audio_voice_map.newValue;
-          
-          // CRITICAL: Extract actual maps (handle both old and new format)
-          let oldMap = {};
-          let newMap = {};
-          
-          // Handle old format (direct map) vs new format (with 'current' property)
-          if (oldValue) {
-            if (typeof oldValue === 'object' && 'current' in oldValue && typeof oldValue.current === 'object') {
-              oldMap = oldValue.current || {};
-              logDebug('[ClipAIble Background] Old value has "current" property (new format)');
-            } else if (typeof oldValue === 'object' && !Array.isArray(oldValue)) {
-              oldMap = oldValue;
-              logDebug('[ClipAIble Background] Old value is direct map (old format)');
-            }
-          }
-          
-          if (newValue) {
-            if (typeof newValue === 'object' && 'current' in newValue && typeof newValue.current === 'object') {
-              newMap = newValue.current || {};
-              logDebug('[ClipAIble Background] New value has "current" property (new format)');
-            } else if (typeof newValue === 'object' && !Array.isArray(newValue)) {
-              newMap = newValue;
-              logDebug('[ClipAIble Background] New value is direct map (old format)');
-            }
-          }
-          
-          // Log each provider change - only log errors and warnings (not verbose details)
-          for (const [provider, voice] of Object.entries(newMap)) {
-            // Skip 'current' - it's not a provider name
-            if (provider === 'current') {
-              continue;
-            }
-            
-            const oldVoice = oldMap[provider];
-            if (oldVoice !== voice) {
-              const voiceStr = String(voice || '');
-              const oldVoiceStr = String(oldVoice || '');
-              
-              // CRITICAL: Warn if voice format is invalid for offline provider
-              if (provider === 'offline') {
-                if (/^\d+$/.test(voiceStr)) {
-                  logError('[ClipAIble Background] CRITICAL ERROR: Voice is numeric index (will cause reset!)', {
-                    provider,
-                    invalidVoice: voiceStr,
-                    oldVoice: oldVoiceStr
-                  });
-                } else if (!voiceStr.includes('_') && !voiceStr.includes('-')) {
-                  logError('[ClipAIble Background] CRITICAL ERROR: Voice format invalid for offline (will cause reset!)', {
-                    provider,
-                    invalidVoice: voiceStr,
-                    oldVoice: oldVoiceStr
-                  });
-                }
-              }
-            }
-          }
-          
-          // Check if any provider was removed
-          for (const [provider, oldVoice] of Object.entries(oldMap)) {
-            if (provider === 'current') {
-              continue;
-            }
-            if (!(provider in newMap)) {
-              logWarn('[ClipAIble Background] Provider voice was REMOVED from map', {
-                provider,
-                removedVoice: oldVoice
-              });
-            }
-          }
-        }
-        
-        // Handle legacy audio_voice key (backward compatibility)
-        if (changes.audio_voice) {
-          const oldVoice = changes.audio_voice.oldValue;
-          const newVoice = changes.audio_voice.newValue;
-          const oldVoiceStr = String(oldVoice || '');
-          const newVoiceStr = String(newVoice || '');
-          
-          // CRITICAL: Warn if legacy voice is numeric (will cause issues)
-          if (/^\d+$/.test(newVoiceStr)) {
-            logError('[ClipAIble Background] CRITICAL ERROR: Legacy voice is numeric index (will cause reset!)', {
-              invalidVoice: newVoiceStr,
-              oldVoice: oldVoiceStr
-            });
-          }
-        }
-        
-        // Handle UI language change
-        if (changes.ui_language) {
-          log('UI language changed, updating context menu', { newLang: changes.ui_language.newValue });
-          updateContextMenu()
-            .catch(async error => {
-              const normalized = await handleError(error, {
-                source: 'contextMenu',
-                errorType: 'contextMenuUpdateFailed',
-                logError: true,
-                createUserMessage: true, // Use centralized user-friendly message
-                context: { operation: 'onLanguageChange' }
-              });
-              logError('Failed to update context menu after language change', normalized);
-            });
-        }
-        
-
-      }
-    });
-    } catch (error) {
-      logError('Failed to register storage.onChanged listener', error);
-    }
-
-    // Listen for context menu clicks
-    try {
-      chrome.contextMenus.onClicked.addListener((info, tab) => {
-        const format = FORMAT_MENU_IDS[info.menuItemId];
-        if (format) {
-          // CRITICAL: Use tab from context menu event, not active tab
-          // This ensures we process the page where menu was clicked, not the currently active tab
-          const tabId = tab?.id;
-          if (!tabId) {
-            logError('Context menu clicked but no tab ID available', { format });
-            return;
-          }
-          
-          // CRITICAL: handleQuickSave is async but we don't await it here
-          // This is intentional - context menu click handler should not block
-          // Errors are handled inside handleQuickSave
-          // Pass tabId to handleQuickSave so it uses the correct tab
-          handleQuickSave(format, startArticleProcessing, tabId).catch(error => {
-            logError('Context menu quick save failed', error);
-          });
-        } else {
-          logWarn('Unknown context menu item clicked', { menuItemId: info.menuItemId });
-        }
-      });
-    } catch (error) {
-      logError('Failed to register contextMenus.onClicked listener', error);
-    }
-  }
-
-  return {
-    /** @type {function(): Promise<void>} */
-    updateContextMenu,
-    /** @type {function(): Promise<void>} */
-    cleanupStaleAudio,
-    /** @type {function(function(import('../types.js').ProcessingData): Promise<boolean>): void} */
-    initContextMenuListeners
-  };
+  });
 }
 
+function clearMenu() {
+  return awaitMenuOperation(callback => chrome.contextMenus.removeAll(callback));
+}
+
+function createItem(id, title, parent) {
+  return awaitMenuOperation(callback =>
+    chrome.contextMenus.create({ id, title, contexts: ['page'], ...(parent && { parentId: parent }) }, callback));
+}
+
+export async function updateContextMenuWithLang(language) {
+  await clearMenu();
+  try {
+    await createItem(parentId, tSync('contextMenuSaveAs', language), null);
+    for (const { id, label } of items) await createItem(id, tSync(label, language), parentId);
+  } catch (error) {
+    if (language !== 'en') await updateContextMenuWithLang('en');
+    else {
+      await clearMenu();
+      throw error;
+    }
+  }
+}
+
+/**
+ * @param {import('../types.js').ContextMenuDeps} deps
+ */
+export function initContextMenu({ getUILanguage, handleQuickSave, updateContextMenuWithLang: rebuild = updateContextMenuWithLang }) {
+  let updating = false;
+  let queued = false;
+
+  async function updateContextMenu() {
+    queued = true;
+    if (updating) return;
+    updating = true;
+    try {
+      while (queued) {
+        queued = false;
+        try { await rebuild(await getUILanguage()); }
+        catch (error) { logError('Context menu update failed', error); }
+      }
+    } finally { updating = false; }
+  }
+
+  function initContextMenuListeners(startArticleProcessing) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.ui_language) void updateContextMenu();
+    });
+    chrome.contextMenus.onClicked.addListener((info, tab) => {
+      const item = items.find(item => item.id === info.menuItemId);
+      if (!item) return;
+      if (!Number.isInteger(tab?.id)) { logWarn('Context menu has no source tab'); return; }
+      void handleQuickSave(/** @type {import('../types.js').ExportFormat} */ (item.format), startArticleProcessing, tab.id, info.pageUrl || tab.url)
+        .catch(error => logError('Context menu quick save failed', error));
+    });
+    void updateContextMenu();
+  }
+
+  return { updateContextMenu, initContextMenuListeners };
+}

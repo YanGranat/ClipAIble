@@ -145,7 +145,11 @@ describe('API key encryption', () => {
     const bytes = Buffer.from(encrypted.slice(7), 'base64');
     bytes[bytes.length - 1] ^= 1;
     const corrupted = 'ENC:v2:' + bytes.toString('base64');
-    await expect(decryptApiKey(corrupted)).rejects.toThrow('could not be decrypted');
+    await expect(decryptApiKey(corrupted)).rejects.toMatchObject({
+      message: 'Stored API key could not be decrypted',
+      translationKey: 'errorApiKeyRead',
+      translationParams: {}
+    });
     const decrypt = vi.spyOn(webcrypto.subtle, 'decrypt');
     await expect(getDecryptedKeyCached(corrupted, 'openai')).rejects.toThrow();
     await expect(getDecryptedKeyCached(corrupted, 'openai')).rejects.toThrow();
@@ -223,6 +227,41 @@ describe('decrypted key cache', () => {
       await vi.advanceTimersByTimeAsync(4 * 60_000);
       await getDecryptedKeyCached(encrypted, 'openai');
       expect(decrypt).toHaveBeenCalledTimes(5);
+    } finally {
+      clearDecryptedKeyCache();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains a frequently read key until its maximum age', async () => {
+    const encrypted = await encryptApiKey(plaintext);
+    const decrypt = vi.spyOn(webcrypto.subtle, 'decrypt');
+    vi.useFakeTimers();
+    try {
+      await getDecryptedKeyCached(encrypted, 'openai');
+      for (let index = 0; index < 3; index++) {
+        await vi.advanceTimersByTimeAsync(9 * 60_000);
+        expect(await getDecryptedKeyCached(encrypted, 'openai')).toBe(plaintext);
+      }
+      expect(decrypt).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(await getDecryptedKeyCached(encrypted, 'openai')).toBe(plaintext);
+      expect(decrypt).toHaveBeenCalledTimes(2);
+    } finally {
+      clearDecryptedKeyCache();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes an idle key on the first read after a delayed timer', async () => {
+    const encrypted = await encryptApiKey(plaintext);
+    const decrypt = vi.spyOn(webcrypto.subtle, 'decrypt');
+    vi.useFakeTimers();
+    try {
+      const original = await getDecryptedKeyCached(encrypted, 'openai');
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      expect(await getDecryptedKeyCached(encrypted, 'openai')).toBe(original);
+      expect(decrypt).toHaveBeenCalledTimes(2);
     } finally {
       clearDecryptedKeyCache();
       vi.useRealTimers();

@@ -9,9 +9,9 @@ import {
   startProcessing,
   setError,
   updateProgress,
-  PROCESSING_STAGES,
-  ERROR_CODES
+  PROCESSING_STAGES
 } from '../../scripts/state/processing.js';
+import { ERROR_CODES } from '../../scripts/utils/error-codes.js';
 
 // Mock dependencies
 vi.mock('../../scripts/utils/logging.js', () => ({
