@@ -2,7 +2,32 @@
 // Table helper utilities - shared functions for table detection and extraction
 
 import { clusterObjects } from '../core/clustering.js';
+import { isRightToLeftText } from '../core/text-collation.js';
+import { calculateLineRight } from '../analyzers/column-detection-helpers.js';
 import { TABLE_DETECTION } from '../constants.js';
+import { UNICODE_SENTENCE_END_PATTERN } from './regex-patterns.js';
+
+/** Recognize prose independently of alignment with a neighboring reading column. */
+export function looksLikeReadingParagraph(element, baseFontSize) {
+  const text = element.text?.trim() || '';
+  const lines = element.lines || [];
+  if (text.length > TABLE_DETECTION.PARAGRAPH_TEXT_LENGTH_THRESHOLD ||
+      lines.length >= TABLE_DETECTION.PARAGRAPH_LINE_COUNT_THRESHOLD &&
+      text.length / lines.length > TABLE_DETECTION.PARAGRAPH_AVG_LINE_LENGTH_THRESHOLD) return true;
+  if (lines.length < 2 || !UNICODE_SENTENCE_END_PATTERN.test(text)) return false;
+
+  return lines.slice(0, -1).some((line, index) => {
+    const next = lines[index + 1];
+    const sentence = line.text?.trim() || '';
+    const words = sentence.match(/\p{L}+/gu)?.length || 0;
+    const nextWords = next.text?.match(/\p{L}+/gu)?.length || 0;
+    const wrapped = !UNICODE_SENTENCE_END_PATTERN.test(sentence) && words >= 4 && nextWords >= 2 && words + nextWords >= 7;
+    if (!wrapped || !(next.y > line.y && next.y - line.y <= 2 * Math.max(baseFontSize, line.fontSize || 0))) return false;
+    const rightToLeft = isRightToLeftText(line.items || []);
+    const start = row => rightToLeft ? calculateLineRight(row, baseFontSize) : row.x;
+    return Math.abs(start(line) - start(next)) <= baseFontSize / 2;
+  });
+}
 
 /**
  * Normalize Y-coordinate for consistent grouping

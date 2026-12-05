@@ -2,10 +2,33 @@
 // SPA content loading helpers
 // Waits for dynamically loaded content in Single Page Applications
 
+import { isReadingBoxVisible } from './filters.js';
+
 const ARTICLE_OWNER = 'article, [role="article"]';
 const BUSY_REGION = '[aria-busy="true"]';
 const STATIC_DATA_SCRIPT_TYPES = new Set(['application/json', 'application/ld+json']);
 const ANCILLARY_CONTENT = 'nav, aside, header, footer, form, dialog, [role="navigation"], [hidden], [inert]';
+const HIDDEN_READING_CONTENT = `${ANCILLARY_CONTENT}, [aria-hidden="true"], details:not([open])`;
+
+/** Some publishers attach their article text before the browser lays it out. */
+function hasPendingReadingLayout(owner) {
+  if (!owner || owner.closest(HIDDEN_READING_CONTENT)) return false;
+  const win = owner.ownerDocument.defaultView;
+  if (!win || owner.getBoundingClientRect().width === 0) return false;
+  const style = win.getComputedStyle(owner);
+  if (style.visibility !== 'visible' || style.contentVisibility === 'hidden') return false;
+  let paragraphs = 0;
+  let textLength = 0;
+  for (const paragraph of owner.querySelectorAll('p')) {
+    const text = paragraph.textContent?.trim();
+    if (!text || text.length < 32 || paragraph.closest(HIDDEN_READING_CONTENT)) continue;
+    if (isReadingBoxVisible(win, paragraph)) return false;
+    paragraphs++;
+    textLength += text.length;
+    if (paragraphs === 10) break;
+  }
+  return paragraphs >= 2 && textLength >= 100;
+}
 
 /** A fully loaded static article with prose can legitimately be shorter than the loading heuristic. */
 function hasCompleteStaticArticle(doc, article) {
@@ -26,9 +49,10 @@ function hasCompleteStaticArticle(doc, article) {
  * Wait for content to load on SPA/dynamic pages
  * Polls for substantial content before proceeding with extraction
  * @param {Document} doc - Document object
- * @returns {Promise<void>} - Resolves when content is found or timeout reached
+ * @param {{ layoutOnly?: boolean }} [options] - Selected content only needs the layout check
+ * @returns {Promise<boolean>} Whether extraction can proceed after the bounded wait
  */
-export async function waitForContentLoad(doc) {
+export async function waitForContentLoad(doc, { layoutOnly = false } = {}) {
   const MAX_WAIT_TIME = 5000; // 5 seconds max wait
   const CHECK_INTERVAL = 200; // Check every 200ms
   const MIN_CONTENT_LENGTH = 500; // Minimum content length to consider loaded
@@ -96,16 +120,20 @@ export async function waitForContentLoad(doc) {
     return false;
   }
   
+  let pendingLayout = false;
   function readyToRead() {
     const main = doc.querySelector('main, [role="main"]');
     const articles = (main || doc).querySelectorAll(ARTICLE_OWNER);
     const article = articles.length === 1 ? articles[0] : null;
+    pendingLayout = hasPendingReadingLayout(main) || hasPendingReadingLayout(article);
+    if (pendingLayout) return false;
+    if (layoutOnly) return true;
     if ([doc.body, main, article].some(owner => owner?.closest(BUSY_REGION))) return false;
     return hasContent() || hasCompleteStaticArticle(doc, article);
   }
 
   if (readyToRead()) {
-    return;
+    return true;
   }
   
   // Poll for content with timeout
@@ -117,12 +145,12 @@ export async function waitForContentLoad(doc) {
     if (readyToRead()) {
       // Additional short wait to ensure content is fully rendered
       await new Promise(resolve => setTimeout(resolve, SETTLE_DELAY));
-      if (readyToRead()) return;
+      if (readyToRead()) return true;
     }
   }
   
-  // Timeout reached - continue anyway (page might have minimal content)
-  // Do not throw error, extraction will use whatever is available
+  // Sparse static pages can be read. A still-unlaid article cannot be replaced with its shell.
+  return !pendingLayout;
 }
 
 /**

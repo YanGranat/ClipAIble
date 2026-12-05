@@ -1,15 +1,11 @@
-import { CONFIG } from '../../utils/config.js';
 import { createPdfError } from '../../utils/pdf-errors.js';
 import { destroyPdfDocument } from './core/pdf-loader.js';
-
-const active = new Map();
-const cancelled = new Map();
 
 function cancellationError() {
   return Object.assign(createPdfError('PDF rendering cancelled', 'statusCancelled'), { name: 'AbortError' });
 }
 
-export function startPdfRender(operationId) {
+export function startPdfRender() {
   const controller = new AbortController();
   let pdf;
   let renderTask;
@@ -28,36 +24,13 @@ export function startPdfRender(operationId) {
     },
     cancel() { controller.abort(cancellationError()); },
     finish() {
-      if (!disposal) disposal = destroyPdfDocument(pdf).finally(() => {
-        if (active.get(operationId) === operation) active.delete(operationId);
-      });
+      if (!disposal) disposal = destroyPdfDocument(pdf);
       return disposal;
     }
   };
   controller.signal.addEventListener('abort', () => {
     try { renderTask?.cancel(); } catch {}
-    if (pdf) void destroyPdfDocument(pdf);
+    if (pdf) void operation.finish();
   }, { once: true });
-  if (operationId) {
-    if (active.has(operationId)) controller.abort(createPdfError('PDF render request already exists', 'errorPdfRenderFailed'));
-    else {
-      active.set(operationId, operation);
-      if (cancelled.has(operationId)) {
-        clearTimeout(cancelled.get(operationId));
-        cancelled.delete(operationId);
-        operation.cancel();
-      }
-    }
-  }
   return operation;
-}
-
-export function cancelPdfRender(operationId) {
-  if (!operationId) return;
-  const operation = active.get(operationId);
-  if (operation) operation.cancel();
-  else if (!cancelled.has(operationId)) {
-    const timer = setTimeout(() => cancelled.delete(operationId), CONFIG.PDF_PARSE_TIMEOUT_MS);
-    cancelled.set(operationId, timer);
-  }
 }

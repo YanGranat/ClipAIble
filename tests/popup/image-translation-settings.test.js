@@ -64,6 +64,8 @@ it('switches export settings immediately even when the format has not been writt
     elements.mainFormatSelect.dispatchEvent(new Event('change'));
     expect(saves.mock.calls.at(-1).slice(0, 2)).toEqual(['output_format', format]);
     expect(elements.pageModeGroup.classList.contains('hidden')).toBe(format !== 'pdf');
+    expect(elements.resetStylesBtn.classList.contains('hidden')).toBe(format !== 'pdf');
+    expect(document.getElementById('pdfResetStylesDivider').classList.contains('hidden')).toBe(format !== 'pdf');
     expect(elements.translateImagesGroup.classList.contains('hidden')).toBe(!['pdf', 'epub', 'fb2'].includes(format));
   }
   expect(audio).toHaveBeenCalledTimes(1);

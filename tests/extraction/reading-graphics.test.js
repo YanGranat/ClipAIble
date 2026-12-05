@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import { toSvg } from 'html-to-image';
 import { CONSTANTS } from '../../scripts/extraction/extractor/constants.js';
 import { captureReadingGraphics, getGraphicReadingOwner } from '../../scripts/extraction/extractor/graphics.js';
+import { isSourceExcluded } from '../../scripts/extraction/extractor/dom-utils.js';
 import { parseElements } from '../../scripts/extraction/extractor/parse.js';
 import { buildHtmlForPdf } from '../../scripts/generation/html-builder.js';
 
@@ -128,7 +129,7 @@ describe('Reading graphic ownership', () => {
       '<svg xmlns="http://www.w3.org/2000/svg"><text>Station A</text></svg>'));
     const elements = Array.from(root.querySelectorAll('p,figure,svg,figcaption'));
     const state = { referenceRoots: [root], processedImages: new Set(), addedHeadings: new Set(), content: [], debugInfo: null };
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
     expect(Array.from(state.readingGraphics.keys())).toEqual([chart]);
     const items = parseElements(win, elements, state, CONSTANTS, doc.URL);
     expect(items.filter(item => item.type === 'image')).toEqual([
@@ -151,7 +152,7 @@ describe('Reading graphic ownership', () => {
 
     const elements = [...root.querySelectorAll('p,figure,video,figcaption,svg')];
     const state = { referenceRoots: [root], processedImages: new Set(), addedHeadings: new Set(), content: [], debugInfo: null };
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
     expect(state.readingGraphics.size).toBe(0);
     const items = parseElements(win, elements, state, CONSTANTS, doc.URL);
     expect(items.map(item => item.type)).toEqual(['paragraph', 'image', 'paragraph', 'paragraph', 'paragraph']);
@@ -196,23 +197,38 @@ describe('Reading graphic ownership', () => {
     await expect(captureReadingGraphics(win, [doc.querySelector('canvas')], { referenceRoots: [root], extractionDeadline: Date.now() - 1 }, {})).rejects.toMatchObject({ code: 'IMAGE_TIMEOUT' });
   });
 
-  it.each([0, 255])('uses the source link only for an empty canvas (alpha %d)', async alpha => {
-    const { win, doc, root } = page(`<div id="measurements"><canvas aria-label="Interactive chart"></canvas>
-      <p>The observed measurements are described in this caption from the original article.</p></div>`);
+  it.each([0, 255])('uses the source link and removes its transient overlay only for an empty canvas (alpha %d)', async alpha => {
+    const { win, doc, root } = page(`<figure id="measurements"><div class="display" style="position:relative">
+      <div><canvas aria-label="Interactive chart"></canvas></div>
+      <div class="overlay" style="position:absolute">Loading…</div>
+      </div><p>The observed measurements are described by the next model.</p>
+      <figcaption><span style="position:absolute">Loading…</span> is the label of the recorded state.</figcaption></figure>`);
     const canvas = doc.querySelector('canvas');
-    canvas.getBoundingClientRect = () => ({ top: 0, left: 0, right: 8, bottom: 8, width: 8, height: 8 });
+    const overlay = doc.querySelector('.overlay');
+    const caption = doc.querySelector('figcaption');
+    const parent = doc.querySelector('.display');
+    position(canvas, 0, 0, 100, 80);
+    position(overlay, 30, 30, 70, 40);
+    Object.defineProperty(overlay, 'offsetParent', { value: parent });
     const context = { drawImage: vi.fn(), fillRect: vi.fn(), getImageData: () => ({ data: new Uint8Array([255, 255, 255, alpha]) }) };
     win.HTMLCanvasElement.prototype.getContext = () => context;
     win.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=';
     const state = { referenceRoots: [root], processedImages: new Set(), addedHeadings: new Set(), content: [], debugInfo: null };
-    const elements = [canvas, doc.querySelector('p')];
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
-    const items = parseElements(win, elements, state, CONSTANTS, doc.URL);
+    const elements = [canvas, overlay, doc.querySelector('p'), caption];
+    const { graphics, loadingOverlays } = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = graphics;
+    state.selectionExclusions = [...loadingOverlays];
+    const items = parseElements(win, elements.filter(element => !isSourceExcluded(element, state.selectionExclusions)), state, CONSTANTS, doc.URL);
     expect(items.some(item => item.text?.includes('The observed measurements'))).toBe(true);
+    expect(items.some(item => item.text?.includes('is the label of the recorded state.'))).toBe(true);
     if (alpha > 0) {
+      expect([...loadingOverlays]).toEqual([]);
+      expect(items.some(item => item.text === 'Loading…')).toBe(true);
       expect(items[0]).toMatchObject({ type: 'image', isGraphic: true, alt: 'Interactive chart' });
       expect(context.globalCompositeOperation).toBe('destination-over');
     } else {
+      expect([...loadingOverlays]).toEqual([overlay]);
+      expect(items.some(item => item.text === 'Loading…')).toBe(false);
       expect(context.fillRect).not.toHaveBeenCalled();
       expect(items[0]).toEqual({ type: 'paragraph', html: '<a href="https://example.test/report#measurements">Interactive chart</a>',
         text: '<a href="https://example.test/report#measurements">Interactive chart</a>' });
@@ -235,7 +251,7 @@ describe('Reading graphic ownership', () => {
     const state = { referenceRoots: [root], processedImages: new Set(), addedHeadings: new Set(), content: [], debugInfo: null };
     const callsBefore = vi.mocked(toSvg).mock.calls.length;
 
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
     const items = parseElements(win, elements, state, CONSTANTS, doc.URL);
 
     expect(vi.mocked(toSvg).mock.calls).toHaveLength(callsBefore);
@@ -248,12 +264,39 @@ describe('Reading graphic ownership', () => {
     expect(root.outerHTML).toBe(before);
   });
 
-  it('retains a capture failure for a visible zero-size graphic', async () => {
+  it('keeps the caption of a visible graphic that cannot be rasterized', async () => {
     const { win, doc, root } = page('<figure><svg style="content-visibility:auto"><path/></svg><figcaption>Observed data.</figcaption></figure>');
     const svg = doc.querySelector('svg');
     svg.checkVisibility = () => true;
     doc.querySelector('path').checkVisibility = () => true;
-    await expect(captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS)).rejects.toMatchObject({ code: 'GRAPHIC_CAPTURE_FAILED' });
+    const { graphics: captured } = await captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS);
+    expect(captured.get(doc.querySelector('figure'))).toMatchObject({
+      type: 'paragraph', html: '<a href="https://example.test/report">Observed data.</a>'
+    });
+  });
+
+  it('continues through an unavailable figure and conserves the next graphic and surrounding text', async () => {
+    const { win, doc, root } = page('<p>The opening observation.</p>' +
+      '<figure id="unavailable"><svg role="img"><path/></svg><figcaption>A measured sample.</figcaption></figure>' +
+      '<svg id="working" role="img" aria-label="Independent chart" style="width:100px;height:80px"><path/></svg>' +
+      '<p>The closing observation.</p>');
+    const failed = doc.querySelector('#unavailable svg');
+    failed.checkVisibility = () => true;
+    const working = doc.getElementById('working');
+    position(working, 0, 0, 100, 80);
+    fakeRasterWindow(win);
+    vi.mocked(toSvg).mockResolvedValueOnce('data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><path/></svg>'));
+    const elements = [...root.querySelectorAll('p,figure,svg,figcaption')];
+    const state = { referenceRoots: [root], processedImages: new Set(), addedHeadings: new Set() };
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
+    const content = parseElements(win, elements, state, CONSTANTS, doc.URL);
+    expect(content).toEqual([
+      expect.objectContaining({ type: 'paragraph', text: 'The opening observation.' }),
+      expect.objectContaining({ type: 'paragraph', id: 'unavailable', html: '<a href="https://example.test/report#unavailable">A measured sample.</a>' }),
+      expect.objectContaining({ type: 'image', id: 'working', alt: 'Independent chart' }),
+      expect.objectContaining({ type: 'paragraph', text: 'The closing observation.' }),
+    ]);
   });
 
   it.each(['auto', '0px'])('distinguishes deferred and explicitly zero-sized offscreen SVGs on older browsers (width %s)', async width => {
@@ -267,12 +310,10 @@ describe('Reading graphic ownership', () => {
     const capture = captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS);
 
     if (width === 'auto') {
-      expect((await capture).get(doc.querySelector('figure'))).toMatchObject({
+      expect((await capture).graphics.get(doc.querySelector('figure'))).toMatchObject({
         type: 'paragraph', html: '<a href="https://example.test/report#profile">Profile of the field.</a>',
       });
-    } else {
-      await expect(capture).rejects.toMatchObject({ code: 'GRAPHIC_CAPTURE_FAILED' });
-    }
+    } else expect((await capture).graphics.get(doc.querySelector('figure'))).toMatchObject({ type: 'paragraph' });
   });
 
   it('retains a visibility override while rejecting a display-none ancestor', () => {
@@ -286,7 +327,7 @@ describe('Reading graphic ownership', () => {
   it('skips an explicitly excluded graphic without reading or modifying its pixels', async () => {
     const { win, doc, root } = page('<figure class="excluded"><canvas role="img"></canvas><figcaption>Draft.</figcaption></figure>');
     const before = root.outerHTML;
-    const result = await captureReadingGraphics(win, [doc.querySelector('canvas')], { referenceRoots: [root], selectionExclusions: ['.excluded'] }, {});
+    const { graphics: result } = await captureReadingGraphics(win, [doc.querySelector('canvas')], { referenceRoots: [root], selectionExclusions: ['.excluded'] }, {});
     expect(result.size).toBe(0);
     expect(root.outerHTML).toBe(before);
   });
@@ -336,7 +377,7 @@ describe('Reading graphic ownership', () => {
     const { win, doc, root, state, elements } = layeredFigure();
     const before = root.outerHTML;
     win.fetch = vi.fn().mockRejectedValue(new win.TypeError('Failed to fetch'));
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
     const content = parseElements(win, elements, state, CONSTANTS, doc.URL);
     const block = content.find(item => item.id === 'layers');
     const links = JSDOM.fragment(block.html).querySelectorAll('a');
@@ -360,7 +401,7 @@ describe('Reading graphic ownership', () => {
     const source = [...root.querySelectorAll('h1,p,figure,img,figcaption,table,td,th')];
     state.mainTitleText = 'field report';
     win.fetch = vi.fn().mockRejectedValue(new win.TypeError('Failed to fetch'));
-    state.readingGraphics = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    state.readingGraphics = (await captureReadingGraphics(win, elements, state, CONSTANTS)).graphics;
     const content = parseElements(win, source, state, CONSTANTS, doc.URL);
     expect(content[0]).toMatchObject({ id: 'layers', isFeatured: true });
     expect(content.filter(item => item.type === 'heading')).toEqual([content.at(-1)]);
@@ -375,7 +416,8 @@ describe('Reading graphic ownership', () => {
         if (scenario === 'unrendered layer') Object.defineProperty(figure.querySelector('img:last-of-type'), 'complete', { value: false });
         throw new win.TypeError('Failed to fetch');
       });
-    await expect(captureReadingGraphics(win, elements, state, CONSTANTS)).rejects.toMatchObject({ code: 'GRAPHIC_CAPTURE_FAILED' });
+    const { graphics: captured } = await captureReadingGraphics(win, elements, state, CONSTANTS);
+    expect(captured.get(figure)).toMatchObject({ type: 'paragraph' });
     expect(state.originalImageLayers).toBeUndefined();
   });
 
@@ -389,8 +431,10 @@ describe('Reading graphic ownership', () => {
     const serialized = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ${attribute}="https://assets.example.test/reference"><path d="M0 0L50 70"/></svg>`;
     vi.mocked(toSvg).mockResolvedValueOnce('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(serialized));
     const capture = captureReadingGraphics(win, [svg], { referenceRoots: [root] }, CONSTANTS);
-    if (allowed) expect((await capture).get(svg)).toMatchObject({ type: 'image', alt: 'Sample chart' });
-    else await expect(capture).rejects.toMatchObject({ code: 'GRAPHIC_CAPTURE_FAILED' });
+    if (allowed) expect((await capture).graphics.get(svg)).toMatchObject({ type: 'image', alt: 'Sample chart' });
+    else expect((await capture).graphics.get(svg)).toMatchObject({
+      type: 'paragraph', html: '<a href="https://example.test/report">Sample chart</a>'
+    });
   });
 
   it('copies computed paint while omitting CSS custom properties from the static graphic', async () => {
@@ -404,7 +448,7 @@ describe('Reading graphic ownership', () => {
       frozenGraphic = wrapper.querySelector('svg[role="img"]');
       return Promise.resolve('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(serialized));
     });
-    const captured = await captureReadingGraphics(win, [graphic], { referenceRoots: [root] }, CONSTANTS);
+    const { graphics: captured } = await captureReadingGraphics(win, [graphic], { referenceRoots: [root] }, CONSTANTS);
     expect(captured.get(graphic)).toMatchObject({ type: 'image', alt: 'Sample chart' });
     expect(frozenGraphic.style.getPropertyValue('fill')).toBe('rgb(35, 95, 120)');
     expect(frozenGraphic.style.getPropertyValue('--shared-art')).toBe('');
@@ -428,7 +472,7 @@ describe('Reading graphic ownership', () => {
     fakeRasterWindow(win);
     const serialized = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L50 70"/></svg>';
     vi.mocked(toSvg).mockResolvedValueOnce('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(serialized));
-    const content = await captureReadingGraphics(win, [figure], { referenceRoots: [root] }, CONSTANTS);
+    const { graphics: content } = await captureReadingGraphics(win, [figure], { referenceRoots: [root] }, CONSTANTS);
     expect(content.get(figure)).toMatchObject({ type: 'image' });
     expect(content.get(figure).alt).not.toContain('Invisible selector proxy');
     expect(toSvg).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({ width:260, height:120 }));

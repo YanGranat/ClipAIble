@@ -109,7 +109,8 @@ export async function findFigureRegion(page, textItems, captionItem, paintedTabl
   const boxes = page.recordedBBoxes;
   if (!boxes) return null;
   const caption = locateText(captionItem, viewport);
-  if (!caption || caption.top >= height * 0.58 || caption.top <= height * 0.14) return null;
+  if (!caption || caption.top <= 0 || caption.bottom >= height) return null;
+  const searchVectorPaths = caption.top > height * 0.14 && caption.top < height * 0.58;
 
   operation.check();
   const { OPS, AnnotationMode } = await loadPdfJs();
@@ -142,7 +143,7 @@ export async function findFigureRegion(page, textItems, captionItem, paintedTabl
       }
       continue;
     }
-    if (bottom > figureLimit || area > width * height / 8) continue;
+    if (!searchVectorPaths || bottom > figureLimit || area > width * height / 8) continue;
     const [paint, pathsArgs] = operators.argsArray[index] || [];
     if (![OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke,
       OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].includes(paint)) continue;

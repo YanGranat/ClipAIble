@@ -11,6 +11,7 @@
  * @property {string} [scope] - HTML table header scope
  * @property {string} [id] - Exported cell fragment identifier
  * @property {string[]} [headerIds] - Explicit headers, including an empty override
+ * @property {'ltr'|'rtl'|'auto'} [direction] - Source cell text direction
  */
 
 /**
@@ -48,6 +49,7 @@
  * @property {boolean} [hasHeaders] - Whether table has headers (for tables)
  * @property {TableLayoutRow[]} [layoutRows] - Physical ownership of values in headers and rows
  * @property {number[]} [columnGroups] - Spans of declared table column groups
+ * @property {'ltr'|'rtl'|'auto'} [direction] - Source table text and column direction
  * @property {string} [id] - Element ID (for headings with anchors)
  * @property {string[]} [sourceFragmentIds] - Additional source destinations owned by a heading
  * @property {boolean} [isStandfirst] - Whether text is standfirst (for text blocks)

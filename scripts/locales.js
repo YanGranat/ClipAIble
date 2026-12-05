@@ -501,6 +501,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Image translation failed. Check the selected image provider and API key.',
     errorAbstractGenerationFailed: 'Failed to generate summary. Check your API key and try again.',
     errorPdfGenerationFailed: 'Could not create the PDF. Try again or choose another format.',
+    errorSaveFileFailed: 'Could not save the file.',
     errorEpubGenerationFailed: 'Failed to generate EPUB. Try again or check your settings.',
     errorFb2GenerationFailed: 'Failed to generate FB2. Try again or check your settings.',
     errorMarkdownGenerationFailed: 'Failed to generate Markdown. Try again or check your settings.',
@@ -690,7 +691,7 @@ export const UI_LOCALES = {
     errorPdfRenderFailed: 'Could not render this PDF page.',
     errorPdfDownloadFailed: 'Could not download the PDF (HTTP {status}).',
     errorPdfJsLoadFailed: 'Could not initialize PDF processing.',
-    errorPdfTooLarge: 'PDF is too large ({size} MB). Maximum size: {max} MB.',
+    errorPdfTooLarge: 'PDF is too large ({size} MiB). Maximum size: {max} MiB.',
     statusExtractingPdf: 'Extracting PDF content...',
     qwenRegion: 'Qwen region',
     qwenWorkspaceId: 'Qwen workspace ID',
@@ -705,6 +706,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Processing PDF page {page}/{pages} with AI...',
     errorPdfIncomplete: 'PDF extraction is incomplete. Failed pages: {pages}.',
     errorPdfDataUnavailable: 'Select the PDF file or open it in a browser tab, then try again.',
+    errorPdfFileMismatch: 'Select the PDF open in the browser and try again.',
     statusRenderingPdfPages_one: 'Rendering {pages} PDF page...',
     statusRenderingPdfPages_few: 'Rendering {pages} PDF pages...',
     statusRenderingPdfPages_many: 'Rendering {pages} PDF pages...',
@@ -1194,6 +1196,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Не удалось перевести изображение. Проверьте выбранного провайдера перевода изображений и API-ключ.',
     errorAbstractGenerationFailed: 'Не удалось создать краткое содержание. Проверьте API-ключ и повторите попытку.',
     errorPdfGenerationFailed: 'Не удалось создать PDF. Повторите попытку или выберите другой формат.',
+    errorSaveFileFailed: 'Не удалось сохранить файл.',
     errorEpubGenerationFailed: 'Не удалось создать EPUB. Попробуйте снова или проверьте настройки.',
     errorFb2GenerationFailed: 'Не удалось создать FB2. Попробуйте снова или проверьте настройки.',
     errorMarkdownGenerationFailed: 'Не удалось создать Markdown. Попробуйте снова или проверьте настройки.',
@@ -1282,7 +1285,7 @@ export const UI_LOCALES = {
     // PDF extraction errors
     errorPdfJsLoadFailed: 'Не удалось запустить обработку PDF.',
     errorPdfPasswordProtected: 'Этот PDF защищён паролем.',
-    errorPdfTooLarge: 'PDF слишком велик ({size} МБ). Максимальный размер: {max} МБ.',
+    errorPdfTooLarge: 'PDF слишком велик ({size} МиБ). Максимальный размер: {max} МиБ.',
     errorPdfNoTextLayer: 'В этом PDF нет читаемого текстового слоя.',
     errorPdfExtractionFailed: 'Не удалось извлечь содержимое PDF: {error}',
     errorPdfUrlNotFound: 'Не удалось определить адрес PDF-файла.',
@@ -1405,7 +1408,7 @@ export const UI_LOCALES = {
     unknownError: 'Неизвестная ошибка',
     
     // PDF File Selection Dialog
-    pdfFileSelectionDialogTitle: 'Выберите PDF файл',
+    pdfFileSelectionDialogTitle: 'Выберите PDF-файл',
     pdfFileSelectionDialogMessage: 'Выберите локальный PDF-файл для обработки.',
     ok: 'ОК',
     errorOpenaiVoiceUnavailable: 'Выберите поддерживаемый голос OpenAI в настройках аудио. Сохранённый голос недоступен: {voice}.',
@@ -1460,6 +1463,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Обработка PDF с ИИ: страница {page}/{pages}…',
     errorPdfIncomplete: 'Содержимое PDF извлечено не полностью. Не обработаны страницы: {pages}.',
     errorPdfDataUnavailable: 'Выберите PDF-файл или откройте его во вкладке браузера и повторите попытку.',
+    errorPdfFileMismatch: 'Выберите PDF-файл, открытый в браузере, и повторите попытку.',
     statusRenderingPdfPages_one: 'Отрисовка PDF: {pages} страница…',
     statusRenderingPdfPages_few: 'Отрисовка PDF: {pages} страницы…',
     statusRenderingPdfPages_many: 'Отрисовка PDF: {pages} страниц…',
@@ -1945,6 +1949,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Не вдалося перекласти зображення. Перевірте вибраного провайдера перекладу зображень та API-ключ.',
     errorAbstractGenerationFailed: 'Не вдалося створити стислий виклад. Перевірте API-ключ і спробуйте ще раз.',
     errorPdfGenerationFailed: 'Не вдалося створити PDF. Спробуйте ще раз або виберіть інший формат.',
+    errorSaveFileFailed: 'Не вдалося зберегти файл.',
     errorEpubGenerationFailed: 'Не вдалося створити EPUB. Спробуйте знову або перевірте налаштування.',
     errorFb2GenerationFailed: 'Не вдалося створити FB2. Спробуйте знову або перевірте налаштування.',
     errorMarkdownGenerationFailed: 'Не вдалося створити Markdown. Спробуйте знову або перевірте налаштування.',
@@ -2025,7 +2030,7 @@ export const UI_LOCALES = {
     // PDF extraction errors
     errorPdfJsLoadFailed: 'Не вдалося почати оброблення PDF.',
     errorPdfPasswordProtected: 'Цей PDF захищений паролем.',
-    errorPdfTooLarge: 'PDF завеликий ({size} МБ). Максимальний розмір: {max} МБ.',
+    errorPdfTooLarge: 'PDF завеликий ({size} МіБ). Максимальний розмір: {max} МіБ.',
     errorPdfNoTextLayer: 'У цьому PDF немає читабельного текстового шару.',
     errorPdfExtractionFailed: 'Не вдалося витягти вміст PDF: {error}',
     errorPdfUrlNotFound: 'Не вдалося визначити адресу PDF-файлу.',
@@ -2149,7 +2154,7 @@ export const UI_LOCALES = {
     unknownError: 'Невідома помилка',
     
     // PDF File Selection Dialog
-    pdfFileSelectionDialogTitle: 'Виберіть PDF файл',
+    pdfFileSelectionDialogTitle: 'Виберіть PDF-файл',
     pdfFileSelectionDialogMessage: 'Виберіть локальний PDF-файл для обробки.',
     ok: 'ОК',
     deepseekApiKey: 'API-ключ DeepSeek',
@@ -2216,6 +2221,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Оброблення PDF за допомогою ШІ: сторінка {page}/{pages}…',
     errorPdfIncomplete: 'Вміст PDF витягнуто не повністю. Не оброблено сторінки: {pages}.',
     errorPdfDataUnavailable: 'Виберіть PDF-файл або відкрийте його на вкладці браузера та спробуйте ще раз.',
+    errorPdfFileMismatch: 'Виберіть PDF-файл, відкритий у браузері, і спробуйте ще раз.',
     statusRenderingPdfPages_one: 'Відтворення PDF: {pages} сторінка…',
     statusRenderingPdfPages_few: 'Відтворення PDF: {pages} сторінки…',
     statusRenderingPdfPages_many: 'Відтворення PDF: {pages} сторінок…',
@@ -2700,6 +2706,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Die Bildübersetzung ist fehlgeschlagen. Prüfen Sie den ausgewählten Anbieter für Bildübersetzung und den API-Schlüssel.',
     errorAbstractGenerationFailed: 'Zusammenfassung konnte nicht generiert werden. Überprüfen Sie Ihren API-Schlüssel und versuchen Sie es erneut.',
     errorPdfGenerationFailed: 'Die PDF-Datei konnte nicht erstellt werden. Versuchen Sie es erneut oder wählen Sie ein anderes Format.',
+    errorSaveFileFailed: 'Die Datei konnte nicht gespeichert werden.',
     errorEpubGenerationFailed: 'EPUB konnte nicht generiert werden. Versuchen Sie es erneut oder überprüfen Sie Ihre Einstellungen.',
     errorFb2GenerationFailed: 'FB2 konnte nicht generiert werden. Versuchen Sie es erneut oder überprüfen Sie Ihre Einstellungen.',
     errorMarkdownGenerationFailed: 'Markdown konnte nicht generiert werden. Versuchen Sie es erneut oder überprüfen Sie Ihre Einstellungen.',
@@ -2952,7 +2959,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'Der importierte Selektoren-Cache ist zu groß ({size} MB). Maximum: {max} MB.',
     errorPdfUrlNotFound: 'Die URL der PDF-Datei konnte nicht ermittelt werden.',
     errorPdfJsLoadFailed: 'Die PDF-Verarbeitung konnte nicht initialisiert werden.',
-    errorPdfTooLarge: 'Die PDF-Datei ist zu groß ({size} MB). Maximale Größe: {max} MB.',
+    errorPdfTooLarge: 'Die PDF-Datei ist zu groß ({size} MiB). Maximale Größe: {max} MiB.',
     errorPdfPasswordProtected: 'Diese PDF-Datei ist passwortgeschützt.',
     errorPdfNoTextLayer: 'Diese PDF-Datei hat keine lesbare Textebene.',
     errorPdfExtractionFailed: 'Der PDF-Inhalt konnte nicht extrahiert werden: {error}',
@@ -2970,6 +2977,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'PDF-Seite {page}/{pages} wird mit KI verarbeitet…',
     errorPdfIncomplete: 'Die PDF-Extraktion ist unvollständig. Fehlgeschlagene Seiten: {pages}.',
     errorPdfDataUnavailable: 'Wählen Sie die PDF-Datei aus oder öffnen Sie sie in einem Browser-Tab. Versuchen Sie es dann erneut.',
+    errorPdfFileMismatch: 'Wählen Sie die im Browser geöffnete PDF-Datei aus und versuchen Sie es erneut.',
     statusRenderingPdfPages_one: '{pages} PDF-Seite wird gerendert…',
     statusRenderingPdfPages_few: '{pages} PDF-Seiten werden gerendert…',
     statusRenderingPdfPages_many: '{pages} PDF-Seiten werden gerendert…',
@@ -3449,6 +3457,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'La traduction de l’image a échoué. Vérifiez le fournisseur de traduction d’images sélectionné et la clé API.',
     errorAbstractGenerationFailed: 'Impossible de générer le résumé. Vérifiez votre clé API et réessayez.',
     errorPdfGenerationFailed: 'Impossible de créer le PDF. Réessayez ou choisissez un autre format.',
+    errorSaveFileFailed: 'Impossible d’enregistrer le fichier.',
     errorEpubGenerationFailed: 'Impossible de générer l\'EPUB. Réessayez ou vérifiez vos paramètres.',
     errorFb2GenerationFailed: 'Impossible de générer le FB2. Réessayez ou vérifiez vos paramètres.',
     errorMarkdownGenerationFailed: 'Impossible de générer le Markdown. Réessayez ou vérifiez vos paramètres.',
@@ -3719,7 +3728,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'Le cache des sélecteurs importé est trop volumineux ({size} Mo). Maximum : {max} Mo.',
     errorPdfUrlNotFound: 'Impossible de déterminer l’URL du fichier PDF.',
     errorPdfJsLoadFailed: 'Impossible d’initialiser le traitement du PDF.',
-    errorPdfTooLarge: 'Le PDF est trop volumineux ({size} Mo). Taille maximale : {max} Mo.',
+    errorPdfTooLarge: 'Le PDF est trop volumineux ({size} Mio). Taille maximale : {max} Mio.',
     errorPdfPasswordProtected: 'Ce PDF est protégé par un mot de passe.',
     errorPdfNoTextLayer: 'Ce PDF ne contient aucune couche de texte lisible.',
     errorPdfExtractionFailed: 'Impossible d’extraire le contenu du PDF : {error}',
@@ -3737,6 +3746,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Traitement de la page PDF {page}/{pages} avec l’IA…',
     errorPdfIncomplete: 'L’extraction du PDF est incomplète. Pages en échec : {pages}.',
     errorPdfDataUnavailable: 'Sélectionnez le fichier PDF ou ouvrez-le dans un onglet du navigateur, puis réessayez.',
+    errorPdfFileMismatch: 'Sélectionnez le PDF ouvert dans le navigateur, puis réessayez.',
     statusRenderingPdfPages_one: 'Rendu de {pages} page PDF…',
     statusRenderingPdfPages_few: 'Rendu de {pages} pages PDF…',
     statusRenderingPdfPages_many: 'Rendu de {pages} pages PDF…',
@@ -4216,6 +4226,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'No se pudo traducir la imagen. Compruebe el proveedor de traducción de imágenes seleccionado y la clave API.',
     errorAbstractGenerationFailed: 'No se pudo generar el resumen. Verifique su clave API e intente nuevamente.',
     errorPdfGenerationFailed: 'No se pudo crear el PDF. Inténtelo de nuevo o elija otro formato.',
+    errorSaveFileFailed: 'No se pudo guardar el archivo.',
     errorEpubGenerationFailed: 'No se pudo generar el EPUB. Intente nuevamente o verifique su configuración.',
     errorFb2GenerationFailed: 'No se pudo generar el FB2. Intente nuevamente o verifique su configuración.',
     errorMarkdownGenerationFailed: 'No se pudo generar el Markdown. Intente nuevamente o verifique su configuración.',
@@ -4487,7 +4498,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'La caché de selectores importada es demasiado grande ({size} MB). Máximo: {max} MB.',
     errorPdfUrlNotFound: 'No se pudo determinar la URL del archivo PDF.',
     errorPdfJsLoadFailed: 'No se pudo iniciar el procesamiento del PDF.',
-    errorPdfTooLarge: 'El PDF es demasiado grande ({size} MB). Tamaño máximo: {max} MB.',
+    errorPdfTooLarge: 'El PDF es demasiado grande ({size} MiB). Tamaño máximo: {max} MiB.',
     errorPdfPasswordProtected: 'Este PDF está protegido con contraseña.',
     errorPdfNoTextLayer: 'Este PDF no tiene una capa de texto legible.',
     errorPdfExtractionFailed: 'No se pudo extraer el contenido del PDF: {error}',
@@ -4505,6 +4516,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Procesando la página PDF {page}/{pages} con IA…',
     errorPdfIncomplete: 'La extracción del PDF está incompleta. Páginas con errores: {pages}.',
     errorPdfDataUnavailable: 'Seleccione el archivo PDF o ábralo en una pestaña del navegador y vuelva a intentarlo.',
+    errorPdfFileMismatch: 'Selecciona el PDF abierto en el navegador y vuelve a intentarlo.',
     statusRenderingPdfPages_one: 'Representando {pages} página PDF…',
     statusRenderingPdfPages_few: 'Representando {pages} páginas PDF…',
     statusRenderingPdfPages_many: 'Representando {pages} páginas PDF…',
@@ -4984,6 +4996,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Impossibile tradurre l’immagine. Controlla il fornitore selezionato per la traduzione delle immagini e la chiave API.',
     errorAbstractGenerationFailed: 'Impossibile generare il riassunto. Verifica la tua chiave API e riprova.',
     errorPdfGenerationFailed: 'Impossibile creare il PDF. Riprova o scegli un altro formato.',
+    errorSaveFileFailed: 'Impossibile salvare il file.',
     errorEpubGenerationFailed: 'Impossibile generare l\'EPUB. Riprova o verifica le tue impostazioni.',
     errorFb2GenerationFailed: 'Impossibile generare il FB2. Riprova o verifica le tue impostazioni.',
     errorMarkdownGenerationFailed: 'Impossibile generare il Markdown. Riprova o verifica le tue impostazioni.',
@@ -5254,7 +5267,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'La cache dei selettori importata è troppo grande ({size} MB). Massimo: {max} MB.',
     errorPdfUrlNotFound: 'Impossibile determinare l’URL del file PDF.',
     errorPdfJsLoadFailed: 'Impossibile inizializzare l’elaborazione del PDF.',
-    errorPdfTooLarge: 'Il PDF è troppo grande ({size} MB). Dimensione massima: {max} MB.',
+    errorPdfTooLarge: 'Il PDF è troppo grande ({size} MiB). Dimensione massima: {max} MiB.',
     errorPdfPasswordProtected: 'Questo PDF è protetto da password.',
     errorPdfNoTextLayer: 'Questo PDF non ha un livello di testo leggibile.',
     errorPdfExtractionFailed: 'Impossibile estrarre il contenuto del PDF: {error}',
@@ -5272,6 +5285,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Elaborazione della pagina PDF {page}/{pages} con l’IA…',
     errorPdfIncomplete: 'L’estrazione del PDF è incompleta. Pagine non riuscite: {pages}.',
     errorPdfDataUnavailable: 'Seleziona il file PDF o aprilo in una scheda del browser, quindi riprova.',
+    errorPdfFileMismatch: 'Seleziona il PDF aperto nel browser e riprova.',
     statusRenderingPdfPages_one: 'Rendering di {pages} pagina PDF…',
     statusRenderingPdfPages_few: 'Rendering di {pages} pagine PDF…',
     statusRenderingPdfPages_many: 'Rendering di {pages} pagine PDF…',
@@ -5751,6 +5765,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: 'Não foi possível traduzir a imagem. Verifique o provedor de tradução de imagens selecionado e a chave API.',
     errorAbstractGenerationFailed: 'Não foi possível gerar o resumo. Verifique sua chave API e tente novamente.',
     errorPdfGenerationFailed: 'Não foi possível criar o PDF. Tente novamente ou escolha outro formato.',
+    errorSaveFileFailed: 'Não foi possível salvar o arquivo.',
     errorEpubGenerationFailed: 'Não foi possível gerar o EPUB. Tente novamente ou verifique suas configurações.',
     errorFb2GenerationFailed: 'Não foi possível gerar o FB2. Tente novamente ou verifique suas configurações.',
     errorMarkdownGenerationFailed: 'Não foi possível gerar o Markdown. Tente novamente ou verifique suas configurações.',
@@ -6021,7 +6036,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'O cache de seletores importado é muito grande ({size} MB). Máximo: {max} MB.',
     errorPdfUrlNotFound: 'Não foi possível determinar o URL do arquivo PDF.',
     errorPdfJsLoadFailed: 'Não foi possível iniciar o processamento do PDF.',
-    errorPdfTooLarge: 'O PDF é muito grande ({size} MB). Tamanho máximo: {max} MB.',
+    errorPdfTooLarge: 'O PDF é muito grande ({size} MiB). Tamanho máximo: {max} MiB.',
     errorPdfPasswordProtected: 'Este PDF é protegido por senha.',
     errorPdfNoTextLayer: 'Este PDF não tem uma camada de texto legível.',
     errorPdfExtractionFailed: 'Não foi possível extrair o conteúdo do PDF: {error}',
@@ -6039,6 +6054,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'Processando a página PDF {page}/{pages} com IA…',
     errorPdfIncomplete: 'A extração do PDF está incompleta. Páginas com falha: {pages}.',
     errorPdfDataUnavailable: 'Selecione o arquivo PDF ou abra-o em uma aba do navegador e tente novamente.',
+    errorPdfFileMismatch: 'Selecione o PDF aberto no navegador e tente novamente.',
     statusRenderingPdfPages_one: 'Renderizando {pages} página do PDF…',
     statusRenderingPdfPages_few: 'Renderizando {pages} páginas do PDF…',
     statusRenderingPdfPages_many: 'Renderizando {pages} páginas do PDF…',
@@ -6521,6 +6537,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: '图片翻译失败。请检查所选图像翻译提供商和 API 密钥。',
     errorAbstractGenerationFailed: '无法生成摘要。请检查您的API密钥并重试。',
     errorPdfGenerationFailed: '无法创建 PDF。请重试或选择其他格式。',
+    errorSaveFileFailed: '无法保存文件。',
     errorEpubGenerationFailed: '无法生成EPUB。请重试或检查您的设置。',
     errorFb2GenerationFailed: '无法生成FB2。请重试或检查您的设置。',
     errorMarkdownGenerationFailed: '无法生成Markdown。请重试或检查您的设置。',
@@ -6717,7 +6734,7 @@ export const UI_LOCALES = {
     unknownError: '未知错误',
     
     // PDF File Selection Dialog
-    pdfFileSelectionDialogTitle: '选择PDF文件',
+    pdfFileSelectionDialogTitle: '选择 PDF 文件',
     pdfFileSelectionDialogMessage: '请选择要处理的本地 PDF 文件。',
     ok: '确定',
     deepseekApiKey: 'DeepSeek API密钥',
@@ -6779,7 +6796,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: '导入的选择器缓存过大（{size} MB）。上限：{max} MB。',
     errorPdfUrlNotFound: '无法确定 PDF 文件的 URL。',
     errorPdfJsLoadFailed: '无法初始化 PDF 处理。',
-    errorPdfTooLarge: 'PDF 过大（{size} MB）。最大大小：{max} MB。',
+    errorPdfTooLarge: 'PDF 过大（{size} MiB）。最大大小：{max} MiB。',
     errorPdfPasswordProtected: '此 PDF 受密码保护。',
     errorPdfNoTextLayer: '此 PDF 没有可读取的文本层。',
     errorPdfExtractionFailed: '无法提取 PDF 内容：{error}',
@@ -6797,6 +6814,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: '正在使用 AI 处理 PDF 第 {page}/{pages} 页…',
     errorPdfIncomplete: 'PDF 提取不完整。失败的页面：{pages}。',
     errorPdfDataUnavailable: '请选择 PDF 文件或在浏览器标签页中打开，然后重试。',
+    errorPdfFileMismatch: '请选择浏览器中已打开的 PDF，然后重试。',
     statusRenderingPdfPages_one: '正在渲染 {pages} 页 PDF…',
     statusRenderingPdfPages_few: '正在渲染 {pages} 页 PDF…',
     statusRenderingPdfPages_many: '正在渲染 {pages} 页 PDF…',
@@ -7276,6 +7294,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: '画像を翻訳できませんでした。選択した画像翻訳プロバイダーと API キーを確認してください。',
     errorAbstractGenerationFailed: '要約を生成できませんでした。APIキーを確認して再試行してください。',
     errorPdfGenerationFailed: 'PDF を作成できませんでした。再試行するか、別の形式を選択してください。',
+    errorSaveFileFailed: 'ファイルを保存できませんでした。',
     errorEpubGenerationFailed: 'EPUBを生成できませんでした。再試行するか、設定を確認してください。',
     errorFb2GenerationFailed: 'FB2を生成できませんでした。再試行するか、設定を確認してください。',
     errorMarkdownGenerationFailed: 'Markdownを生成できませんでした。再試行するか、設定を確認してください。',
@@ -7472,7 +7491,7 @@ export const UI_LOCALES = {
     unknownError: '不明なエラー',
     
     // PDF File Selection Dialog
-    pdfFileSelectionDialogTitle: 'PDFファイルを選択',
+    pdfFileSelectionDialogTitle: 'PDF ファイルを選択',
     pdfFileSelectionDialogMessage: '処理するローカル PDF ファイルを選択してください。',
     ok: 'OK',
     deepseekApiKey: 'DeepSeek APIキー',
@@ -7541,7 +7560,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: 'インポートするセレクターのキャッシュが大きすぎます（{size} MB）。上限：{max} MB。',
     errorPdfUrlNotFound: 'PDF ファイルの URL を特定できませんでした。',
     errorPdfJsLoadFailed: 'PDF 処理を初期化できませんでした。',
-    errorPdfTooLarge: 'PDF が大きすぎます（{size} MB）。上限：{max} MB。',
+    errorPdfTooLarge: 'PDF が大きすぎます（{size} MiB）。上限：{max} MiB。',
     errorPdfPasswordProtected: 'この PDF はパスワードで保護されています。',
     errorPdfNoTextLayer: 'この PDF には読み取れるテキストレイヤーがありません。',
     errorPdfExtractionFailed: 'PDF の内容を抽出できませんでした：{error}',
@@ -7559,6 +7578,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'AI で PDF の {page}/{pages} ページを処理中…',
     errorPdfIncomplete: 'PDF の抽出が完了していません。失敗したページ：{pages}。',
     errorPdfDataUnavailable: 'PDF ファイルを選択するかブラウザーのタブで開いてから、再試行してください。',
+    errorPdfFileMismatch: 'ブラウザーで開いている PDF を選択し、もう一度お試しください。',
     statusRenderingPdfPages_one: 'PDF の {pages} ページを描画中…',
     statusRenderingPdfPages_few: 'PDF の {pages} ページを描画中…',
     statusRenderingPdfPages_many: 'PDF の {pages} ページを描画中…',
@@ -8038,6 +8058,7 @@ export const UI_LOCALES = {
     errorImageTranslationFailed: '이미지를 번역하지 못했습니다. 선택한 이미지 번역 제공업체와 API 키를 확인하세요.',
     errorAbstractGenerationFailed: '요약을 생성할 수 없습니다. API 키를 확인하고 다시 시도하세요.',
     errorPdfGenerationFailed: 'PDF를 만들 수 없습니다. 다시 시도하거나 다른 형식을 선택하세요.',
+    errorSaveFileFailed: '파일을 저장할 수 없습니다.',
     errorEpubGenerationFailed: 'EPUB를 생성할 수 없습니다. 다시 시도하거나 설정을 확인하세요.',
     errorFb2GenerationFailed: 'FB2를 생성할 수 없습니다. 다시 시도하거나 설정을 확인하세요.',
     errorMarkdownGenerationFailed: 'Markdown을 생성할 수 없습니다. 다시 시도하거나 설정을 확인하세요.',
@@ -8304,7 +8325,7 @@ export const UI_LOCALES = {
     errorImportCacheTooLarge: '가져온 선택자 캐시가 너무 큽니다({size} MB). 최대: {max} MB.',
     errorPdfUrlNotFound: 'PDF 파일 URL을 확인할 수 없습니다.',
     errorPdfJsLoadFailed: 'PDF 처리를 초기화할 수 없습니다.',
-    errorPdfTooLarge: 'PDF가 너무 큽니다({size} MB). 최대 크기: {max} MB.',
+    errorPdfTooLarge: 'PDF가 너무 큽니다({size} MiB). 최대 크기: {max} MiB.',
     errorPdfPasswordProtected: '이 PDF는 암호로 보호되어 있습니다.',
     errorPdfNoTextLayer: '이 PDF에는 읽을 수 있는 텍스트 레이어가 없습니다.',
     errorPdfExtractionFailed: 'PDF 내용을 추출할 수 없습니다: {error}',
@@ -8322,6 +8343,7 @@ export const UI_LOCALES = {
     statusProcessingPdfPage: 'AI로 PDF {page}/{pages}페이지 처리 중…',
     errorPdfIncomplete: 'PDF 추출이 완료되지 않았습니다. 실패한 페이지: {pages}.',
     errorPdfDataUnavailable: 'PDF 파일을 선택하거나 브라우저 탭에서 연 다음 다시 시도하세요.',
+    errorPdfFileMismatch: '브라우저에서 열려 있는 PDF를 선택한 다음 다시 시도하세요.',
     statusRenderingPdfPages_one: 'PDF {pages}페이지 렌더링 중…',
     statusRenderingPdfPages_few: 'PDF {pages}페이지 렌더링 중…',
     statusRenderingPdfPages_many: 'PDF {pages}페이지 렌더링 중…',
@@ -8495,7 +8517,20 @@ export function formatMessage(key, langCode, params = {}) {
   const ownString = (dictionary, name) => Object.hasOwn(dictionary, name) && typeof dictionary[name] === 'string' ? dictionary[name] : '';
   const template = ownString(ADVANCED_LOCALES[localeCode], key) || ownString(locale, pluralKey) || ownString(locale, key) ||
     ownString(ADVANCED_LOCALES.en, key) || ownString(UI_LOCALES.en, pluralKey) || ownString(UI_LOCALES.en, key) || key;
-  return template.replace(/\{(\w+)\}/g, (placeholder, name) =>
-    Object.hasOwn(values, name) ? String(values[name]) : placeholder);
+  return template.replace(/\{(\w+)\}/g, (placeholder, name) => {
+    if (!Object.hasOwn(values, name)) return placeholder;
+    const value = values[name];
+    if (key === 'errorPdfTooLarge' && (name === 'size' || name === 'max') &&
+        (typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)))) {
+      const amount = Number(value);
+      if (Number.isFinite(amount)) {
+        return new Intl.NumberFormat(getLocaleTag(localeCode), {
+          minimumFractionDigits: name === 'size' ? 1 : 0,
+          maximumFractionDigits: 1,
+        }).format(amount);
+      }
+    }
+    return String(value);
+  });
 }
 

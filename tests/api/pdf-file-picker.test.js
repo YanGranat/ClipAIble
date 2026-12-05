@@ -13,8 +13,17 @@ describe('PDF file picker feedback', () => {
   it.each(['Different.pdf', 'sample.txt'])('rejects a mismatching selected file: %s', async name => {
     const file = { name, type: 'application/pdf', size: 10, arrayBuffer: vi.fn() };
     vi.stubGlobal('window', { showOpenFilePicker: async () => [{ getFile: async () => file }] });
-    await expect(requestPdfFileSelection('file:///Sample.pdf')).rejects.toMatchObject({ translationKey: 'errorPdfDataUnavailable' });
+    await expect(requestPdfFileSelection('file:///Sample.pdf')).rejects.toMatchObject({
+      translationKey: 'errorPdfFileMismatch', translationParams: {},
+      message: tSync('errorPdfFileMismatch', 'ru'),
+    });
     expect(file.arrayBuffer).not.toHaveBeenCalled();
+  });
+  it('preserves spaces, CJK characters and Windows case equivalence in a decoded filename', async () => {
+    const bytes = new TextEncoder().encode('%PDF-1.7\nExample').buffer;
+    const file = { name: '観測 SAMPLE.PDF', type: 'application/pdf', size: bytes.byteLength, arrayBuffer: async () => bytes };
+    vi.stubGlobal('window', { showOpenFilePicker: async () => [{ getFile: async () => file }] });
+    await expect(requestPdfFileSelection('file:///Reports/' + encodeURIComponent('観測 sample.pdf'))).resolves.toBe(bytes);
   });
   it('accepts decoded Unicode and case-equivalent local filenames, but validates their bytes', async () => {
     const bytes = new TextEncoder().encode('%PDF-1.7\nExample').buffer;

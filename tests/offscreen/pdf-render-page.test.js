@@ -30,14 +30,14 @@ function fixture({ blank = false } = {}) {
 describe('Shared PDF page rasterizer', () => {
   it('keeps all marks and relative positions while removing empty margins around a graphic insert', async () => {
     const { page, context, created, operation } = fixture();
-    await expect(renderPdfPage(page, 2, 2, operation, true)).resolves.toMatchObject({ width: 6, height: 4 });
+    await expect(renderPdfPage(page, 2, 2, operation, { trimBlankMargins: true })).resolves.toMatchObject({ width: 6, height: 4 });
     expect(context.drawImage).toHaveBeenCalledExactlyOnceWith(created[0], 1, 2, 6, 4, 0, 0, 6, 4);
     expect(created.every(canvas => canvas.width === 0 && canvas.height === 0)).toBe(true);
   });
 
   it('skips a fully white graphic page without encoding or copying its pixels', async () => {
     const { page, context, created, operation } = fixture({ blank: true });
-    await expect(renderPdfPage(page, 2, 2, operation, true)).resolves.toBeNull();
+    await expect(renderPdfPage(page, 2, 2, operation, { trimBlankMargins: true })).resolves.toBeNull();
     expect(context.drawImage).not.toHaveBeenCalled();
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({ width: 0, height: 0 });

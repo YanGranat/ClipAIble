@@ -349,6 +349,16 @@ export function getDocumentLanguageTag(language) {
   catch { return 'und'; }
 }
 
+/** Resolve the document's base direction from its language and script. */
+export function getDocumentDirection(language) {
+  const locale = new Intl.Locale(getDocumentLanguageTag(language));
+  const runtimeLocale = /** @type {Intl.Locale & {
+   * getTextInfo?: () => {direction: string}, textInfo?: {direction: string}
+   * }} */ (locale);
+  const textInfo = runtimeLocale.getTextInfo?.() ?? runtimeLocale.textInfo;
+  return textInfo?.direction === 'rtl' ? 'rtl' : 'ltr';
+}
+
 /**
  * Get locale string from language code
  * @param {string} langCode - Language code (e.g., 'ru', 'en', 'ua')

@@ -6,6 +6,8 @@ import { isExcluded, isIcon } from '../../scripts/extraction/extractor/filters.j
 import { isDecorativeImage, isTrackingPixel, extractBestImageUrl } from '../../scripts/extraction/extractor/images.js';
 import { extractStandfirst } from '../../scripts/extraction/extractor/standfirst.js';
 import { findMainContent } from '../../scripts/extraction/extractor/discover.js';
+import { runExtraction } from '../../scripts/extraction/extractor/index.js';
+import * as loading from '../../scripts/extraction/extractor/spa.js';
 import { collectCandidateElements, parseElements, handleTable } from '../../scripts/extraction/extractor/parse.js';
 
 const windows = [];
@@ -23,6 +25,15 @@ function extract(markup) {
   const root = win.document.querySelector('article');
   return parseElements(win, collectCandidateElements(root, win), state, constants, win.location.href);
 }
+function unwrappedPage(markup, title) {
+  const win = page(markup);
+  const wrapper = win.document.querySelector('article');
+  wrapper.replaceWith(...wrapper.childNodes);
+  win.document.title = title;
+  vi.stubGlobal('window', win);
+  vi.spyOn(loading, 'waitForContentLoad').mockResolvedValue();
+  return win;
+}
 afterEach(() => {
   for (const win of windows.splice(0)) win.close();
   vi.unstubAllGlobals();
@@ -30,6 +41,53 @@ afterEach(() => {
 });
 
 describe('Semantic article content', () => {
+  it('keeps authored text when a layout wrapper names several included components', async () => {
+    unwrappedPage(`<main><div class="social-share-container related-links-container article-text-container"><h1>Field report</h1>
+      <p>The measured water level increased steadily during the second week of the winter survey.</p>
+      <p>The team returned to the three elevated gauges and verified each independent measurement.</p>
+      <p>Each additional observation records a careful comparison with the baseline reference.</p>
+      <p>The original map explains how all of the observers selected the final field locations.</p>
+      <div class="related"><p>More unrelated stories from the publisher's archive.</p></div>
+      </div></main>`, 'Field report');
+
+    const result = await runExtraction('https://example.test/studies/one');
+    const text = result.content.map(item => item.text).join(' ');
+    expect(text).toContain('measured water level');
+    expect(text).toContain('final field locations');
+    expect(text).not.toContain('More unrelated stories');
+  });
+
+  it('recognizes linked site branding and keeps the same image in an authored figure', () => {
+    const win = unwrappedPage(`<header><a href="/en/home" class="site__logo"><picture>
+      <img src="/marks/current.svg" alt="Research Institute Logo" width="220" height="44"></picture></a></header>
+      <article><figure><a href="/en/home"><img src="/marks/current.svg" alt="Research Institute Logo" width="220" height="44"></a>
+      <figcaption>The original mark as it appeared in the annual report.</figcaption></figure></article>`, 'Annual report');
+    const [branding, illustration] = win.document.querySelectorAll('img');
+    expect(isDecorativeImage(win, branding, [])).toBe(true);
+    expect(isDecorativeImage(win, illustration, [])).toBe(false);
+  });
+
+  it('finds independently authored chapters in a document with a different browser title', async () => {
+    const letters = 'abcdefghij'.split('').map(letter => `<a href="/catalogue#${letter}">${letter.toUpperCase()}</a>`).join(' | ');
+    unwrappedPage(`<table><tr><td>${'Database archive navigation controls. '.repeat(5)}${letters}</td></tr></table>
+      <h1>Report on mountain streams</h1><h2>Measurements</h2>
+      <p>The reference instruments measured surface water at different times after the preceding season.</p>
+      <p>The morning reference observations preceded all four experimental trials performed at the site.</p>
+      <h2>Conclusions</h2><p>Independent observations at the remaining stations confirm the calibration.</p>
+      <p>The body specifically refers readers to the <a href="/catalogue#a">first chapter of the separate index</a> for the raw measurements.</p>
+      <p>The final survey adds useful context to the previous seasonal observations recorded in the valley.</p>
+      <p>${letters}</p>`, 'Historic catalogue');
+
+    const result = await runExtraction('https://example.test/studies/one');
+    const text = result.content.map(item => item.text).join(' ');
+    expect(text).toContain('reference instruments');
+    expect(text).toContain('final survey');
+    expect(text).toContain('first chapter of the separate index');
+    expect(text).not.toContain('Database archive navigation controls');
+    expect(text).not.toContain('A | B');
+    expect(result.content.some(item => item.type === 'table')).toBe(false);
+  });
+
   it('selects the strongest article instead of the first qualifying teaser', () => {
     const win = page(`<article id="teaser"><p>${'A short overview introduces another story. '.repeat(16)}</p></article><article id="body">${Array.from({ length: 12 }, (_, i) => `<p>Observation ${i} explains the method and the measured response in sufficient detail. ${'The independent analysis includes repeated samples and explicit controls. '.repeat(4)}</p>`).join('')}</article>`);
     const container = win.document.querySelector('article');
@@ -63,6 +121,107 @@ describe('Semantic article content', () => {
     container.replaceWith(...container.childNodes);
 
     expect(findMainContent(win, win.document, element => isExcluded(win, element, constants))).toBe(win.document.body);
+  });
+
+  it.each(['<div id="TOC"><ul>', '<div><ul class="TOC">'])(
+    'keeps the entire unwrapped document identified by %s', async contentsStart => {
+      const win = unwrappedPage(`<h1>Field Survey. Prepared by the survey team.</h1>
+        ${contentsStart}<li><a href="#origin">Origin</a></li><li><a href="#appendix">Appendix</a></li></ul></div>
+        <h1 id="origin">Origin</h1><h2>Preparation</h2><p>The first survey marker identifies the origin of the reference grid.</p>
+        <p>The staff noted whether the horizon was visible before recording a reading.</p>
+        <p>Two survey staff independently inspected the area and noted where cloud cover and uneven ground affected their measurements.</p>
+        <p>Before taking another reading, they returned to the first marker, compared their notebooks, and checked the direction of the grid.</p>
+        <p>They compared a second reading with the original baseline because the initial reading was taken at the limit of their equipment.</p>
+        <div><pre><code>${'measureGridPoint();\n'.repeat(50)}</code></pre></div>
+        <h1 id="appendix">Appendix</h1><p>The last marker was reserved for an independent measurement.</p>
+        <footer><p>Publisher controls and recommendations belong outside the document.</p></footer>`, 'Field Survey | Scientific Archive');
+      const result = await runExtraction(win.location.href);
+      const paragraphs = result.content.filter(item => item.type === 'paragraph').map(item => item.text);
+      expect(result.error).toBeUndefined();
+      expect(paragraphs).toContain('The first survey marker identifies the origin of the reference grid.');
+      expect(paragraphs.at(-1)).toBe('The last marker was reserved for an independent measurement.');
+      expect(result.content.some(item => item.type === 'code')).toBe(true);
+      expect(result.content.some(item => item.id === 'appendix' || item.sourceFragmentIds?.includes('appendix'))).toBe(true);
+    });
+
+  it('uses named chapter destinations with a punctuated document headline', async () => {
+    const win = unwrappedPage(`<div><h1>Field. Survey</h1></div>
+      <p class="toc"><a href="#origin">Origin</a>, <a href="#appendix">Appendix</a>.</p>
+      <h2><a name="origin"></a>Origin</h2><p>The first measurement established an initial baseline.</p>
+      <div><pre><code>${'readMeasurement();\n'.repeat(50)}</code></pre></div>
+      <h2><a name="appendix"></a>Appendix</h2><p>Additional data appear at the end of the record.</p>`, 'Field Survey | Scientific Archive');
+    expect(findMainContent(win, win.document, element => isExcluded(win, element, constants))).toBe(win.document.body);
+    const result = await runExtraction(win.location.href);
+    expect(result.error).toBeUndefined();
+    expect(result.content.filter(item => item.type === 'paragraph').map(item => item.text)).toEqual([
+      'The first measurement established an initial baseline.', 'Additional data appear at the end of the record.'
+    ]);
+    expect(result.content.some(item => item.id === 'appendix' || item.sourceFragmentIds?.includes('appendix'))).toBe(true);
+  });
+
+  it('uses the declared reading language rather than the page shell language', async () => {
+    const win = unwrappedPage(`<article lang="zh-Hant"><h1>Field Survey</h1><p>這是一篇介紹測量方法的文章。</p></article>`, 'Field Survey');
+    win.document.documentElement.lang = 'en';
+    expect((await runExtraction(win.location.href)).detectedLanguage).toBe('zh-Hant');
+  });
+
+  it('reads an independent newsletter edition with a masthead outside its body', async () => {
+    const win = unwrappedPage(`<div><h1>Field Survey</h1><p>Published by the regional research group.</p></div>
+      <a href="/edit" aria-label="Edit issue"> </a><div class="main newsletter">
+      <section><h2>Observations</h2><p>The field team recorded two separate measurements to account for changing visibility.</p>
+      <p>You can subscribe to future issues of this newsletter and find the original records from this edition.</p></section>
+      <section><h2>Comparison</h2><p>The second survey used the same reference points and narrower measurement intervals.</p>
+      <p>The final comparison supports the equipment ratings from the independent inspection.</p></section>
+      <div class="newsletter"><form><label>Sign up to our newsletter<input type="email"></label><button>Subscribe</button></form></div></div>`, 'Field Survey');
+    const result = await runExtraction(win.location.href);
+    expect(result.content.map(item => item.text).join(' ')).toContain('The field team recorded two separate measurements');
+    expect(result.content.map(item => item.text).join(' ')).toContain('The final comparison supports the equipment ratings');
+    expect(result.content.map(item => item.text).join(' ')).not.toContain('Sign up to our newsletter');
+  });
+
+  it('does not choose an adjacent signup panel by its newsletter class and heading', async () => {
+    const win = unwrappedPage(`<h1>Field Survey</h1><div class="main newsletter">
+      <section><h2>Register</h2><p>Subscribe to our newsletter to receive announcements from the publishing team.</p>
+      <p>Plans are available in several regions with delivery options for individual subscribers.</p>
+      <form><input type="email"><button>Subscribe</button></form></section>
+      <section><h2>Membership</h2><p>The membership includes a digest with the most recent subscription offers and announcements.</p>
+      <p>Applications for membership can be completed after choosing the frequency of published issues.</p></section></div>
+      <div class="entry-content"><p>The field report contains the original account of the inspection across both locations.</p>
+      <p>The team repeated the observations on the following morning under independent supervision.</p></div>`, 'Field Survey');
+    const result = await runExtraction(win.location.href);
+    expect(result.content.map(item => item.text).join(' ')).toContain('original account of the inspection');
+    expect(result.content.map(item => item.text).join(' ')).not.toContain('delivery options for individual subscribers');
+  });
+
+  it('keeps adjacent chapter titles and independently wrapped prose with no contents panel', async () => {
+    const initial = 'The field crew arrived early and used the original compass to establish an independent baseline.';
+    const method = 'Measurements in a separate lane were marked in a notebook before transfer to the main register.';
+    const closing = 'The final record associates these observations with the reference marker on the northern slope.';
+    const win = unwrappedPage(`<div><h1>Field Survey</h1></div><p>${initial}</p>
+      <div><h2 id="method">Method</h2></div><div><p>${method}</p>
+      <p>Each measurement was taken after the equipment had acclimated to the temperature and wind.</p></div>
+      <div><h2 id="conclusion">Conclusion</h2></div><div><p>${closing}</p>
+      <p>The original record and independent controls provide enough information to repeat the measurements.</p></div>
+      <footer><p>Download our unrelated promotional materials.</p></footer>`, 'Field Survey');
+    const result = await runExtraction(win.location.href);
+    const paragraphs = result.content.filter(item => item.type === 'paragraph').map(item => item.text);
+    expect(result.error).toBeUndefined();
+    expect(paragraphs).toEqual([initial, method,
+      'Each measurement was taken after the equipment had acclimated to the temperature and wind.', closing,
+      'The original record and independent controls provide enough information to repeat the measurements.']);
+  });
+
+  it('keeps externally linked recommendations out of document scope', () => {
+    const win = unwrappedPage(`<div><h1>Field Survey</h1></div>
+      <div><h2><a href="/publications/one">Other work</a></h2></div>
+      <div><p>${'This summary describes an unrelated publication in separate field offices. '.repeat(3)}</p>
+      <p>${'The same publication has a distinct editor and observes a separate location. '.repeat(3)}</p></div>
+      <div><h2><a href="/publications/two">More work</a></h2></div>
+      <div><p>${'This summary introduces another article in a separate project with different equipment. '.repeat(3)}</p>
+      <p>${'The study is compared with other publications that use different tools and methods. '.repeat(3)}</p></div>
+      <div class="entry-content"><p>Only the current reading belongs to the current document.</p>
+      <p>The selected reading has independent observations and a published measurement.</p></div>`, 'Field Survey');
+    expect(findMainContent(win, win.document, element => isExcluded(win, element, constants))).toBe(win.document.querySelector('.entry-content'));
   });
 
   it('distinguishes a listed chapter heading from an unrelated panel with a similar name', () => {

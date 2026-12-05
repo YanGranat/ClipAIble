@@ -4,7 +4,8 @@
 import { log } from '../../../utils/logging.js';
 import { DEFAULT_METRICS } from '../constants.js';
 import { isColumnGap } from './visual-structure-analyzer.js';
-import { SECTION_NUMBER_PATTERN } from '../utils/regex-patterns.js';
+import { SECTION_NUMBER_PATTERN, UNICODE_SENTENCE_END_PATTERN } from '../utils/regex-patterns.js';
+import { isRightToLeftText } from '../core/text-collation.js';
 
 /**
  * Check if a gap indicates a block boundary (large empty space)
@@ -17,11 +18,16 @@ import { SECTION_NUMBER_PATTERN } from '../utils/regex-patterns.js';
  * @returns {boolean} True if gap is a block boundary
  */
 export function checkBlockBoundary(effectiveGap, gapAnalysis, currentBlock, current, next = null, metrics = {}) {
-  const { normalGapMax, paragraphGapMin, mean } = gapAnalysis;
+  const { normalGapMax, paragraphGapMin, mean, median } = gapAnalysis;
   const avgFontSize = current.fontSize || 12;
   const baseFontSize = metrics.baseFontSize || gapAnalysis.baseFontSize || 12;
   if (next?.isBold && effectiveGap >= baseFontSize * 1.5 &&
       next.text?.trim().match(SECTION_NUMBER_PATTERN)?.[1]) return true;
+  // A clear inter-block gap is meaningful in scripts without sentence capitalization.
+  if (next?.text && median > 0 && effectiveGap > median * 1.35 &&
+      isRightToLeftText(current.items || []) &&
+      (UNICODE_SENTENCE_END_PATTERN.test(current.text?.trim() || '') ||
+       current.fontName && next.fontName && current.fontName !== next.fontName)) return true;
   
   // Check multiple conditions for block boundary
   const check1 = effectiveGap >= paragraphGapMin;

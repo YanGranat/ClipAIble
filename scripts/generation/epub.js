@@ -1,4 +1,3 @@
-import { assertImageResultsUsable } from '../utils/html/image-bytes.js';
 import { downloadBlob } from '../api/blob-download.js';
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName } from './document-content.js';
 // @ts-check
@@ -13,10 +12,10 @@ import { log, logError, logWarn } from '../utils/logging.js';
 import { stripHtml, markdownToHtml, sanitizeHtml } from '../utils/html.js';
 import { imageToBase64, processImagesInBatches } from '../utils/images.js';
 import ZipWriter from '../../lib/zip-writer.js';
-import { getDocumentLocalization, getDocumentLanguageTag, formatDateForDisplay, getLocaleFromLanguage } from '../utils/config.js';
+import { getDocumentLocalization, getDocumentLanguageTag, getDocumentDirection, formatDateForDisplay, getLocaleFromLanguage } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { PROCESSING_STAGES, isCancelled } from '../state/processing.js';
-import { sanitizeFilename } from '../utils/security.js';
+import { isValidExternalUrl, sanitizeFilename } from '../utils/security.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
@@ -274,9 +273,10 @@ function generateContentOpf(bookId, title, author, lang, pubDate, sourceUrl, gen
   
   // Content always first, then nav (TOC) if enabled
   const navInSpine = generateToc ? '\n    <itemref idref="nav"/>' : '';
+  const direction = getDocumentDirection(lang);
   
   return `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId" dir="${direction}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
     <dc:identifier id="BookId">${bookId}</dc:identifier>
     <dc:title>${escapedTitle}</dc:title>
@@ -292,7 +292,7 @@ ${/^\d{4}(?:-\d{2})?(?:-\d{2})?(?:T.*)?$/.test(pubDate) && !isNaN(Date.parse(pub
     <item id="content" href="content.xhtml" media-type="application/xhtml+xml"/>
     <item id="style" href="style.css" media-type="text/css"/>
   </manifest>
-  <spine toc="ncx">
+  <spine toc="ncx"${direction === 'rtl' ? ' page-progression-direction="rtl"' : ''}>
     <itemref idref="content"/>${navInSpine}
   </spine>
 </package>`;
@@ -338,7 +338,7 @@ function generateNavXhtml(title, headings, generateToc, language = 'en') {
   const langAttr = getDocumentLanguageTag(langCode);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeXml(langAttr)}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeXml(langAttr)}" dir="${getDocumentDirection(langAttr)}">
 <head>
   <meta charset="UTF-8"/>
   <title>Navigation</title>
@@ -477,10 +477,10 @@ function generateContentXhtml(content, title, author, pubDate, sourceUrl, headin
     }
   }
   
-  // langCode already computed above, use it for xml:lang
+  const langAttr = getDocumentLanguageTag(langCode);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(getDocumentLanguageTag(langCode))}">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(langAttr)}" dir="${getDocumentDirection(langAttr)}">
 <head>
   <meta charset="UTF-8"/>
   <title>${escapedTitle}</title>
@@ -536,10 +536,15 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
     }
     
     case 'image': {
-      // Use embedded path if available, otherwise original src
       const src = item._epubSrc || '';
       const idAttr = item.id ? ` id="${escapeXml(item.id)}"` : '';
-      if (!src) return item.src ? `    <p${idAttr}>${serializeXmlInline(sanitizeHtml(`<a href="${escapeXml(item.src)}">${escapeXml(item.alt || item.caption || item.src)}</a>`, sourceUrl), 'xhtml')}</p>\n` : '';
+      if (!src) {
+        const reference = isValidExternalUrl(item.src) ? item.src : '';
+        const label = escapeXml(documentPlainText(imageCaptionItem(item, item.alt || reference), sourceUrl));
+        if (!label) return '';
+        const fallback = reference ? `<a href="${escapeXml(reference)}">${label}</a>` : label;
+        return `    <p${idAttr}>${serializeXmlInline(fallback, 'xhtml')}</p>\n`;
+      }
       const alt = escapeXml(item.alt || '');
       
       // Check if caption is generic (e.g., "image3", "image1", "photo2", etc.)
@@ -578,8 +583,6 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
         caption = captionItem.format === 'text' ? escapeXml(captionItem.text)
           : sanitizeHtmlForXhtml(captionItem.html ?? documentText(captionItem, sourceUrl), sourceUrl);
       }
-      if (!src) return '';
-
       let figureHtml = `    <figure${idAttr}><img src="${escapeXml(src)}" alt="${alt}"/>`;
       if (caption) {
         figureHtml += `<figcaption>${caption}</figcaption>`;
@@ -707,7 +710,7 @@ a {
 blockquote {
   margin: 1em 0;
   padding: 0.5em 1em;
-  border-left: 3px solid #ccc;
+  border-inline-start: 3px solid #ccc;
   background: #f9f9f9;
   font-style: italic;
 }
@@ -735,9 +738,15 @@ pre code {
   padding: 0;
 }
 
+[dir="rtl"] :is(pre, code):not([dir]) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: start;
+}
+
 ul, ol {
   margin: 0.8em 0;
-  padding-left: 1.5em;
+  padding-inline-start: 1.5em;
 }
 
 li {
@@ -774,7 +783,7 @@ table {
 th, td {
   border: 1px solid #ddd;
   padding: 0.5em;
-  text-align: left;
+  text-align: start;
 }
 
 .table-muted {
@@ -800,7 +809,7 @@ nav h2 {
 
 nav ol {
   list-style: decimal;
-  padding-left: 1.5em;
+  padding-inline-start: 1.5em;
 }
 
 nav li {
@@ -853,7 +862,6 @@ async function embedEpubImages(zip, content, updateState, options) {
   );
   
   if (options?.processingRunId !== undefined && isCancelled(options.processingRunId)) throw new DOMException('Processing cancelled', 'AbortError');
-  assertImageResultsUsable(results);
 
   // Process results and add to ZIP
   for (const { item, imageData, index } of results) {

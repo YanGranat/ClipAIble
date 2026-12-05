@@ -129,4 +129,14 @@ describe('Native PDF figure ownership', () => {
     expect(await test(rasterPage([[0, 0, width, height]]), [])).toBeNull();
     expect(await test(rasterPage([[140, 120, 164, 144]]), [])).toBeNull();
   });
+
+  it('preserves a raster image near the bottom only when it is tied to its caption', async () => {
+    const caption = span('Figure 1: Reference measurements', 108, 727, 212);
+    const earlier = span('The body of the report precedes the illustration.', 100, 525, 287);
+    const findRaster = (bottom, left = 100, right = 420) =>
+      findFigureRegion(rasterPage([[left, 570, right, bottom]]), [earlier, caption], caption, [], viewport, width, height, { check() {} });
+    expect(await findRaster(705)).toMatchObject({ labelSet: new Set(), sourceTop: 560, bottom: 715 });
+    expect(await findRaster(654)).toBeNull();
+    expect(await findRaster(705, 375, 568)).toBeNull();
+  });
 });

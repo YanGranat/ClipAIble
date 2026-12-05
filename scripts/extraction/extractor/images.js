@@ -277,6 +277,7 @@ export function isDecorativeImage(win, img, logoPatterns) {
   const naturalHeight = naturalSize.height || (naturalSize.matchesSource ? img.height : Number(img.getAttribute('height'))) || 0;
 
   if (img.getAttribute('role') === 'separator') return true;
+  if (isHeaderBrandImage(img)) return true;
   if (isCoveredImagePreview(win, img, src, naturalSize.width, naturalSize.height)) return true;
   if (naturalWidth > 0 && naturalHeight > 0 &&
       ((naturalWidth > 3 && naturalHeight <= 3) || (naturalHeight > 3 && naturalWidth <= 3))) {
@@ -333,6 +334,44 @@ export function isDecorativeImage(win, img, logoPatterns) {
   }
   
   return false;
+}
+
+/** A header's linked brand identifies the site, not an illustration of the article. */
+function isHeaderBrandImage(img) {
+  const link = img.closest('a[href]');
+  if (!link || link.textContent?.trim() || !link.closest('header,[role~="banner"],.header') ||
+      img.closest('main,article,[role~="main"],[role~="article"],figure')) return false;
+  if (!/\blogo\s*$/i.test(img.alt) && !/(?:^|[\s_-])logo(?:$|[\s_-])/i.test(link.className)) return false;
+  try {
+    const doc = img.ownerDocument;
+    const target = new URL(link.getAttribute('href'), doc.baseURI);
+    const isHome = target.pathname === '/' || /\/home\/?$/i.test(target.pathname);
+    return target.origin === new URL(doc.URL).origin && isHome && !target.hash;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Find the short caption paired with a single image through simple media wrappers.
+ * @param {Element} image
+ * @returns {Element|null}
+ */
+export function findWrappedImageCaption(image) {
+  for (let branch = image; branch.parentElement; branch = branch.parentElement) {
+    const group = branch.parentElement;
+    if (group.matches('picture')) continue;
+    if (!group.matches('div,section,p') || group.firstElementChild !== branch) return null;
+    if (group.childElementCount === 1 && !group.textContent.trim()) continue;
+    const caption = branch.nextElementSibling;
+    if (group.childElementCount !== 2 || !caption || group.querySelectorAll('img').length !== 1) return null;
+    const label = (caption.id || '') + ' ' + (caption.getAttribute('class') || '');
+    if (!caption.matches('figcaption,[role~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
+    const text = caption.textContent.trim();
+    return text && group.textContent.trim() === text && !caption.querySelector('img,video,iframe,button,input,form')
+      ? caption : null;
+  }
+  return null;
 }
 
 /**
@@ -396,6 +435,18 @@ export function getImageCaption(img, captionOwners = null, excludedElements = []
         captionOwners?.add(captionEl);
         return text;
       }
+    }
+  }
+
+  const wrappedCaption = !figure && findWrappedImageCaption(img);
+  if (wrappedCaption && readable(wrappedCaption)) {
+    const text = captionText(wrappedCaption);
+    if (text) {
+      if (captionOwners) {
+        captionOwners.add(wrappedCaption);
+        for (const child of wrappedCaption.querySelectorAll('*')) captionOwners.add(child);
+      }
+      return text;
     }
   }
 

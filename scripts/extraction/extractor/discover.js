@@ -3,7 +3,7 @@
 // Finds the main content container using multiple strategies
 
 import { getDocumentFragmentTarget, readArticleMetadataText, safeGetComputedStyle, INTERFACE_REGIONS } from './dom-utils.js';
-import { DOCUMENT_CONTENTS, EDITORIAL_CONTAINERS, isEditorialOwner, isDocumentHeadline, linkedArticlePreview } from './reading-context.js';
+import { DOCUMENT_CONTENTS, EDITORIAL_CONTAINERS, isEditorialOwner, isDocumentHeadline, isNewsletterEdition, linkedArticlePreview } from './reading-context.js';
 
 /**
  * Recognize a captioned illustration embedded in an article's prose body.
@@ -374,14 +374,28 @@ export function hasSubstantialContent(element) {
   return text.length > 100 && (paragraphs.length >= 1 || text.length > 300);
 }
 
-/** Find documents whose table of contents spans separately wrapped chapters. */
-function findContentsDocument(doc, isExcluded) {
+const SECTION_HEADINGS = 'h1,h2,h3,h4,h5,h6';
+
+/** Find the headline that identifies the document itself. */
+function findDocumentHeadlines(doc) {
   const title = doc.title.trim().toLowerCase();
-  const headlines = Array.from(doc.querySelectorAll('h1')).filter(heading => {
+  const pageTitle = title.split(/\s+[|–—]\s+/)[0];
+  const titleWords = text => text.normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ');
+  const pageTitleWords = titleWords(pageTitle);
+  return Array.from(doc.querySelectorAll('h1')).filter(heading => {
     if (heading.closest(INTERFACE_REGIONS)) return false;
     const label = readArticleMetadataText(heading).trim().toLowerCase();
-    return isDocumentHeadline(heading) || (label.length > 0 && (title.endsWith(': ' + label) || title.startsWith(label + ' ')));
+    if (isDocumentHeadline(heading)) return true;
+    if (!label) return false;
+    return title.endsWith(': ' + label) || title.startsWith(label + ' ') ||
+      !!pageTitleWords && titleWords(label) === pageTitleWords ||
+      !!pageTitle && (label.startsWith(pageTitle + '. ') || label.startsWith(pageTitle + ': '));
   });
+}
+
+/** Find documents whose table of contents spans separately wrapped chapters. */
+function findContentsDocument(doc, isExcluded) {
+  const headlines = findDocumentHeadlines(doc);
   if (!headlines.length) return null;
 
   for (const contents of doc.querySelectorAll(DOCUMENT_CONTENTS)) {
@@ -393,9 +407,13 @@ function findContentsDocument(doc, isExcluded) {
       if (section && !section.contains(contents) && !isExcluded(section) &&
           section.querySelector('h2,h3,h4,h5,h6') && section.querySelector('p,pre,blockquote,table')) {
         destinations.add(section);
-      } else if (target.matches('h2,h3') && contents.compareDocumentPosition(target) & target.DOCUMENT_POSITION_FOLLOWING &&
-          target.nextElementSibling?.matches('p,pre,blockquote,table,ul,ol,dl,div,section')) {
-        destinations.add(target);
+      } else {
+        const heading = target.closest(SECTION_HEADINGS);
+        if (heading && !headlines.includes(heading) && !isExcluded(heading) &&
+            contents.compareDocumentPosition(heading) & heading.DOCUMENT_POSITION_FOLLOWING &&
+            heading.nextElementSibling?.matches('p,pre,blockquote,table,ul,ol,dl,div,section')) {
+          destinations.add(heading);
+        }
       }
     }
     const chapters = [...destinations].filter(destination => {
@@ -420,6 +438,57 @@ function findContentsDocument(doc, isExcluded) {
   return null;
 }
 
+/** Recognize independently wrapped chapter headings and prose in one reading flow. */
+function hasSiblingChapters(win, start, owner, isExcluded) {
+  let awaitingProse = false;
+  let paragraphs = 0;
+  let characters = 0;
+  let chapters = 0;
+  for (let sibling = start.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+    if (isOutsideArticleBody(sibling, owner) || sibling.matches('article,[role~="article"],form')) continue;
+    const heading = sibling.matches(SECTION_HEADINGS) ? sibling :
+      Array.from(sibling.children).find(child => child.matches(SECTION_HEADINGS));
+    if (heading) {
+      awaitingProse = !isExcluded(heading) && !Array.from(heading.querySelectorAll('a[href]'))
+        .some(link => !getDocumentFragmentTarget(link));
+      paragraphs = 0;
+      characters = 0;
+    }
+    if (!awaitingProse) continue;
+    const blocks = sibling.matches('p') ? [sibling] : Array.from(sibling.querySelectorAll('p'));
+    for (const block of blocks) {
+      if (isOutsideArticleBody(block, sibling) || safeGetComputedStyle(win, block)?.display === 'none') continue;
+      const length = (block.textContent || '').trim().length;
+      if (length < 40) continue;
+      paragraphs++;
+      characters += length;
+      if (paragraphs < 2 || characters < 140) continue;
+      if (++chapters >= 2) return true;
+      awaitingProse = false;
+      break;
+    }
+  }
+  return false;
+}
+
+function findSiblingChapterDocument(win, doc, isExcluded) {
+  for (const headline of findDocumentHeadlines(doc)) {
+    for (let start = /** @type {Element} */ (headline); start.parentElement && start !== doc.body; start = start.parentElement) {
+      const owner = start.parentElement;
+      if ((owner === doc.body || !isExcluded(owner)) && hasSiblingChapters(win, start, owner, isExcluded)) return owner;
+    }
+  }
+  return null;
+}
+
+/** A standalone legacy document can put its headline and chapters directly in BODY. */
+function hasUnwrappedChapterDocument(win, doc, isExcluded) {
+  if (!doc.body) return false;
+  const headlines = Array.from(doc.body.children).filter(element => element.matches('h1'));
+  return headlines.length === 1 && !isExcluded(headlines[0]) &&
+    hasSiblingChapters(win, headlines[0], doc.body, isExcluded);
+}
+
 /**
  * Find main content container using multiple strategies
  * @param {Window} win - Window object
@@ -434,7 +503,8 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
     .find(element => isEditorialOwner(element) && !isExcluded(element));
   const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find(element => !isExcluded(element) &&
     safeGetComputedStyle(win, element)?.display !== 'none' &&
-    Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline)) || doc.querySelector('main');
+    Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline)) || doc.querySelector('main') ||
+    Array.from(doc.querySelectorAll('.newsletter')).find(isNewsletterEdition);
   const mainOwnsProse = main && Array.from(main.querySelectorAll('p')).filter(paragraph =>
     !paragraph.closest('article,[role~="article"],figure') && !isOutsideArticleBody(paragraph, main) &&
     (paragraph.textContent || '').trim().length >= 60).length >= 2 &&
@@ -571,6 +641,10 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
     } catch (e) { }
   }
   
+  const siblingDocument = findSiblingChapterDocument(win, doc, isExcluded);
+  if (siblingDocument) return siblingDocument;
+  if (hasUnwrappedChapterDocument(win, doc, isExcluded)) return doc.body;
+
   // Strategy 3: Score-based search (including legacy table-based layouts)
   let candidates = Array.from(doc.querySelectorAll('div, article, main, section, table'));
 

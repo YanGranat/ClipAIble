@@ -5,6 +5,10 @@ import { getProcessingSignal } from '../state/processing.js';
 import { CONFIG } from '../utils/config.js';
 import { logWarn } from '../utils/logging.js';
 
+function saveFileError(message, code) {
+  return Object.assign(new Error(message), { code, translationKey: 'errorSaveFileFailed' });
+}
+
 /** Keep the offscreen Blob URL alive until this exact download terminates. */
 export async function downloadBlob(blob, filename, processingRunId) {
   const operationId = crypto.randomUUID();
@@ -29,14 +33,16 @@ export async function downloadBlob(blob, filename, processingRunId) {
     if (finished) { await removeDownload(operationId); return; }
     check(); await setupOffscreenDocument(); check();
     const response = await message('CREATE_DOWNLOAD_URL'); check();
-    if (!response?.success || typeof response.url !== 'string' || !response.url.startsWith(`blob:${chrome.runtime.getURL('')}`)) throw new Error('Download URL unavailable');
+    if (!response?.success || typeof response.url !== 'string' || !response.url.startsWith(`blob:${chrome.runtime.getURL('')}`)) {
+      throw saveFileError('Download URL unavailable', 'DOWNLOAD_UNAVAILABLE');
+    }
     return new Promise((resolve, reject) => {
       let terminal;
       const inspect = item => {
         if (!item || item.id !== downloadId) return;
         const state = item.state?.current || item.state;
         if (state === 'complete') resolve(downloadId);
-        else if (state === 'interrupted') reject(Object.assign(new Error('Download interrupted'), { code: 'DOWNLOAD_INTERRUPTED' }));
+        else if (state === 'interrupted') reject(saveFileError('Download interrupted', 'DOWNLOAD_INTERRUPTED'));
       };
       listener = delta => { if (downloadId === undefined) terminal = delta; else inspect(delta); };
       chrome.downloads.onChanged.addListener(listener);
@@ -45,7 +51,7 @@ export async function downloadBlob(blob, filename, processingRunId) {
         if (finished || signal?.aborted) { await chrome.downloads.cancel(id).catch(() => {}); return; }
         inspect(terminal);
         const [item] = await chrome.downloads.search({ id }); inspect(item);
-      }).catch(reject);
+      }).catch(error => reject(saveFileError(error.message, 'DOWNLOAD_FAILED')));
     });
   })();
   signal?.addEventListener('abort', abort, { once: true });

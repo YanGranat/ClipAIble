@@ -258,11 +258,11 @@ async function processPdfPage(data, pdfUrl) {
     const pdfData = await acquirePdfData(pdfUrl.split('#')[0], data, requestOptions);
     const preserveImagePages = !ocr && !data.extractionOnly && ['pdf', 'epub', 'fb2', 'markdown'].includes(data.outputFormat || 'pdf');
     const originalLanguage = !data.language || data.language === 'auto';
-    const preserveOriginalFigures = preserveImagePages && (data.outputFormat || 'pdf') === 'pdf' && originalLanguage;
-    const preserveOriginalEquations = preserveImagePages && originalLanguage;
+    const preserveOriginalArtwork = preserveImagePages && originalLanguage;
     result = await extractPdfContent(pdfUrl, pdfData, {
       ...requestOptions, ocr, ...(ocr ? { ocrLanguage: data.ocrLanguage } : {}),
-      preserveImagePages, preserveOriginalFigures, preserveOriginalEquations, onProgress: progressCallback
+      preserveImagePages, preserveOriginalFigures: preserveOriginalArtwork, preserveOriginalEquations: preserveOriginalArtwork,
+      onProgress: progressCallback
     });
     await checkCancellation('PDF extraction');
     

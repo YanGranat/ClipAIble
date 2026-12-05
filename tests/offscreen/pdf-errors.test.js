@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockPdfConnect } from '../helpers/pdf-port.js';
 const library = vi.hoisted(() => ({ getDocument: vi.fn() }));
 vi.mock('../../scripts/offscreen/pdf/utils/pdf-loader.js', () => ({ loadPdfJs: async () => library }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logError: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(), criticalLog: vi.fn() }));
@@ -28,8 +29,7 @@ beforeEach(() => {
     getPage: async () => ({ getViewport: () => ({ width: 600, height: 800 }), cleanup: vi.fn() }) };
   task = { promise: Promise.resolve(pdf), destroy: vi.fn(async () => {}) };
   library.getDocument.mockReturnValue(task);
-  chrome.runtime.sendMessage.mockImplementation((message, callback) => {
-    if (typeof callback !== 'function') return Promise.resolve({ success: true });
+  chrome.runtime.connect = mockPdfConnect((message, callback) => {
     const reply = payload => callback(JSON.parse(JSON.stringify(payload)));
     if (message.type === 'GET_PDF_METADATA') void handleGetPdfMetadata('metadata', message.data, reply);
     else if (message.type === 'EXTRACT_PDF') void handleGetPdfMetadata('extract', message.data, reply);
@@ -79,7 +79,7 @@ describe('PDF error descriptions across contexts', () => {
 
   it('retains a password descriptor through the extraction and processing boundaries', async () => {
     const { handleExtractPdf } = await import('../../scripts/offscreen/message-handlers.js');
-    chrome.runtime.sendMessage.mockImplementation((message, callback) => { void handleExtractPdf('extract', message.data, payload => callback(JSON.parse(JSON.stringify(payload)))); });
+    chrome.runtime.connect = mockPdfConnect((message, callback) => { void handleExtractPdf('extract', message.data, payload => callback(JSON.parse(JSON.stringify(payload)))); });
     task.promise = Promise.reject(Object.assign(new Error('Upstream password diagnostic'), { name: 'PasswordException' }));
     await expect(processPdfDocument({ extractionOnly: true, url: 'https://example.com/sample.pdf', tabId: 1 }, 'https://example.com/sample.pdf'))
       .rejects.toMatchObject({ translationKey: 'errorPdfPasswordProtected', translationParams: {}, message: tSync('errorPdfPasswordProtected', language) });

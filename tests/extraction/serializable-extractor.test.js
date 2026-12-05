@@ -41,6 +41,18 @@ describe('Serializable article runtime', () => {
     expect(JSON.stringify(result.content)).toContain('newsletter subscriptions');
   });
 
+  it.each(['data-mw-interface=""', 'data-mw="interface"'])('drops generated taxonomy navigation with %s and keeps authored category references', async marker => {
+    const result = await extract(`
+      <article><h1>Field report</h1><div class="mw-parser-output">
+        <p>The survey uses the <a href="/wiki/Category:Field_sites">Field sites category</a> to find earlier observations.</p>
+        <p><a data-mw-interface href="/atlas">View the observation map</a> while comparing the two locations.</p>
+        <ul class="catlinks"><li><a href="/wiki/Category:Recorded_sites">Recorded field sites</a></li></ul>
+      </div><div class="catlinks" ${marker}><ul><li><a href="/wiki/Category:Unreviewed">Page classification</a></li></ul></div></article>`);
+    const text = JSON.stringify(result.content);
+    expect(text).toMatch(/Field sites category.*View the observation map.*Recorded field sites/s);
+    expect(text).not.toContain('Page classification');
+  });
+
   const report = 'The survey records the route from the valley to the upper ridge. The observers compared the depth of each channel and marked where the ridge begins. They returned the next morning to confirm their measurements and to inspect the reference markers beside the path. The report gives each result alongside the conditions for interpreting it. The accompanying illustrations identify the points at which the instruments were placed. These independent checks preserve enough context for a second group to understand the account.';
 
   it('does not export a new page visited while Automatic waits for the original page to load', async () => {
@@ -66,6 +78,15 @@ describe('Serializable article runtime', () => {
     const result = await pending;
     expect(result.error).toBeUndefined();
     expect(result.content.map(item => item.text)).toContain(report);
+  });
+
+  it.each(['#/', '#!/'])('rejects navigation to another article addressed by %s', async prefix => {
+    const { page, entry } = installExtractor(`<article><h1>Field report</h1><p>${report}</p></article>`);
+    page.window.history.replaceState({}, '', `${prefix}original`);
+    const pending = entry(page.window.location.href, false, { content: 'article' });
+    page.window.history.pushState({}, '', `${prefix}another`);
+    page.window.document.querySelector('p').textContent = 'These results belong to the new page.';
+    await expect(pending).resolves.toMatchObject({ content: [], error: expect.stringContaining('page changed') });
   });
 
   it('keeps a direct figure media reference clickable with a compact label and separate caption', async () => {
@@ -175,6 +196,24 @@ describe('Serializable article runtime', () => {
     expect(text).toContain('was the original sign on the exhibit');
     expect(text).toContain('The final result and the supporting notes');
     expect(text).not.toMatch(/to receive updates|Monthly reminders|newsletter promotion|Leave a reply|Reply form instructions|publication membership|Privacy Policy/i);
+  });
+
+  it.each([null, { content: 'article' }])('keeps an authored response and removes adjacent publishing actions in mode %j', async selectors => {
+    const result = await extract(`
+      <article><h1>Field report</h1><div itemprop="articleBody"><p>${report}</p>
+        <p>Read the <a href="/report/comments">discussion of the earlier draft</a> for the first set of measurements.</p>
+        <p><a class="button" href="/report/discussion">Join the discussion</a></p>
+        <p><a class="button" href="/observations">Add an observation to the survey</a></p>
+        <ol><li>The tide rose before the second measurement.</li><li><p>The third reading completed the survey.</p>
+          <div class="subscription-panel"><button>Subscribe</button></div>
+          <p><a class="button" href="/report/comments">Leave a comment</a></p>
+        </li></ol>
+        <table><tr><th>Reported choices</th><th>Responses</th></tr><tr><td>1 Like</td><td>3 Reviews</td></tr></table>
+      </div><div><div><div><div><a>25 Likes</a> <span><a href="/published/selected/reposts">14 Reposts</a></span></div></div></div></div>
+      </article>`, selectors);
+    const text = JSON.stringify(result.content);
+    expect(text).toMatch(/earlier draft.*Join the discussion.*Add an observation.*The third reading completed the survey.*1 Like.*3 Reviews/s);
+    expect(text).not.toMatch(/Leave a comment|25 Likes|14 Reposts/);
   });
 
   it.each([

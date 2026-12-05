@@ -14,7 +14,7 @@ import { handleError } from '../utils/error-handler.js';
  * Detect source language from content
  * Uses improved character-based detection that supports multiple languages
  * @param {Array} content - Content array
- * @returns {string} Language code (en, ru, ua, de, fr, es, it, pt, zh, ja, ko, ar, or 'unknown' if no text)
+ * @returns {string} Language code, or 'unknown' if there is no text
  */
 export function detectSourceLanguage(content) {
   log('=== detectSourceLanguage: ENTRY ===', {
@@ -84,7 +84,6 @@ export function detectSourceLanguage(content) {
 
 /**
  * Detect language from text using character analysis (offline fallback)
- * Supports: en, ru, ua, de, fr, es, it, pt, zh, ja, ko, ar
  * @param {string} text - Text to analyze
  * @returns {string} Language code (defaults to 'en' if uncertain)
  */
@@ -116,6 +115,7 @@ export function detectLanguageByCharacters(text) {
   const japaneseMatch = text.match(/[\u3040-\u309f\u30a0-\u30ff]/g) || [];
   const koreanMatch = text.match(/[\uac00-\ud7af]/g) || [];
   const arabicMatch = text.match(/[\u0600-\u06ff]/g) || [];
+  const hebrewMatch = text.match(/[\u05d0-\u05ea]/g) || [];
 
   // For short texts, use simple script detection (more reliable than thresholds).
   // This improves detection for titles/headings/metadata.
@@ -124,13 +124,14 @@ export function detectLanguageByCharacters(text) {
     if (chineseMatch.length > 0) return 'zh';
     if (koreanMatch.length > 0) return 'ko';
     if (arabicMatch.length > 0) return 'ar';
+    if (hebrewMatch.length > latinMatch.length) return 'he';
     if (ukrainianMatch.length > 0) return 'ua';
     if (cyrillicMatch.length > 0) return 'ru';
     return 'en';
   }
   
   const totalLetters = cyrillicMatch.length + latinMatch.length + chineseMatch.length + 
-                       japaneseMatch.length + koreanMatch.length + arabicMatch.length;
+                       japaneseMatch.length + koreanMatch.length + arabicMatch.length + hebrewMatch.length;
   
   log('=== detectLanguageByCharacters: CHARACTER COUNTS ===', {
     cyrillicCount: cyrillicMatch.length,
@@ -140,6 +141,7 @@ export function detectLanguageByCharacters(text) {
     japaneseCount: japaneseMatch.length,
     koreanCount: koreanMatch.length,
     arabicCount: arabicMatch.length,
+    hebrewCount: hebrewMatch.length,
     totalLetters,
     timestamp: Date.now()
   });
@@ -187,6 +189,7 @@ export function detectLanguageByCharacters(text) {
     });
     return 'ar';
   }
+  if (hebrewMatch.length > totalLetters * 0.5) return 'he';
   
   // Cyrillic vs Latin
   const cyrillicRatio = cyrillicMatch.length / totalLetters;
@@ -287,7 +290,15 @@ export async function detectLocalLanguage(text, options = {}) {
   }
   await checkDetectionOwner(options);
   const browserLanguage = browserResult?.isReliable && normalizeDetectedLanguage(browserResult.languages[0]?.language);
-  return browserLanguage || detectLanguageByCharacters(text);
+  const detected = browserLanguage || detectLanguageByCharacters(text);
+  const declared = getDocumentLanguageTag(options.declaredLanguage);
+  if (declared !== 'und') {
+    const declaredLocale = new Intl.Locale(declared);
+    const detectedLocale = new Intl.Locale(getDocumentLanguageTag(detected));
+    if (declaredLocale.language === detectedLocale.language ||
+        !browserLanguage && detected === 'ar' && declaredLocale.maximize().script === 'Arab') return declared;
+  }
+  return detected;
 }
 
 /**

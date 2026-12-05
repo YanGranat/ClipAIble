@@ -3,7 +3,7 @@
 // URL handling, DOM order comparison, computed style helpers
 
 /** Regions that own interface text independently of the surrounding article. */
-export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"]';
+export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
 export const MATHJAX_COMMON_HTML = '.mjx-chtml';
 
 /** An emoji image represents text in the sentence that owns it. */
@@ -56,6 +56,24 @@ export function isPublisherLinkAction(element) {
   const doc = link.ownerDocument;
   try {
     const target = new URL(link.getAttribute('href'), doc.baseURI);
+    const parent = link.parentElement;
+    const onlyLink = parent?.textContent?.trim() === link.textContent?.trim();
+    const isEmbedded = link.closest('blockquote,pre,code,math,figure,figcaption,li,dd,dt,table');
+    if (!isEmbedded && (!link.closest('p') || onlyLink)) {
+      const editControl = '[rel~="edit"],[class~="edit-link" i],[class~="edit-link-button" i]';
+      if ((link.matches(editControl) || (onlyLink && parent.matches(editControl))) &&
+          (target.pathname.split('/').includes('edit') || target.searchParams.get('action') === 'edit')) return true;
+      const fragment = getDocumentFragmentTarget(link);
+      const skipControl = /(?:^|[-_\s])skip(?:[-_]?(?:link|nav|to[-_]?(?:content|main)))(?:$|[-_\s])/i;
+      const skipLabel = /^skip\s+to\s+(?:(?:the|main)\s+)*(?:content|navigation|main)$/i;
+      const landmark = 'main,[role~="main"],article,[itemprop~="articleBody"],nav,[role~="navigation"]';
+      const markedSkip = skipControl.test(`${link.id} ${link.getAttribute('class') || ''}`);
+      const labeledSkip = skipLabel.test(link.textContent.trim());
+      if (fragment?.matches(landmark) && compareDomOrder(link, fragment) < 0 && (markedSkip || labeledSkip)) return true;
+      // A skip link can be inserted before its destination is ready.
+      if (!fragment && markedSkip && labeledSkip && !link.closest(landmark) && target.hash &&
+          target.href.split('#')[0] === doc.URL.split('#')[0]) return true;
+    }
     // A standalone jump to the document start is a page control.
     if (link.matches('.button,.btn,[role~="button"]') && !link.closest(`${readingContext},h1,h2,h3,h4,h5,h6,[role~="heading"]`) &&
         target.href.includes('#') && target.href.split('#')[0] === doc.URL.split('#')[0]) {
@@ -455,7 +473,8 @@ export function getDocumentFragmentTarget(element) {
     const target = new URL(href, document.baseURI);
     const source = new URL(document.URL);
     if (!target.hash || target.origin !== source.origin || target.pathname !== source.pathname || target.search !== source.search) return null;
-    return document.getElementById(decodeURIComponent(target.hash.slice(1)));
+    const name = decodeURIComponent(target.hash.slice(1));
+    return document.getElementById(name) || Array.from(document.getElementsByName(name)).find(node => node.matches('a')) || null;
   } catch (_) { return null; }
 }
 

@@ -2,6 +2,8 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { collectAnnotationTargets } from '../../scripts/extraction/extractor/annotations.js';
 import { generateExtractAutomaticallyInlined } from '../../scripts/extraction/extractor/builder.js';
+import { findReplicatedCarouselSlides } from '../../scripts/extraction/extractor/reading-context.js';
+import { isPublisherLinkAction } from '../../scripts/extraction/extractor/dom-utils.js';
 
 const pages = [];
 let source;
@@ -25,6 +27,182 @@ async function extract(body, selectors = {}, prepare = () => {}) {
   return { ...result, plain: node.textContent.replace(/\s+/g, ' ').trim() };
 }
 describe('Reading ownership', () => {
+  it('omits an accessibility shortcut while its target is absent and preserves authored links', () => {
+    const page = new JSDOM(`<a id="skip-to-main-content" href="#reading">Skip to main content</a>
+      <article><a class="skip-link" href="#reading">Skip to main content</a></article>
+      <a class="skip-link" href="https://example.test/guide#reading">Skip to main content</a>`,
+    { url: 'https://example.test/report' });
+    pages.push(page);
+    expect(Array.from(page.window.document.querySelectorAll('a'), isPublisherLinkAction)).toEqual([true, false, false]);
+  });
+
+  it('identifies accessibility shortcuts before cloning ranges from the source body', async () => {
+    const result = await extract(`<a class="skip-link" href="#reading">Skip to main content</a>
+      <main id="reading"></main><p>One measured outcome remains part of the report.</p>`,
+    { articleContainer: 'body', content: 'body' }, doc => {
+      // Browsers may order a detached clone before or after its connected target.
+      const prototype = doc.defaultView.Node.prototype;
+      const compare = prototype.compareDocumentPosition;
+      prototype.compareDocumentPosition = function (other) {
+        if (!this.isConnected && other.isConnected) {
+          return this.DOCUMENT_POSITION_DISCONNECTED | this.DOCUMENT_POSITION_PRECEDING;
+        }
+        return compare.call(this, other);
+      };
+    });
+    expect(result.plain).toContain('One measured outcome remains part of the report');
+    expect(result.plain).not.toContain('Skip to main content');
+  });
+
+  it.each([false, true])('drops recommendations with separate picture and title links and keeps an authored collection (%s)', async separateHeading => {
+    const cards = (key, label) => [1, 2, 3].map(index => `<div class="book-card-container"><div class="book-card">
+      <div><p>Catalogue</p><a href="/${key}-${index}"><p>${label} ${index}</p></a></div>
+      <a href="/${key}-${index}"><img src="/${key}-${index}.jpg" alt="Overview" width="300" height="240"></a>
+      </div></div>`).join('');
+    const recommendations = cards('recommendation', 'Publisher suggestion');
+    const heading = '<h2>More on this topic</h2>';
+    const group = separateHeading ? `<div>${heading}</div><div>${recommendations}</div>` : heading + recommendations;
+    const result = await extract(`<article><h1>Field report</h1><p>The archived notes describe an observation in the valley.</p>
+      <section><h2>Publications discussed in this report</h2>${cards('reading', 'Authored source')}</section>
+      <section>${group}</section></article>`);
+    expect(result.plain).toContain('Authored source 1');
+    expect(result.plain).toContain('Authored source 3');
+    expect(result.plain).not.toMatch(/More on this topic|Publisher suggestion/);
+    expect(result.content.filter(item => item.type === 'image')).toHaveLength(3);
+  });
+
+  it('omits standalone shortcuts and publisher edit controls while keeping editorial links', async () => {
+    const result = await extract('<a class="access-skip-link" href="#reading">Jump directly to the report body</a>' +
+      '<main id="reading"><article><h1>Field report</h1>' +
+      '<p>The editors explain how to <a href="https://example.test/project/edit/handbook">edit the field handbook</a> before measurements are submitted. This editorial link is part of the article.</p>' +
+      '<p>The inspection team visited all five stations before sunrise and recorded the readings using the reference gauge. The following section reproduces the instructions without removing their original context.</p>' +
+      '<p>Within the report, <a href="#reading">skip to main content</a> is the example that illustrates a keyboard shortcut. It remains part of the discussion about navigation.</p>' +
+      '<p class="edit-link"><a href="https://example.test/project/edit/report">Edit this publication</a></p>' +
+      '<p>The final observations include the second series of measurements and an explicit comparison against the first reference reading.</p></article></main>', null);
+    expect(result.plain).toContain('edit the field handbook');
+    expect(result.plain).toContain('example that illustrates a keyboard shortcut');
+    expect(result.plain).not.toMatch(/Jump directly to the report body|Edit this publication/);
+  });
+
+  it('keeps genuine carousel captions and removes equivalent hidden slide copies', async () => {
+    const slide = (path, caption) => `<figure><img src="/${path}" width="640" height="480"><figcaption>${caption}</figcaption></figure>`;
+    const north = slide('chart.png', 'The northern station shows the original measurements.');
+    const south = slide('south.png', 'The southern station recorded a second series.');
+    const repeated = slide('chart.png', 'The same source chart with an independent note about sample order.');
+    const result = await extract(`<article><h1>Field report</h1><p>The equipment was calibrated before the comparison.</p>
+      <div aria-roledescription="carousel"><div>
+        <div aria-hidden="true" class="carousel-clone">${south}</div>
+        <div id="north" role="tabpanel">${north}</div>
+        <div id="south" role="tabpanel" aria-hidden="true">${south}</div>
+        <div aria-hidden="true" class="carousel-clone">${north}</div>
+        <div id="repeated" role="tabpanel">${repeated}</div>
+      </div></div><p>The article then returns to the first instrument.</p>
+      ${slide('chart.png', 'The first instrument is shown again with a later measurement.')}</article>`);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.caption)).toEqual([
+      'The northern station shows the original measurements.', 'The southern station recorded a second series.',
+      'The same source chart with an independent note about sample order.', 'The first instrument is shown again with a later measurement.'
+    ]);
+  }, 15000);
+
+  it('distinguishes lazy and responsive slide sources that share a placeholder', () => {
+    const picture = (lazy, source) => `<figure><picture><source media="(min-width: 640px)" srcset="/${source}.png">
+      <img src="/blank.png" data-src="/${lazy}.png"></picture><figcaption>The monitored field.</figcaption></figure>`;
+    const page = new JSDOM(`<div aria-roledescription="carousel"><div>
+      <div id="first" role="tabpanel">${picture('original', 'desktop')}</div>
+      <div id="second" role="tabpanel">${picture('second', 'alternate')}</div>
+      <div class="slide-clone" aria-hidden="true">${picture('original', 'desktop')}</div>
+      <div class="different-lazy" aria-hidden="true">${picture('different', 'desktop')}</div>
+      <div class="different-responsive" aria-hidden="true">${picture('original', 'different')}</div>
+      </div></div>`);
+    pages.push(page);
+    expect(findReplicatedCarouselSlides(page.window.document.body).map(slide => slide.className)).toEqual(['slide-clone']);
+  });
+
+  it('removes a publisher ranking rail and retains an authored ranking with illustrations', async () => {
+    const cards = topic => Array.from({ length: 3 }, (_, index) =>
+      `<li><a href="/${topic}/${index}"><img src="/${topic}-${index}.png" width="200" height="100">${topic} resource ${index + 1}</a></li>`).join('');
+    const result = await extract(`<article><h1>Field report</h1><div>
+      <section itemprop="articleBody"><p>The field team introduced two sets of findings with independent control observations.</p>
+      <p>See <a href="#ranked-methods">method rankings</a> for how we selected measurements.</p>
+      <aside><ol class="rank-list" id="ranked-methods">${cards('Study')}</ol></aside></section>
+      <aside><ol class="ranklist">${cards('Trending')}</ol></aside>
+      <aside id="citation"><p>The supplementary reference explains the article's equipment tolerances.</p></aside>
+      </div><p>See <a href="#citation">additional evidence</a>.</p></article>`);
+    expect(result.plain).toContain('Study resource 1');
+    expect(result.plain).toContain('Study resource 3');
+    expect(result.plain).not.toContain('Trending resource');
+    expect(result.plain).toContain('supplementary reference explains');
+  });
+
+  it.each([null, {}])('keeps index destinations with reading content while omitting the index itself (%j)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<div class="toc"><h2>Jump to a part</h2><ul><li><a href="#method">Methods</a></li>' +
+      '<li><a href="#sources">Sources</a></li></ul></div>' +
+      '<p>The opening paragraph describes the independent equipment calibration and the regional conditions.</p>' +
+      '<div class="toc-section" id="introduction"><p>The opening observations were a record of steady winds measured north of the observatory.</p>' +
+      '<p>These early observations are the basis for the later measurements made at the calibration stations.</p></div>' +
+      '<div class="toc-section" id="method"><h2>Methods</h2><p>The researchers recorded measurements at five stations.</p>' +
+      '<table><tr><th>Station</th><th>Observation</th></tr><tr><td>West</td><td>Clear</td></tr></table></div>' +
+      '<div class="toc-section" id="sources"><h2>Sources</h2><ol><li>The station records.</li><li>The measurement notebook.</li></ol></div>' +
+      '<div class="toc-panel" id="promotion"><p>The archive delivers a separate series of research updates from across the region weekly.</p>' +
+      '<p>Explore the new publication and complete the registration form to receive an introductory edition.</p></div>' +
+      '<p>The independent observations confirm that the reference and test measurements agree.</p></article>', selectors);
+    expect(result.plain).toContain('opening observations were a record of steady winds');
+    expect(result.plain).toContain('recorded measurements at five stations');
+    expect(result.plain).toContain('The measurement notebook');
+    expect(result.plain).not.toContain('Jump to a part');
+    expect(result.plain).not.toContain('The archive delivers a separate series');
+    expect(result.content.find(item => item.type === 'table')).toMatchObject({ rows: [['West', 'Clear']] });
+  });
+
+  it.each([null, { content: 'main' }])('keeps a reading landmark whose layout includes a contents panel (%j)', async selectors => {
+    const result = await extract('<main class="publication-with-TOC"><h1>Field report</h1>' +
+      '<nav class="toc" aria-label="Contents"><h2>Index navigation</h2><ul>' +
+      '<li><a href="#setup">Set-up</a></li><li><a href="#results">Results</a></li></ul></nav>' +
+      '<div><p>The calibrated instruments recorded measurements on every visit to the monitoring site.</p>' +
+      '<h2 id="setup">Set-up</h2><p>The researchers checked the sensors before taking their first observation.</p>' +
+      '<pre>recordWind(index);</pre><h2 id="results">Results</h2>' +
+      '<p>The analysis includes the full set of subsequent measurements collected over the next month. The comparison data was copied to a separate log so the research team could reproduce the different methods.</p>' +
+      '<p>The station teams were able to review the calibration notes before every visit. Additional photographs show the surroundings and define exactly which positions were used in the course of the trial.</p>' +
+      '<p>The findings include occasional variation in local weather alongside a separate note on daily temperature. The last observations were signed and checked against the measurement charts before publication.</p></div></main>', selectors);
+    expect(result.plain).toContain('recorded measurements on every visit');
+    expect(result.plain).toContain('the full set of subsequent measurements');
+    expect(result.plain).not.toContain('Index navigation');
+    expect(result.content.some(element => element.type === 'code')).toBe(true);
+  });
+
+  it.each([null, {}])('excludes an interactive funding section and preserves authored funding information (%j)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The field team recorded donations for equipment alongside neighboring stations over the entire year.</p>' +
+      '<section><h2>Funding sources</h2><p>The local observatory donated funding after an independent review.</p>' +
+      '<button>Donate now</button></section>' +
+      '<section><div class="cta-content"><p>Support the next issue of our publication.</p></div>' +
+      '<div><p>Choose a contribution amount.</p><button aria-label="Small contribution">€5 per month</button>' +
+      '<button aria-label="Large contribution">€15 per month</button>' +
+      '<input type="number" aria-label="Contribution amount"><button>Donate today</button></div></section>' +
+      '<p>The final observation confirmed that each station remained within the accepted range.</p></article>', selectors);
+    expect(result.plain).toContain('The local observatory donated funding');
+    expect(result.plain).toContain('final observation confirmed');
+    expect(result.plain).not.toMatch(/Support the next issue|Choose a contribution amount/);
+  });
+
+  it.each([null, {}])('drops illustrated article cards and publisher actions while retaining reading sections (%j)', async selectors => {
+    const card = number => `<a href="/updates/${number}"><div class="group/card"><img src="/updates/preview-${number}.png" width="640" height="420"><p>Separate report ${number}</p></div></a>`;
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The field team recorded wind changes over the entire year using the calibrated reference equipment.</p>' +
+      '<section id="applications" class="next-steps"><h2>Applications</h2><p>The authors describe the next steps for independently verifying the result against the <a href="/records">original measurement records</a>.</p>' +
+      '<a class="btn" href="/resources">Download the measurement records</a></section>' +
+      '<p>Review the <a href="#applications">Applications</a> for follow-up data.</p>' +
+      '<div><header><h2>Elsewhere in the archive</h2><a href="/updates">Browse updates</a></header><div class="cards">' + card(1) + card(2) + '</div></div>' +
+      '<section class="account-cta"><h2>Tell us what you think</h2><p>Get in touch with the publisher.</p><a class="primary-btn" href="/contact">Send feedback</a></section>' +
+      '<p>The final observation confirmed that each station remained within the accepted range.</p></article>', selectors);
+    expect(result.plain).toContain('independently verifying the result');
+    expect(result.plain).toContain('original measurement records');
+    expect(result.plain).toContain('final observation confirmed');
+    expect(result.plain).not.toMatch(/Elsewhere in the archive|Separate report|Browse updates|Tell us what you think|Send feedback/);
+    expect(result.content.some(item => item.type === 'image')).toBe(false);
+  });
+
   it.each([null, {}])('keeps authored side material while dropping independently linked article previews (%j)', async selectors => {
     const opening = 'The station recorded the temperature every hour and verified the sensors. '.repeat(5).trim();
     const result = await extract('<article><div class="kicker"><a rel="tag" href="/topics/outdoors">Site topic navigation</a></div>' +

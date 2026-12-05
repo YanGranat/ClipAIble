@@ -47,7 +47,7 @@ export function protectXmlLiteralText(value) {
 /** Serialize sanitized inline HTML without requiring a browser DOM. */
 export function serializeXmlInline(value, format, block = false) {
   const source = normalizeXmlCharacters(value);
-  const allowed = new Set(['a','strong','b','em','i','u','s','del','ins','code','br','sub','sup','mark','small','span','abbr','cite','q','time','dfn','kbd','var','samp']);
+  const allowed = new Set(['a','strong','b','em','i','u','s','del','ins','code','br','sub','sup','mark','small','span','abbr','bdi','cite','q','time','dfn','kbd','var','samp']);
   if (block && format === 'xhtml') for (const name of ['ul','ol','li','p','pre','blockquote','hr']) allowed.add(name);
   const fb2 = { a:'a',strong:'strong',b:'strong',em:'emphasis',i:'emphasis',s:'strikethrough',del:'strikethrough',code:'code',sup:'sup',sub:'sub' };
   const attributes = { a:['href','title','id','name'],span:['class','id','style'],code:['class'],abbr:['title'],time:['datetime'],q:['cite'],sup:['id'],sub:['id'],ol:['start'],li:['value','id'] };
@@ -93,6 +93,7 @@ export function serializeXmlInline(value, format, block = false) {
       }
     } else {
       for (const key of attributes[name] || []) if (values[key] !== undefined) attrs += ` ${key}="${attribute(values[key])}"`;
+      if (/^(?:ltr|rtl|auto)$/i.test(values.dir || '')) attrs += ` dir="${values.dir.toLowerCase()}"`;
     }
     if (/\/\s*>$/.test(match[0])) output += `<${mapped}${attrs}/>`;
     else { output += `<${mapped}${attrs}>`; stack.push({ name, mapped }); }

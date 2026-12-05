@@ -429,42 +429,52 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
       ? Math.min((layout.contentHeight + SINGLE_PAGE_ROUNDING_RESERVE_PX) / CSS_PIXELS_PER_INCH, PDF_MAX_SINGLE_PAGE_INCHES)
       : a4Height;
     
-    // Generate PDF
-    await checkPrintJob();
-    log('Generating PDF...');
-    const result = /** @type {{stream?: string, data?: string}} */ (await chrome.debugger.sendCommand(debuggee, 'Page.printToPDF', {
-      paperWidth: width,
-      paperHeight: paperHeight,
-      marginTop: 0,
-      marginBottom: 0,
-      marginLeft: 0,
-      marginRight: 0,
-      printBackground: true,
-      preferCSSPageSize: false,
-      scale: single ? layout.printScale ?? 1 : 1,
-      displayHeaderFooter: false,
-      headerTemplate: '',
-      footerTemplate: '',
-      generateTaggedPDF: true,
-      generateDocumentOutline: true,
-      transferMode: 'ReturnAsStream'
-    }));
-    const pdf = await readPrintedPdf(debuggee, result, checkPrintJob, processingRunId);
     const translationKey = 'errorPdfGenerationFailed';
-    if (await pdf.slice(0, 5).text() !== '%PDF-') {
-      throw Object.assign(new Error(tSync(translationKey, await getUILanguageCached())), { translationKey });
+    async function printPdf(height) {
+      await checkPrintJob();
+      log('Generating PDF...');
+      const result = /** @type {{stream?: string, data?: string}} */ (await chrome.debugger.sendCommand(debuggee, 'Page.printToPDF', {
+        paperWidth: width,
+        paperHeight: height,
+        marginTop: 0,
+        marginBottom: 0,
+        marginLeft: 0,
+        marginRight: 0,
+        printBackground: true,
+        preferCSSPageSize: false,
+        scale: single ? layout.printScale ?? 1 : 1,
+        displayHeaderFooter: false,
+        headerTemplate: '',
+        footerTemplate: '',
+        generateTaggedPDF: true,
+        generateDocumentOutline: true,
+        transferMode: 'ReturnAsStream'
+      }));
+      const pdf = await readPrintedPdf(debuggee, result, checkPrintJob, processingRunId);
+      if (await pdf.slice(0, 5).text() !== '%PDF-') {
+        throw Object.assign(new Error(tSync(translationKey, await getUILanguageCached())), { translationKey });
+      }
+      return pdf;
     }
 
-    await chrome.debugger.detach(debuggee);
-    attached = false;
-    if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
-
+    let pdf = await printPdf(paperHeight);
     if (single) {
-      const { numPages } = await getPdfMetadata('generated.pdf', await pdf.arrayBuffer(), { processingRunId });
+      const readPageCount = async () => (await getPdfMetadata('generated.pdf', await pdf.arrayBuffer(), { processingRunId })).numPages;
+      let numPages = await readPageCount();
+      // A scaled document can fragment at the height calculated from its continuous layout.
+      if (numPages > 1 && width < paperWidth && paperHeight >= PDF_MAX_SINGLE_PAGE_INCHES * 0.98 &&
+          paperHeight < PDF_MAX_SINGLE_PAGE_INCHES) {
+        pdf = await printPdf(PDF_MAX_SINGLE_PAGE_INCHES);
+        numPages = await readPageCount();
+      }
       if (numPages !== 1) {
         throw Object.assign(new Error('PDF output does not have exactly one page'), { translationKey });
       }
     }
+    await checkPrintJob();
+    await chrome.debugger.detach(debuggee);
+    attached = false;
+    if (isCancelled(processingRunId)) throw new Error('Processing cancelled');
     await downloadBlob(pdf, sanitizeFilename(title || 'article') + '.pdf', processingRunId);
 
     if (!isCancelled(processingRunId)) {

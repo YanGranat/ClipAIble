@@ -64,6 +64,14 @@ describe('current Grok and OpenRouter model requests', () => {
     expect(router.getOpenRouterRequestConfig(model)).toEqual({ model });
   });
 
+  it.each(paths)('routes the GLM 5.4 preset for %s with the gateway defaults', async (kind, invoke) => {
+    const model = 'z-ai/glm-5.4';
+    const result = await invoke(providers.router, model, {});
+    expect(kind === 'history' ? result.result : result).toEqual({ success: true });
+    expect(request().model).toBe(model);
+    expect(request()).not.toHaveProperty('reasoning');
+  });
+
   it('sends the managed OpenRouter none effort and preserves image history and MIME', async () => {
     await providers.router.history('System', 'Page', image, history, 'synthetic-key', 'openai/gpt-6.1-terra-none', true);
     expect(request()).toMatchObject({ model: 'openai/gpt-6.1-terra', reasoning: { effort: 'none' } });

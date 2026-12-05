@@ -168,6 +168,30 @@ function hasCanvasPixels(context, canvas, deadline) {
   return false;
 }
 
+/** Find transient text positioned over the loading canvas in its own wrapper. */
+function findCanvasLoadingOverlays(win, canvas, roots) {
+  const bounds = canvas.getBoundingClientRect();
+  const overlays = [];
+  for (let branch = canvas; branch?.parentElement; branch = branch.parentElement) {
+    const parent = branch.parentElement;
+    if (!roots.some(root => root !== parent && root.contains(parent))) break;
+    for (const candidate of parent.children) {
+      if (candidate === branch || candidate.id || !candidate.matches('div,span,[role="status"]') ||
+          candidate.closest('figcaption,blockquote,pre') || candidate.querySelector('a,img,picture,svg,canvas,figcaption,p') ||
+          !/^loading[.\s…]*$/i.test(candidate.textContent.trim()) || win.getComputedStyle(candidate).position !== 'absolute' ||
+          /** @type {HTMLElement} */ (candidate).offsetParent !== parent) continue;
+      const rect = candidate.getBoundingClientRect();
+      const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      if (rect.width > 0 && rect.height > 0 && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+        overlays.push(candidate);
+      }
+    }
+    if (overlays.length || parent.matches('figure') ||
+        parent.querySelector(':scope > :is(p,blockquote,pre,table,figcaption,h1,h2,h3,h4,h5,h6)')) break;
+  }
+  return overlays;
+}
+
 function unavailableGraphicReference(owner, roots, text, allowPageLink = false) {
   const doc = owner.ownerDocument;
   const link = doc.createElement('a');
@@ -273,7 +297,9 @@ export async function captureReadingGraphics(win, elements, state, constants) {
     const owner = getGraphicReadingOwner(element, roots);
     if (owner) owners.add(owner);
   }
-  const result = new Map();
+  const graphics = new Map();
+  const loadingOverlays = /** @type {Set<Element>} */ (new Set());
+  const result = { graphics, loadingOverlays };
   if (!owners.size) return result;
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
@@ -318,23 +344,15 @@ export async function captureReadingGraphics(win, elements, state, constants) {
   }
 
   try {
-    captureOwner: for (const owner of owners) {
-      if (Date.now() >= deadline) throw imageDataError('IMAGE_TIMEOUT');
-      if (excluded(owner, owner, selectors)) continue;
+    async function captureOwner(owner, caption, alt) {
       const doc = owner.ownerDocument;
-      if (doc.fonts?.ready) await bounded(doc.fonts.ready);
-      const captionNode = owner.tagName === 'FIGURE' ? Array.from(owner.querySelectorAll('figcaption')).find(node => node.closest('figure') === owner) : null;
-      const caption = captionNode ? visibleText(captionNode, selectors, true) : '';
-      const label = graphicLabel(owner);
-      const text = visibleText(owner, selectors);
-      const alt = [label.trim() && label.trim() !== text && label.trim() !== caption ? label.trim() : '', text].filter(Boolean).join('\n');
       const nodes = [owner, ...Array.from(owner.querySelectorAll('*'))];
       const included = nodes.filter(node => !excluded(node, owner, selectors) && !node.closest(DEFINITIONS));
       const surfaces = included.filter(node => node.matches(GRAPHIC_SURFACE));
       if (surfaces.length && surfaces.every(surface => isBrowserDeferredGraphic(win, surface))) {
         const reference = unavailableGraphicReference(owner, roots, [caption, alt].filter(Boolean).join('\n'), true);
-        if (reference) result.set(owner, reference);
-        continue;
+        if (reference) graphics.set(owner, reference);
+        return;
       }
       const rectangles = paintedRectangles(win, owner, owner.tagName === 'FIGURE' ? included.slice(1) : included);
       if (!rectangles.length) throw failure();
@@ -364,8 +382,11 @@ export async function captureReadingGraphics(win, elements, state, constants) {
         context.drawImage(owner, 0, 0, canvas.width, canvas.height);
         if (!hasCanvasPixels(context, canvas, deadline)) {
           const reference = unavailableGraphicReference(owner, roots, alt);
-          if (reference) result.set(owner, reference);
-          continue;
+          if (reference) {
+            graphics.set(owner, reference);
+            for (const overlay of findCanvasLoadingOverlays(win, owner, roots)) loadingOverlays.add(overlay);
+          }
+          return;
         }
         context.globalCompositeOperation = 'destination-over';
         for (const color of backdrop) { context.fillStyle = color; context.fillRect(0, 0, canvas.width, canvas.height); }
@@ -438,7 +459,7 @@ export async function captureReadingGraphics(win, elements, state, constants) {
               if (layers.length < 2) throw error;
               state.originalImageLayers ||= new Map();
               state.originalImageLayers.set(owner, layers);
-              continue captureOwner;
+              return;
             }
             copy.setAttribute('src', embeddedSource);
             for (const attribute of ['srcset', 'sizes', 'loading', 'crossorigin']) copy.removeAttribute(attribute);
@@ -522,11 +543,29 @@ export async function captureReadingGraphics(win, elements, state, constants) {
       const src = canvas.toDataURL('image/png');
       const bytes = imageDataUrlBytes(src);
       if (detectImageMime(bytes) !== 'image/png' || bytes.byteLength > MAX_IMAGE_BYTES) throw failure();
-      result.set(owner, { type: 'image', isGraphic: true, src, alt, caption, captionFormat: 'text' });
+      graphics.set(owner, { type: 'image', isGraphic: true, src, alt, caption, captionFormat: 'text' });
+    }
+
+    for (const owner of owners) {
+      if (Date.now() >= deadline) throw imageDataError('IMAGE_TIMEOUT');
+      if (excluded(owner, owner, selectors)) continue;
+      const doc = owner.ownerDocument;
+      if (doc.fonts?.ready) await bounded(doc.fonts.ready);
+      const captionNode = owner.tagName === 'FIGURE'
+        ? Array.from(owner.querySelectorAll('figcaption')).find(node => node.closest('figure') === owner) : null;
+      const caption = captionNode ? visibleText(captionNode, selectors, true) : '';
+      const label = graphicLabel(owner);
+      const text = visibleText(owner, selectors);
+      const alt = [label && label !== text && label !== caption ? label : '', text].filter(Boolean).join('\n');
+      try {
+        await captureOwner(owner, caption, alt);
+      } catch (error) {
+        if (controller.signal.aborted || error?.code === 'IMAGE_TIMEOUT') throw imageDataError('IMAGE_TIMEOUT');
+        const description = [caption, alt].filter(Boolean).join('\n');
+        const reference = unavailableGraphicReference(owner, roots, description, Boolean(description));
+        if (reference) graphics.set(owner, reference);
+      }
     }
     return result;
-  } catch (error) {
-    if (controller.signal.aborted) throw imageDataError('IMAGE_TIMEOUT');
-    throw typeof error?.code === 'string' ? error : failure();
   } finally { win.clearTimeout(timer); }
 }

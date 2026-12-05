@@ -5,7 +5,7 @@ import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, re
 
 import { log, logWarn, logDebug, logError } from '../utils/logging.js';
 import { escapeHtml, escapeAttr, sanitizeHtml, adjustColorBrightness, cleanTitle, markdownToHtml } from '../utils/html.js';
-import { getDocumentLocalization, getLocaleFromLanguage, getDocumentLanguageTag } from '../utils/config.js';
+import { getDocumentLocalization, getLocaleFromLanguage, getDocumentLanguageTag, getDocumentDirection } from '../utils/config.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError } from '../utils/error-handler.js';
 import { isDocumentColor, isDocumentFontFamily } from '../utils/styles-validation.js';
@@ -306,6 +306,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   }
 
   const docLang = getDocumentLanguageTag(language);
+  const direction = getDocumentDirection(docLang);
 
   const finalHtml = `<!DOCTYPE html>
 <html lang="${docLang}" translate="no" class="notranslate" data-translate="no">
@@ -318,7 +319,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   <style>${styles}</style>
 </head>
 <body translate="no" class="notranslate" data-translate="no">
-  <article class="article">
+  <article class="article" dir="${direction}">
     <header class="article-header">
       <h1 class="article-title"${titleAnchor}>${escapeHtml(cleanedTitle)}</h1>
       ${subtitleHtml}
@@ -500,7 +501,7 @@ th { background-color: color-mix(in srgb, ${bgColor} 88%, ${textColor}); color: 
 a, a[href^="#"], blockquote a, strong a, b a, em a, i a, p a, li a, td a, th a, .article-meta a { color: ${linkColor} !important; }
 blockquote { 
   background-color: ${quoteBackground} !important; 
-  border-left-color: ${quoteBorder} !important;
+  border-inline-start-color: ${quoteBorder} !important;
   color: ${textColor} !important;
 }
 pre, code { background-color: ${codeBackground} !important; color: ${textColor} !important; }
@@ -509,7 +510,7 @@ pre code { background-color: transparent !important; }
 .infobox { background-color: ${quoteBackground} !important; border-color: ${quoteBorder} !important; }
 .table-of-contents {
   background-color: ${quoteBackground} !important;
-  border-left-color: ${linkColor} !important;
+  border-inline-start-color: ${linkColor} !important;
 }
 .toc-title {
   color: ${headingColor} !important;
@@ -519,7 +520,7 @@ pre code { background-color: transparent !important; }
 }
 .article-abstract {
   background-color: ${quoteBackground} !important;
-  border-left-color: ${linkColor} !important;
+  border-inline-start-color: ${linkColor} !important;
 }
 .abstract-title {
   color: ${headingColor} !important;
@@ -535,7 +536,7 @@ pre code { background-color: transparent !important; }
   h1, h2, h3, h4, h5, h6 { color: ${headingColor} !important; }
   .table-of-contents {
     background-color: ${quoteBackground} !important;
-    border-left-color: ${linkColor} !important;
+    border-inline-start-color: ${linkColor} !important;
   }
   .toc-title {
     color: ${headingColor} !important;
@@ -545,7 +546,7 @@ pre code { background-color: transparent !important; }
   }
   .article-abstract {
     background-color: ${quoteBackground} !important;
-    border-left-color: ${linkColor} !important;
+    border-inline-start-color: ${linkColor} !important;
   }
   .abstract-title {
     color: ${headingColor} !important;

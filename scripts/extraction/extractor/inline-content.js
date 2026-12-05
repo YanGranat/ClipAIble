@@ -278,9 +278,10 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
           emphasis.append(...wrapper.childNodes);
           wrapper.append(emphasis);
         }
-        if (el.id) {
+        if (el.id || el.hasAttribute('dir')) {
           const anchor = clone.ownerDocument.createElement('span');
-          anchor.id = el.id;
+          if (el.id) anchor.id = el.id;
+          if (el.hasAttribute('dir')) anchor.setAttribute('dir', el.getAttribute('dir'));
           anchor.append(wrapper);
           el.replaceWith(anchor);
         } else {

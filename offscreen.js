@@ -7,9 +7,7 @@ import { pruneExpiredRasterJobs } from './scripts/api/image-raster-storage.js';
 import { handleDownloadMessage } from './scripts/offscreen/download.js';
 import { pruneExpiredDownloads } from './scripts/api/download-storage.js';
 import { routeSupertonicMessage } from './scripts/offscreen/supertonic/controller.js';
-import {
-  handleExtractPdf, handleGetPdfMetadata, handleRenderAllPdfPages, handleCancelPdfRender
-} from './scripts/offscreen/message-handlers.js';
+import { handlePdfOperationPort } from './scripts/offscreen/pdf/operation-port.js';
 import { state } from './scripts/offscreen/state.js';
 import { initTTSWorker } from './scripts/offscreen/worker/init.js';
 import { predictWithWorker, getVoicesWithWorker, getStoredWithWorker, downloadWithWorker, removeWithWorker } from './scripts/offscreen/worker/api.js';
@@ -78,18 +76,6 @@ async function dispatchMessage(message, messageId, respond) {
     case 'PIPER_TTS':
       await synthesizePiper(messageId, data, respond);
       return;
-    case 'EXTRACT_PDF':
-      await handleExtractPdf(messageId, data, respond);
-      return;
-    case 'GET_PDF_METADATA':
-      await handleGetPdfMetadata(messageId, data, respond);
-      return;
-    case 'RENDER_ALL_PDF_PAGES':
-      await handleRenderAllPdfPages(messageId, data, respond);
-      return;
-    case 'CANCEL_PDF_RENDER':
-      handleCancelPdfRender(messageId, data, respond);
-      return;
     default:
       respond({ success: false, error: `Unknown message type: ${type}` });
   }
@@ -124,11 +110,13 @@ function handleOffscreenMessage(message, sender, sendResponse) {
 }
 
 chrome.runtime.onMessage.addListener(handleOffscreenMessage);
+chrome.runtime.onConnect.addListener(handlePdfOperationPort);
 void pruneExpiredRasterJobs().catch(() => logWarn('Image operation recovery failed'));
 void pruneExpiredDownloads().catch(() => logWarn('Download recovery failed'));
 
 window.addEventListener('beforeunload', () => {
   chrome.runtime.onMessage.removeListener(handleOffscreenMessage);
+  chrome.runtime.onConnect.removeListener(handlePdfOperationPort);
   activePiperOperation = null;
   state.cleanupTTSResources();
 });

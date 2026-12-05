@@ -7,7 +7,7 @@ import { waitForContentLoad } from './spa.js';
 import { extractMetadata, findArticleTitleElement } from './metadata.js';
 import { findMainContent } from './discover.js';
 import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, hasSourceReadingMedia } from './images.js';
-import { isSourceExcluded, readArticleMetadataText, readSourceFragmentIds } from './dom-utils.js';
+import { isPublisherLinkAction, isSourceExcluded, readArticleMetadataText, readSourceFragmentIds } from './dom-utils.js';
 import { extractStandfirst } from './standfirst.js';
 import { collectCandidateElements, collectExplicitFlowRoots, filterCandidateElements, sortElementsInDomOrder, parseElements } from './parse.js';
 import { captureReadingGraphics } from './graphics.js';
@@ -15,9 +15,10 @@ import { resolveContentSelection, isSelectedContentExcluded, findSelectedTextEle
 import { findPublisherFormRegions, isExcluded } from './filters.js';
 import { normalizeHeadingForDedup } from './text-utils.js';
 import { findSocialReadingRoot, findFallbackReadingRoots } from './fallbacks.js';
-import { findPublisherAccessoryRegions, findRecommendationRegions, findSourceContents, isEditorialOwner, isSemanticReadingScope } from './reading-context.js';
+import { findPublisherAccessoryRegions, findRecommendationRegions, findReplicatedCarouselSlides, findSourceContents, isEditorialOwner, isNewsletterEdition, isSemanticReadingScope } from './reading-context.js';
 import { CONSTANTS } from './constants.js';
-import { CONFIG } from '../../utils/config.js';
+import { CONFIG, getDocumentLanguageTag } from '../../utils/config.js';
+import { isSameReadingPage } from '../page-address.js';
 
 /**
  * @typedef {import('./types.js').ExtractionResult} ExtractionResult
@@ -37,12 +38,9 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
   // Get window and document
   const win = window;
   const doc = document;
-  const requestedUrl = new URL(baseUrl || win.location.href);
-  requestedUrl.hash = '';
+  const requestedUrl = baseUrl || win.location.href;
   const requireRequestedPage = (message = 'The page changed during extraction.') => {
-    const currentUrl = new URL(win.location.href);
-    currentUrl.hash = '';
-    if (currentUrl.href !== requestedUrl.href) throw new Error(message);
+    if (!isSameReadingPage(requestedUrl, win.location.href)) throw new Error(message);
   };
   requireRequestedPage('The page changed before extraction started.');
   
@@ -50,12 +48,17 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
   
   try {
     // Wait for SPA content to load
+    let ready = true;
     try {
-      if (!selectors) await waitForContentLoad(doc);
+      ready = await waitForContentLoad(doc, { layoutOnly: !!selectors });
     } catch {
       if (debugInfo) debugInfo.waitForContentFailed = true;
     }
     requireRequestedPage();
+    if (ready === false) {
+      return { title: doc.title || '', author: '', publishDate: '', content: [],
+        ...(selectors ? { selectorMatched: false } : {}), debugInfo };
+    }
     
     // Build constants object for modules
     const constants = {
@@ -91,13 +94,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         selectedTitleElement = titleElement;
       }
     }
-    const language = (doc.documentElement.lang || '').trim().toLowerCase().split(/[-_]/)[0];
-    const detectedLanguage = /^[a-z]{2,3}$/.test(language) ? (language === 'ua' ? 'uk' : language) : undefined;
     const mainTitleText = normalizeHeadingForDedup(metadata.title);
     
     const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
     const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) =>
-      isExcluded(win, el, constants, isSemanticReadingScope(el) ? [el] : []));
+      isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
     const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
 
     // Discovery changes roots, while every source occurrence uses the same parser.
@@ -117,8 +118,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
       const sourceContents = bodyRoots.flatMap(findSourceContents);
       const publisherIgnores = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('.instapaper_body .instapaper_ignore')));
+      // Check fragment shortcuts on the connected source, before content ranges are cloned.
+      const fragmentControls = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('a[href*="#"]')).filter(isPublisherLinkAction));
       const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions)
-        .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, sourceContents, publisherIgnores);
+        .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), bodyRoots.flatMap(findReplicatedCarouselSlides),
+          recommendationRegions, sourceContents, publisherIgnores, fragmentControls);
       const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : undefined;
       /** @type {ExtractionState} */
       const state = {
@@ -149,17 +153,24 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         debugInfo.foundElements = allElements.length;
         debugInfo.filteredElements = filteredElements.length;
       }
-      state.readingGraphics = await captureReadingGraphics(win, sortedElements, state, constants);
+      const { graphics, loadingOverlays } = await captureReadingGraphics(win, sortedElements, state, constants);
+      state.readingGraphics = graphics;
       requireRequestedPage();
       for (const [figure, image] of await recoverDeferredFigureImages(sortedElements)) state.readingGraphics.set(figure, image);
       requireRequestedPage();
-      const content = parseElements(win, sortedElements, state, constants, baseUrl);
+      const overlayRegions = [...loadingOverlays];
+      state.selectionExclusions.push(...overlayRegions);
+      const readingElements = overlayRegions.length
+        ? sortedElements.filter(element => !isSourceExcluded(element, overlayRegions))
+        : sortedElements;
+      const content = parseElements(win, readingElements, state, constants, baseUrl);
       const hasReadingContent = content.some(item => !['heading', 'separator'].includes(item.type));
       if (hasReadingContent && !selection && !content.some(item => item.type === 'image') && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
         const image = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
         if (image) content.unshift({ type: 'image', ...image, isFeatured: true });
       }
-      return { content, hasReadingContent, bodyTitle };
+      const language = getDocumentLanguageTag(mainContent.closest('[lang]')?.getAttribute('lang'));
+      return { content, hasReadingContent, bodyTitle, language };
     };
 
     let attempt = primaryRoot ? await extractReadingRoots(selection?.matched ? selection.roots : [primaryRoot]) : null;
@@ -202,7 +213,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       ...(titleFragmentIds.length ? { titleFragmentIds } : {}),
       author: metadata.author,
       publishDate: metadata.publishDate,
-      detectedLanguage,
+      detectedLanguage: attempt?.language === 'und' ? undefined : attempt?.language,
       ...(selection ? { selectorMatched: content.length > 0 } : {}),
       ...(selectorRecovered && content.length ? { selectorRecovered: true } : {}),
       content,

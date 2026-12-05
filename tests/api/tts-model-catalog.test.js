@@ -77,7 +77,7 @@ describe('Gemini synthesis generations', () => {
     'gemini-2.5-flash-lite-preview-tts'
   ])('upgrades saved %s in Quick Save without changing its Gemini text model or saved voice', async model => {
     const settings = {
-      api_provider: 'gemini', model_by_provider: { gemini: 'gemini-4-argon' },
+      api_provider: 'gemini', model_by_provider: { gemini: 'gemini-4-neon' },
       extraction_mode: 'automatic', audio_provider: 'google',
       gemini_api_key: 'synthetic-text-key',
       google_tts_api_key: 'synthetic-tts-key', google_tts_model: model,
@@ -90,7 +90,7 @@ describe('Gemini synthesis generations', () => {
       provider: data.audioProvider, model: data.model, voice: data.googleTtsVoice,
       googleTtsModel: data.googleTtsModel, googleTtsPrompt: data.googleTtsPrompt
     });
-    expect(data.model).toBe('gemini-4-argon');
+    expect(data.model).toBe('gemini-4-neon');
     expect(data.googleTtsModel).toBe('gemini-3.8-flash-lite-tts');
     expect(settings).toEqual(original);
     expect(fetch).toHaveBeenCalledTimes(1);

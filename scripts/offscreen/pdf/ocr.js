@@ -5,6 +5,11 @@ import { loadPdfDocument } from './core/pdf-loader.js';
 import { renderPdfPage } from './render-page.js';
 import { normalizePdfOcrLanguage } from './ocr-languages.js';
 import { DEFAULT_PDF_OCR_RENDER_SCALE, getPdfOcrRenderScale } from './ocr-render-scale.js';
+import { getPdfFilenameTitle, shouldIgnoreMetadataTitle } from './utils/title-extractor.js';
+import { hasParallelTextColumns } from './ocr-layout.js';
+import { measureOcrMargins, stripOcrMargins } from './ocr-margins.js';
+
+const AUTOMATIC_PAGE_SEGMENTATION = Object.freeze({ tessedit_pageseg_mode: '3' });
 
 /** Send one command to the pinned Tesseract worker. */
 function request(worker, signal, action, jobId, payload) {
@@ -56,6 +61,7 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
     });
     await run('initialize', { langs: languages, oem: 1, config: {} });
     const content = [];
+    const margins = [];
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
       operation.check();
       const page = await pdf.getPage(pageNum);
@@ -63,11 +69,22 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
         // Keep the established render scale for the combined language preset.
         const scale = languages.length === 1
           ? await getPdfOcrRenderScale(page, operation) : DEFAULT_PDF_OCR_RENDER_SCALE;
-        const rendered = await renderPdfPage(page, pageNum, scale, operation, false, undefined, 'image/png');
+        const rendered = await renderPdfPage(page, pageNum, scale, operation, { mimeType: 'image/png' });
         if (!rendered) throw createPdfError('PDF page could not be rendered', 'errorPdfRenderFailed');
         const image = new Uint8Array(await rendered.blob.arrayBuffer());
-        const result = await run('recognize', { image, options: {}, output: { text: true } });
+        let layout;
+        try {
+          layout = await run('recognize', { image, options: AUTOMATIC_PAGE_SEGMENTATION,
+            output: { text: false, layoutBlocks: true } });
+        } catch {
+          operation.check();
+        }
+        const options = hasParallelTextColumns(layout?.layoutBlocks, rendered.width, rendered.height)
+          ? AUTOMATIC_PAGE_SEGMENTATION : {};
+        const result = await run('recognize', { image, options, output: { text: true, blocks: numPages >= 3 } });
         if (typeof result?.text !== 'string') throw createPdfError('OCR returned no text result', 'errorPdfOcrFailed');
+        const margin = measureOcrMargins(result.blocks, rendered.width, rendered.height, pageNum);
+        if (margin) margins.push(margin);
         for (const part of result.text.split(/\r?\n[ \t]*\r?\n/)) {
           const text = part.replace(/[ \t]*\r?\n[ \t]*/g, ' ').trim();
           if (text) content.push({ type: 'paragraph', format: 'text', text, pageNum });
@@ -79,7 +96,9 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
       }
     }
     if (!content.length) throw createPdfError('No text recognized in PDF', 'errorPdfOcrNoText');
-    return { title: metadata.title || '', author: metadata.author || '', publishDate: metadata.publishDate || '', content };
+    const title = shouldIgnoreMetadataTitle(metadata.title) ? getPdfFilenameTitle(url) : metadata.title.trim();
+    return { title, author: metadata.author || '', publishDate: metadata.publishDate || '',
+      content: stripOcrMargins(content, margins, numPages) };
   } catch (error) {
     operation.check();
     if (error?.translationKey) throw error;

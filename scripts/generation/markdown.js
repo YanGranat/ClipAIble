@@ -16,7 +16,7 @@ import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
-import { collateLine } from '../offscreen/pdf/core/text-collation.js';
+import { collateLine, isRightToLeftText } from '../offscreen/pdf/core/text-collation.js';
 
 
 // Simple cache for localization strings (performance optimization)
@@ -298,9 +298,10 @@ export async function generateMarkdown(data, updateState) {
 function contentItemToMarkdown(item, sourceUrl = '') {
   if (!item || !item.type) return '';
   const normalizeFragmentText = text => text.replace(/\s+/g, ' ').trim();
-  const fragmentsMatchText = typeof item.text !== 'string' || !Array.isArray(item.lines) ||
-    normalizeFragmentText(item.text) === normalizeFragmentText(item.lines.map(line =>
-      line.items?.length ? collateLine(line.items) : line.text || '').join(' '));
+  const canFormatFragments = item.type === 'paragraph' && item.html === undefined && item.format !== 'text' &&
+    Array.isArray(item.lines) && item.lines.length && !item.lines.some(line => line.items?.length && isRightToLeftText(line.items)) &&
+    (typeof item.text !== 'string' || normalizeFragmentText(item.text) === normalizeFragmentText(item.lines.map(line =>
+      line.items?.length ? collateLine(line.items) : line.text || '').join(' ')));
   
   // Helper to format text with bold/italic/underline
   const formatText = (text, isBold, isItalic, isUnderlined) => {
@@ -348,15 +349,6 @@ function contentItemToMarkdown(item, sourceUrl = '') {
     );
     
     logDebug(`[Markdown] formatTextWithFragments - type=${item?.type}, hasLines=${hasLines}, firstLineHasItems=${firstLineHasItems}, firstItemHasFormatting=${firstItemHasFormatting}, linesCount=${hasLines ? item.lines.length : 0}, firstLineItemsCount=${firstLineHasItems ? item.lines[0].items.length : 0}`);
-    
-    if (!hasLines || !fragmentsMatchText) {
-      // Retained geometry must describe the current content before it can supply formatting.
-      logDebug(`[Markdown] formatTextWithFragments - FALLBACK to simple formatting`);
-      const sourceText = fragmentsMatchText ? item?.html || item?.text || '' : item.text;
-      // Normalize only horizontal whitespace so newlines from htmlToMarkdown are preserved
-      const normalizedText = sourceText.replace(/[ \t]+/g, ' ').trim();
-      return formatText(normalizedText, item?.isBold, item?.isItalic, item?.isUnderlined);
-    }
     
     // Process each line separately, then join with spaces
     const formattedLines = [];
@@ -586,30 +578,7 @@ function contentItemToMarkdown(item, sourceUrl = '') {
     case 'heading': {
       const level = Math.min(Math.max(item.level || 2, 1), 6);
       const prefix = '#'.repeat(level);
-      // CRITICAL: Headings should never have bold/italic formatting
-      // Extract plain text without formatting
-      let text = '';
-      if (fragmentsMatchText && item.lines && Array.isArray(item.lines) && item.lines.length > 0) {
-        // Extract text from lines without formatting
-        const textParts = [];
-        for (const line of item.lines) {
-          if (line.items && Array.isArray(line.items) && line.items.length > 0) {
-            const sortedItems = [...line.items].sort((a, b) => (a.x || 0) - (b.x || 0));
-            for (const textItem of sortedItems) {
-              const itemText = textItem.str || '';
-              if (itemText) {
-                textParts.push(stripHtml(itemText));
-              }
-            }
-          } else if (line.text) {
-            textParts.push(stripHtml(line.text));
-          }
-        }
-        text = textParts.join(' ');
-      } else {
-        // Fallback to item text without formatting
-        text = documentPlainText(item);
-      }
+      const text = documentPlainText(item);
       if (!text.trim()) return '';
       // Headings: one newline before, one after (will be cleaned up if needed)
       const anchor = item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`) + '\n' : '';
@@ -617,9 +586,7 @@ function contentItemToMarkdown(item, sourceUrl = '') {
     }
     
     case 'paragraph': {
-      // Use fragment-based formatting if available, otherwise fallback to simple formatting
-      const text = item.html !== undefined || item.format === 'text' || !fragmentsMatchText || !item.lines?.length
-        ? documentMarkdown(item) : formatTextWithFragments(item);
+      const text = canFormatFragments ? formatTextWithFragments(item) : documentMarkdown(item);
       if (!text.trim()) return '';
       const anchor = typeof item.id === 'string' && item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`) : '';
       // Paragraphs: just text with one newline after (no leading newline)

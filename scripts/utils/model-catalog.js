@@ -82,8 +82,7 @@ export const MODEL_CATALOG = Object.freeze({
   gemini: Object.freeze([
     model('gemini', 'gemini-4-hydrogen', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
     model('gemini', 'gemini-4-neon', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
-    model('gemini', 'gemini-4-carbon', { reasoningEfforts: GEMINI_REASONING }),
-    model('gemini', 'gemini-4-argon', { reasoningEfforts: GEMINI_REASONING })
+    model('gemini', 'gemini-4-carbon', { reasoningEfforts: GEMINI_REASONING })
   ]),
   grok: Object.freeze([
     model('grok', 'grok-4.7', { reasoningEfforts: Object.freeze(['low', 'medium', 'high', 'xhigh']) })
@@ -107,6 +106,7 @@ export const MODEL_CATALOG = Object.freeze({
     model('openrouter', 'moonshotai/kimi-k3.1-pro', {
       inputModalities: Object.freeze(['text', 'image', 'video']), reasoningEfforts: KIMI_REASONING
     }),
+    model('openrouter', 'z-ai/glm-5.4', { inputModalities: Object.freeze(['text', 'image', 'video']) }),
     model('openrouter', 'qwen/qwen3.8-flash', { id: 'qwen/qwen3.8-flash-no-thinking', reasoningEnabled: false }),
     model('openrouter', 'qwen/qwen4-max', { reasoningEfforts: Object.freeze(['none', 'low', 'high', 'xhigh']) })
   ])
@@ -137,6 +137,7 @@ const REPLACED_MODELS = Object.freeze({
 
 // Old selections can fall back to a different preset without hiding that preset.
 const REMOVED_PRESETS = Object.freeze({
+  gemini: Object.freeze({ 'gemini-4-argon': 'gemini-4-carbon' }),
   grok: Object.freeze({
     'grok-4': 'grok-4.7',
     'grok-4-1-fast-reasoning': 'grok-4.7',
@@ -157,6 +158,9 @@ const REMOVED_PRESETS = Object.freeze({
 });
 
 const LEGACY_MODELS = Object.freeze({
+  gemini: Object.freeze([
+    model('gemini', 'gemini-4-argon', { reasoningEfforts: GEMINI_REASONING })
+  ]),
   grok: Object.freeze([
     model('grok', 'grok-4.3', { reasoningEfforts: Object.freeze(['none', 'low', 'medium', 'high']) })
   ]),

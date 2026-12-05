@@ -5,7 +5,7 @@
 
 import { log } from '../../../utils/logging.js';
 import { DEFAULT_METRICS, ELEMENT_DECISION, TABLE_DETECTION } from '../constants.js';
-import { normalizeYCoordinate } from '../utils/table-helpers.js';
+import { looksLikeReadingParagraph, normalizeYCoordinate } from '../utils/table-helpers.js';
 import { checkGraphicsInElementArea } from '../utils/graphics-extractor.js';
 import { getGraphicsDataForPage, analyzeGapPattern } from '../utils/graphics-helpers.js';
 
@@ -128,31 +128,11 @@ export function splitTableBlocksFromColumn1(elements, metrics = {}) {
         }
       }
       
-      if (element.type === 'paragraph') {
-        const textLength = (element.text || '').length;
-        const lineCount = element.lines ? element.lines.length : 1;
-        const avgLineLength = lineCount > 0 ? textLength / lineCount : textLength;
-        
-        // Skip only if it's clearly a paragraph (long text OR many lines with long average line length)
-        // Short elements (few lines, short text) might be table cells
-        // BUT: if graphics are present, don't skip - it's likely a table even if text is long
-        const isLongText = textLength > TABLE_DETECTION.PARAGRAPH_TEXT_LENGTH_THRESHOLD;
-        const hasManyLines = lineCount >= TABLE_DETECTION.PARAGRAPH_LINE_COUNT_THRESHOLD;
-        const hasLongLines = avgLineLength > TABLE_DETECTION.PARAGRAPH_AVG_LINE_LENGTH_THRESHOLD;
-        
-        // Only skip if it's clearly a paragraph AND no graphics are present
-        // Graphics are a strong indicator of a table, so we should process even long text
-        if ((isLongText || (hasManyLines && hasLongLines)) && !hasGraphicsInArea) {
-          log(`[PDF v3] splitTableBlocksFromColumn1: Element is likely a real paragraph (not a table cell) - textLength=${textLength}, lineCount=${lineCount}, avgLineLength=${avgLineLength.toFixed(1)}, hasGraphics=${hasGraphicsInArea} - skipping table-fragment creation`);
-          result.push(element);
-          continue;
-        }
-        // Otherwise, continue - it might be a table cell (especially if graphics are present)
-        if (hasGraphicsInArea) {
-          log(`[PDF v3] splitTableBlocksFromColumn1: Element has graphics in area - processing as potential table even though classified as paragraph`);
-        }
+      if (element.type === 'paragraph' && !hasGraphicsInArea && looksLikeReadingParagraph(element, baseFontSize)) {
+        result.push(element);
+        continue;
       }
-      
+
       // Check gap pattern between lines - paragraphs have regular, small gaps
       // Tables have irregular gaps or larger gaps between rows
       const gapAnalysis = analyzeGapPattern(element.lines, baseFontSize);

@@ -69,6 +69,8 @@ describe('Final PDF print layout', () => {
     expect(layout.contentHeight).toBeLessThanOrEqual(PDF_MAX_SINGLE_PAGE_INCHES * 96);
     expect(layout.paperWidth).toBeCloseTo(8.27 / 2, 1);
     expect(layout.printScale).toBeCloseTo(0.5, 1);
+    const sourceHeight = Math.ceil(article.getBoundingClientRect().top + article.scrollHeight) + 1;
+    expect(layout.contentHeight).toBe(Math.ceil(sourceHeight * layout.printScale));
     expect(doc.documentElement.dataset.pdfPageMode).toBe('single');
     expect(doc.getElementById('end').textContent).toBe('Closing observation.');
   });
@@ -254,6 +256,19 @@ describe('Final PDF print layout', () => {
     expect(parseFloat(win.getComputedStyle(doc.querySelector('td')).fontSize)).toBeCloseTo(31 * 756 / 825);
     expect(win.getComputedStyle(doc.querySelector('p')).fontSize).toBe('31px');
     expect(doc.querySelectorAll('td')).toHaveLength(2);
+  });
+
+  it('keeps a dense table in a grid if compact cell layout fits at the readable size', async () => {
+    const { win, doc, prepare } = page('<table><tr><th>Reference number</th><th>Value</th></tr><tr><td>23</td><td>7 m</td></tr></table>');
+    const table = doc.querySelector('table');
+    table.getBoundingClientRect = () => {
+      const natural = table.classList.contains('pdf-table-compact') ? 875 : 1010;
+      const font = parseFloat(win.getComputedStyle(table.querySelector('td')).fontSize);
+      return { width: Math.max(756, natural * font / 31) };
+    };
+    expect((await prepare()).tableLayouts[0]).toEqual({ mode: 'grid', columns: 2, scale: 0.84 });
+    expect(doc.querySelectorAll('.pdf-table-compact td')).toHaveLength(2);
+    expect(win.getComputedStyle(doc.querySelector('p')).fontSize).toBe('31px');
   });
 
   it('preserves every wide-table field, empty cell and authored target in readable records', async () => {

@@ -106,6 +106,7 @@ it.each([
 
 it.each([
   ['https://example.org/article', '<title>Verify to continue</title><main><iframe src="https://security.example/turnstile/widget"></iframe></main>'],
+  ['https://example.org/article', '<title>Client Challenge</title><script src="/_fs-ch-neutral/errors.js"></script><main><img alt="CAPTCHA image"><p>Download audio CAPTCHA</p></main>'],
   ['https://example.org/sign-in', '<main><h1>Sign in to continue</h1><form><input type="password"></form></main>']
 ])('rejects a %s access shell even when it returns a success status', async (url, html) => {
   liveArticlePage({ html, url });

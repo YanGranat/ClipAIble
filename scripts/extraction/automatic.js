@@ -31,175 +31,8 @@ var clipaibleArticleExtractor = (() => {
     return { foundElements: 0, filteredElements: 0, excludedImageCount: 0, processedCount: 0, skippedCount: 0, contentTypes: {} };
   }
 
-  // scripts/extraction/extractor/spa.js
-  var ARTICLE_OWNER = 'article, [role="article"]';
-  var BUSY_REGION = '[aria-busy="true"]';
-  var STATIC_DATA_SCRIPT_TYPES = /* @__PURE__ */ new Set(["application/json", "application/ld+json"]);
-  var ANCILLARY_CONTENT = 'nav, aside, header, footer, form, dialog, [role="navigation"], [hidden], [inert]';
-  function hasCompleteStaticArticle(doc, article) {
-    if (!article || doc.readyState !== "complete" || isSpaPage(doc)) return false;
-    if (doc.querySelector("iframe, frame, object, embed")) return false;
-    if (Array.from(doc.scripts).some((script) => !STATIC_DATA_SCRIPT_TYPES.has(script.type.trim().toLowerCase()))) return false;
-    if (!Array.from(article.querySelectorAll("p")).some((paragraph) => paragraph.textContent?.trim() && !paragraph.closest(ANCILLARY_CONTENT))) return false;
-    const elements = doc.getElementsByTagName("*");
-    for (const element of elements) {
-      if (element.getAttributeNames().some((name) => name.toLowerCase().startsWith("on"))) return false;
-    }
-    return true;
-  }
-  async function waitForContentLoad(doc) {
-    const MAX_WAIT_TIME = 5e3;
-    const CHECK_INTERVAL = 200;
-    const MIN_CONTENT_LENGTH = 500;
-    const SETTLE_DELAY = 300;
-    const contentSelectors = [
-      // Semantic HTML
-      '[role="main"]',
-      // Common content classes
-      ".article-content",
-      ".post-content",
-      ".entry-content",
-      "#content",
-      "#main-content",
-      "#article-content",
-      // SPA framework roots
-      "#root",
-      "#app",
-      "#__next",
-      "[data-reactroot]",
-      "[ng-app]",
-      "[data-vue-app]",
-      // Notion specific
-      ".notion-page-content",
-      ".notion-page",
-      // Generic patterns
-      '[class*="article"]',
-      '[class*="content"]'
-    ];
-    function hasContent() {
-      const article = doc.querySelector("article");
-      const main = doc.querySelector("main");
-      if (article && (article.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
-        return true;
-      }
-      if (main && (main.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
-        return true;
-      }
-      for (const selector of contentSelectors) {
-        try {
-          const el = doc.querySelector(selector);
-          if (el && (el.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
-            return true;
-          }
-        } catch (e) {
-        }
-      }
-      const paragraphs = doc.querySelectorAll("p");
-      let totalTextLength = 0;
-      const paragraphArray = Array.from(paragraphs).slice(0, 10);
-      for (const p of paragraphArray) {
-        totalTextLength += (p.textContent || "").trim().length;
-      }
-      if (totalTextLength >= MIN_CONTENT_LENGTH) {
-        return true;
-      }
-      return false;
-    }
-    function readyToRead() {
-      const main = doc.querySelector('main, [role="main"]');
-      const articles = (main || doc).querySelectorAll(ARTICLE_OWNER);
-      const article = articles.length === 1 ? articles[0] : null;
-      if ([doc.body, main, article].some((owner) => owner?.closest(BUSY_REGION))) return false;
-      return hasContent() || hasCompleteStaticArticle(doc, article);
-    }
-    if (readyToRead()) {
-      return;
-    }
-    const startTime = Date.now();
-    while (Date.now() - startTime < MAX_WAIT_TIME) {
-      await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL));
-      if (readyToRead()) {
-        await new Promise((resolve) => setTimeout(resolve, SETTLE_DELAY));
-        if (readyToRead()) return;
-      }
-    }
-  }
-  function isSpaPage(doc) {
-    const spaIndicators = [
-      "#root",
-      // React
-      "#__next",
-      // Next.js
-      "#app",
-      // Vue
-      "[ng-app]",
-      // Angular
-      "[data-reactroot]",
-      // React
-      "[data-vue-app]",
-      // Vue
-      ".notion-app-inner"
-      // Notion
-    ];
-    for (const selector of spaIndicators) {
-      try {
-        if (doc.querySelector(selector)) {
-          return true;
-        }
-      } catch (e) {
-      }
-    }
-    return false;
-  }
-
-  // scripts/extraction/extractor/text-utils.js
-  function cleanHeadingText(text) {
-    return text ? text.replace(/\uFFFC/g, "").replace(/\s+/g, " ").trim() : "";
-  }
-  function stripObjMarkers(text) {
-    if (!text) return "";
-    return text.replace(/\uFFFC/g, "").replace(/\s+/g, " ").trim();
-  }
-  function cleanLatexFormula(latex) {
-    if (!latex) return "";
-    return latex.replace(/^\{\\displaystyle\s*(.+?)\}$/s, "$1").replace(/\\displaystyle\s*/g, "").replace(/^\{(.+)\}$/, "$1").trim();
-  }
-  function normalizeHeadingForDedup(text) {
-    return stripObjMarkers(text).toLowerCase().trim();
-  }
-  function isRealHeading(element, win) {
-    if (!element || !win) {
-      return true;
-    }
-    const text = (element.textContent || "").trim();
-    const cleanedText = cleanHeadingText(text);
-    const tagName = element.tagName?.toLowerCase() || "unknown";
-    let fontStyle = "normal";
-    let fontSize = "";
-    let fontWeight = "";
-    let isItalic = false;
-    let result = true;
-    let reason = "";
-    try {
-      const style = win.getComputedStyle(element);
-      fontStyle = style.fontStyle || "normal";
-      fontSize = style.fontSize || "";
-      fontWeight = style.fontWeight || "";
-      isItalic = fontStyle === "italic" || fontStyle === "oblique";
-      if (isItalic) {
-        if (cleanedText.length < 20) {
-          result = false;
-          reason = `short italic text (${cleanedText.length} chars, italic)`;
-        }
-      }
-    } catch (e) {
-      reason = `style check failed: ${e.message}`;
-    }
-    return result;
-  }
-
   // scripts/extraction/extractor/dom-utils.js
-  var INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"]';
+  var INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
   var MATHJAX_COMMON_HTML = ".mjx-chtml";
   function readInlineEmoji(element) {
     if (!element.matches("img.emoji[alt]")) return "";
@@ -240,6 +73,21 @@ var clipaibleArticleExtractor = (() => {
     const doc = link.ownerDocument;
     try {
       const target = new URL(link.getAttribute("href"), doc.baseURI);
+      const parent = link.parentElement;
+      const onlyLink = parent?.textContent?.trim() === link.textContent?.trim();
+      const isEmbedded = link.closest("blockquote,pre,code,math,figure,figcaption,li,dd,dt,table");
+      if (!isEmbedded && (!link.closest("p") || onlyLink)) {
+        const editControl = '[rel~="edit"],[class~="edit-link" i],[class~="edit-link-button" i]';
+        if ((link.matches(editControl) || onlyLink && parent.matches(editControl)) && (target.pathname.split("/").includes("edit") || target.searchParams.get("action") === "edit")) return true;
+        const fragment = getDocumentFragmentTarget(link);
+        const skipControl = /(?:^|[-_\s])skip(?:[-_]?(?:link|nav|to[-_]?(?:content|main)))(?:$|[-_\s])/i;
+        const skipLabel = /^skip\s+to\s+(?:(?:the|main)\s+)*(?:content|navigation|main)$/i;
+        const landmark = 'main,[role~="main"],article,[itemprop~="articleBody"],nav,[role~="navigation"]';
+        const markedSkip = skipControl.test(`${link.id} ${link.getAttribute("class") || ""}`);
+        const labeledSkip = skipLabel.test(link.textContent.trim());
+        if (fragment?.matches(landmark) && compareDomOrder(link, fragment) < 0 && (markedSkip || labeledSkip)) return true;
+        if (!fragment && markedSkip && labeledSkip && !link.closest(landmark) && target.hash && target.href.split("#")[0] === doc.URL.split("#")[0]) return true;
+      }
       if (link.matches('.button,.btn,[role~="button"]') && !link.closest(`${readingContext},h1,h2,h3,h4,h5,h6,[role~="heading"]`) && target.href.includes("#") && target.href.split("#")[0] === doc.URL.split("#")[0]) {
         const rawFragment = target.hash.slice(1);
         if (!rawFragment) return true;
@@ -518,7 +366,8 @@ var clipaibleArticleExtractor = (() => {
       const target = new URL(href, document2.baseURI);
       const source = new URL(document2.URL);
       if (!target.hash || target.origin !== source.origin || target.pathname !== source.pathname || target.search !== source.search) return null;
-      return document2.getElementById(decodeURIComponent(target.hash.slice(1)));
+      const name = decodeURIComponent(target.hash.slice(1));
+      return document2.getElementById(name) || Array.from(document2.getElementsByName(name)).find((node) => node.matches("a")) || null;
     } catch (_) {
       return null;
     }
@@ -1490,9 +1339,9 @@ var clipaibleArticleExtractor = (() => {
   // scripts/extraction/extractor/reading-context.js
   var DECLARED_BODY = '[itemprop~="articleBody"],.instapaper_body';
   var EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY;
-  var DOCUMENT_CONTENTS = '[role~="doc-toc"],nav.toc,nav#toc,nav[data-toc],ol.toc,ul.toc';
+  var DOCUMENT_CONTENTS = '[role~="doc-toc"],[id="toc" i],nav[data-toc],:is(nav,ol,ul,p)[class~="toc" i]';
   var HEADINGS = "h1,h2,h3,h4,h5,h6";
-  var RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|also in .+)$/i;
+  var RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|also in .+)$/i;
   var ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
   var FLAT_RECOMMENDATION_LABELS = "p,h2,h3,h4,h5,h6,b,strong,span";
   var normalizedLabel = (value) => (value || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -1518,6 +1367,20 @@ var clipaibleArticleExtractor = (() => {
     if (headings.some(isDocumentHeadline)) return true;
     if (headings.length !== 1 || !normalizedLabel(headings[0].textContent) || doc.querySelector('meta[property="og:type"]')?.getAttribute("content")?.toLowerCase() !== "article") return false;
     return !Array.from(doc.querySelectorAll('article,[role~="article"]')).some((other) => other !== element && ownHeadings(other).some((heading) => normalizedLabel(heading.textContent)));
+  }
+  function isNewsletterEdition(element) {
+    if (!element?.matches('.newsletter:is(.main,main,article,[role~="main"],[role~="article"])') || element.closest(INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[hidden],[inert]')) return false;
+    const previous = element.previousElementSibling;
+    const masthead = previous?.matches("a[href]") && !previous.textContent.trim() ? previous.previousElementSibling : previous;
+    const headline = masthead?.matches("h1") ? masthead : masthead?.querySelector("h1");
+    if (!isDocumentHeadline(headline) && !Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline)) return false;
+    let readingSections = 0;
+    for (const section of element.children) {
+      if (!section.matches("section,div") || !section.querySelector("h2,h3,h4,h5,h6") || section.querySelector('form,input[type="email"]')) continue;
+      const prose = Array.from(section.querySelectorAll("p,li")).filter((node) => !node.closest(INTERFACE_REGIONS + ",aside,form,a[href],[hidden],[inert]") && normalizedLabel(node.textContent).length >= 50);
+      if (prose.length >= 2 && ++readingSections >= 2) return true;
+    }
+    return false;
   }
   function imageAssetDestination(link) {
     try {
@@ -1561,6 +1424,7 @@ var clipaibleArticleExtractor = (() => {
     return text && (caption || title && text.startsWith(title)) ? next : null;
   }
   function isEditorialLayoutLabel(region, source, role) {
+    if (role === "newsletter" && isNewsletterEdition(region)) return true;
     if (role === "header" && region.matches("table") && !region.closest(INTERFACE_REGIONS + ",header") && Array.from(region.querySelectorAll("th")).some((cell) => cell.closest("table") === region)) {
       const labels = [region.id, ...region.classList].filter((name) => /(?:^|[-_])header(?:$|[-_])/i.test(name));
       if (labels.length && labels.every((name) => /^(?:(?:has|uses|supports)[-_])?(?:sticky|fixed|pinned)[-_]headers?$/i.test(name))) {
@@ -1580,6 +1444,10 @@ var clipaibleArticleExtractor = (() => {
     if (role === "comment" || role === "comments") {
       const labels = [region.id, ...region.classList].filter((name) => /(?:^|[-_])comments?(?:$|[-_])/i.test(name));
       return labels.length > 0 && labels.every((name) => /^(?:(?:has|with|without)[-_]comments?|comments?[-_](?:enabled|disabled|available))$/i.test(name)) && !region.closest(INTERFACE_REGIONS + ',aside,[role~="complementary"]') && Array.from(region.querySelectorAll("h1")).some(isDocumentHeadline);
+    }
+    if (role === "toc") {
+      const labels = [region.id, ...region.classList].filter((name) => /(?:^|[-_])toc(?:$|[-_])/i.test(name));
+      return isSemanticReadingScope(region) && !region.closest(INTERFACE_REGIONS) && !region.matches(DOCUMENT_CONTENTS) && Boolean(region.querySelector("p,pre,blockquote,table")) && labels.length > 0 && labels.every((name) => /^(?:[a-z0-9]+[-_])*(?:has|with|without)[-_]toc(?:[-_]layout)?$/i.test(name));
     }
     if (role === "modal") {
       if (!isSemanticReadingScope(region) || region.closest(INTERFACE_REGIONS)) return false;
@@ -1615,10 +1483,10 @@ var clipaibleArticleExtractor = (() => {
     return (roots || []).some((root) => root.contains(element));
   }
   function readDeclaredContents(root) {
-    const candidates = DOCUMENT_CONTENTS + ",div#toc,section#toc,div.contents,section.contents";
+    const candidates = DOCUMENT_CONTENTS + ",div.contents,section.contents";
     const groups = [];
     for (const contents of root.querySelectorAll(candidates)) {
-      if (!contents.matches(DOCUMENT_CONTENTS + ",#toc") && !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || "")) continue;
+      if (!contents.matches(DOCUMENT_CONTENTS) && !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || "")) continue;
       const links = Array.from(contents.querySelectorAll("a[href]"));
       const headings = links.map((link) => {
         const target = getDocumentFragmentTarget(link);
@@ -1696,6 +1564,117 @@ var clipaibleArticleExtractor = (() => {
     }
     return regions;
   }
+  var ACCESSORY_EXCLUSIONS = 'figure,pre,blockquote,table,math,[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-toc"]';
+  var CARD_CLASS = /(?:^|[-_/])(?:cards?|teaser|preview)(?:$|[-_/])/i;
+  var ACTION_PANEL_CLASS = /(?:^|[-_])(?:cta|call[-_]to[-_]action|next[-_]steps)(?:$|[-_])/i;
+  var BUTTON_CLASS = /(?:^|[-_])(?:btn|button)(?:$|[-_])/i;
+  var hasClass = (element, pattern) => Array.from(element.classList).some((name) => pattern.test(name));
+  function findReplicatedCarouselSlides(root) {
+    const carouselSelector = '[aria-roledescription="carousel" i],[class*="carousel" i]';
+    const originalSelector = '[role~="tabpanel"][id]:not([id=""])';
+    const groups = new Set(Array.from(root.querySelectorAll(originalSelector), (slide) => slide.parentElement));
+    const copies = [];
+    const sourceAttributes = ["src", "srcset", "data-src", "data-srcset", "data-lazy", "data-lazy-src", "data-original", "data-full-src"];
+    const signature = (slide) => {
+      const media = Array.from(slide.querySelectorAll("picture source,img"));
+      const sources = media.map((element) => sourceAttributes.map((name) => element.getAttribute(name)));
+      const caption = normalizedLabel(slide.textContent);
+      if (!caption || !sources.some((values) => values.some(Boolean))) return null;
+      const presentation = media.map((element) => [
+        element.localName,
+        element.getAttribute("alt"),
+        element.getAttribute("media"),
+        element.getAttribute("type"),
+        element.getAttribute("sizes")
+      ]);
+      const links = Array.from(slide.querySelectorAll("a[href]"), (link) => link.getAttribute("href"));
+      return JSON.stringify([sources, presentation, caption, links]);
+    };
+    for (const group of groups) {
+      const carousel = group?.closest(carouselSelector);
+      if (!carousel || !root.contains(carousel) || !(carousel.matches('[aria-roledescription="carousel" i]') || hasClass(carousel, /(?:^|[-_])carousel(?:$|[-_])/i))) continue;
+      const slides = Array.from(group.children);
+      const originals = slides.filter((slide) => slide.matches(originalSelector));
+      if (originals.length < 2) continue;
+      const originalSignatures = new Set(originals.map(signature).filter(Boolean));
+      for (const slide of slides) {
+        if (slide.matches('[id]:not([id=""])') || slide.querySelector('[id]:not([id=""]),a[name]:not([name=""])')) continue;
+        if (slide.getAttribute("aria-hidden") !== "true" && !hasClass(slide, /(?:^|[-_])(?:cloned?|duplicate)(?:$|[-_])/i)) continue;
+        if (originalSignatures.has(signature(slide))) copies.push(slide);
+      }
+    }
+    return copies;
+  }
+  function findRankedStoryLists(root, linkedPage, containsLinkedTarget) {
+    return Array.from(root.querySelectorAll(':is(aside,[role~="complementary"]) ol[class]')).filter((list) => {
+      if (!hasClass(list, /(?:^|[-_])(?:rank(?:ed|ing)?(?:[-_]?list)?|most[-_]read|trending|popular)(?:$|[-_])/i) || list.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(list)) return false;
+      const aside = list.closest('aside,[role~="complementary"]');
+      if (!Array.from(aside.parentElement.children).some((sibling) => sibling !== aside && !sibling.matches(INTERFACE_REGIONS) && sibling.querySelectorAll("p").length >= 2)) return false;
+      const rows = Array.from(list.children);
+      if (rows.length < 3) return false;
+      const destinations = /* @__PURE__ */ new Set();
+      for (const row of rows) {
+        const link = row.firstElementChild;
+        if (!row.matches("li") || row.children.length !== 1 || !link.matches("a[href]") || !link.querySelector("img,picture") || !normalizedLabel(link.textContent) || !containsOnlyCardText(row, null, [link])) return false;
+        const destination = linkedPage(link);
+        if (!destination || imageAssetDestination(link) || getDocumentFragmentTarget(link)) return false;
+        destinations.add(destination);
+      }
+      return destinations.size === rows.length;
+    });
+  }
+  function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
+    const groups = /* @__PURE__ */ new Set();
+    const cardsByParent = /* @__PURE__ */ new Map();
+    const splitLinkCards = /* @__PURE__ */ new Set();
+    for (const link of root.querySelectorAll("a[href]:has(img,picture)")) {
+      if (link.closest(ACCESSORY_EXCLUSIONS) || link.matches('[rel~="next"],[rel~="prev"]') || imageAssetDestination(link) || !linkedPage(link)) continue;
+      let card = link;
+      if (!normalizedLabel(link.textContent) || !link.querySelector("p,h2,h3,h4,h5,h6")) {
+        const owner = link.parentElement;
+        if (!hasClass(owner, CARD_CLASS)) continue;
+        const actions = Array.from(owner.querySelectorAll("a[href]"));
+        if (actions.length !== 2 || !actions.some((action) => action !== link && normalizedLabel(action.textContent) && linkedPage(action) === linkedPage(link))) continue;
+        card = owner;
+        splitLinkCards.add(card);
+      }
+      const wrapper = card.parentElement;
+      const parent = wrapper.children.length === 1 && hasClass(wrapper, CARD_CLASS) ? wrapper.parentElement : wrapper;
+      if (!parent || parent === root || !root.contains(parent)) continue;
+      const cards = cardsByParent.get(parent) || [];
+      cards.push(card);
+      cardsByParent.set(parent, cards);
+    }
+    for (const [parent, cards] of cardsByParent) {
+      if (cards.length < 2 || containsLinkedTarget(parent) || parent.querySelector(ACCESSORY_EXCLUSIONS) || new Set(cards.map(linkedPage)).size < 2) continue;
+      const container = parent.parentElement;
+      const header = parent.previousElementSibling;
+      const outsideHeading = container !== root && container.children.length === 2 && container.firstElementChild === header && !header?.querySelector("h1,p,img,article," + ACCESSORY_EXCLUSIONS) && header?.querySelectorAll("a[href]").length <= 1 && !containsLinkedTarget(container) ? header.querySelector(HEADINGS) : null;
+      if (cards.some((card) => splitLinkCards.has(card))) {
+        const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter((heading2) => !cards.some((card) => card.contains(heading2)));
+        const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
+        if (heading && RELATED_HEADING.test(normalizedLabel(heading.textContent)) && containsOnlyCardText(parent, heading, cards)) {
+          groups.add(heading === outsideHeading ? container : parent);
+        }
+        continue;
+      }
+      if (!containsOnlyCardText(parent, null, cards)) continue;
+      if (!hasClass(parent, CARD_CLASS) && !cards.every((card) => hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) || Array.from(card.children).some((child) => hasClass(child, CARD_CLASS)))) continue;
+      if (outsideHeading) groups.add(container);
+      else groups.add(parent);
+    }
+    return [...groups];
+  }
+  function findActionPanels(root, linkedPage, containsLinkedTarget) {
+    return Array.from(root.querySelectorAll('div[class*="cta"],section[class*="cta"],div[class*="next-steps"],section[class*="next-steps"],[class*="call-to-action"]')).filter((panel) => {
+      if (!hasClass(panel, ACTION_PANEL_CLASS) || panel.closest(ACCESSORY_EXCLUSIONS) || panel.querySelector("article,main,h1,img,picture,video," + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return false;
+      const links = Array.from(panel.querySelectorAll("a[href]"));
+      if (links.length < 1 || links.length > 3 || !links.every((link) => !link.closest("p") && linkedPage(link) && (link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS)))) return false;
+      const headings = panel.querySelectorAll(HEADINGS);
+      const descriptions = Array.from(panel.querySelectorAll("p"));
+      return headings.length === 1 && descriptions.length <= 2 && descriptions.every((paragraph) => normalizedLabel(paragraph.textContent).length <= 260) && normalizedLabel(panel.textContent).length <= 650;
+    });
+  }
   function findRecommendationRegions(root) {
     const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
     for (const heading of findContentsHeadings(root)) linkedTargets.add(heading);
@@ -1713,7 +1692,12 @@ var clipaibleArticleExtractor = (() => {
         return null;
       }
     }
-    const regions = findLinkedArticleCards(root, linkedPage, containsLinkedTarget);
+    const regions = [
+      ...findLinkedArticleCards(root, linkedPage, containsLinkedTarget),
+      ...findIllustratedCardGroups(root, linkedPage, containsLinkedTarget),
+      ...findRankedStoryLists(root, linkedPage, containsLinkedTarget),
+      ...findActionPanels(root, linkedPage, containsLinkedTarget)
+    ];
     for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
       if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') || Array.from(linkedTargets).some((target) => target && panel.contains(target))) continue;
       const [label, card] = Array.from(panel.children);
@@ -1774,6 +1758,7 @@ var clipaibleArticleExtractor = (() => {
     return [...new Set(regions)];
   }
   function findPublisherAccessoryRegions(root) {
+    if (root === root.ownerDocument.body) return findRepeatedAlphabeticalNavigation(root);
     if (!root.matches('article,[role~="article"]') || !isEditorialOwner(root)) return [];
     const bodySelector = DECLARED_BODY + ",.entry-content,.post-content,.article-content,.article-body,.post-body,.wp-block-post-content";
     const bodies = Array.from(root.querySelectorAll(bodySelector)).filter((body2) => body2.closest('article,[role~="article"]') === root && !body2.parentElement?.closest(bodySelector));
@@ -1806,6 +1791,40 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     return panels;
+  }
+  function findRepeatedAlphabeticalNavigation(body) {
+    const children = Array.from(body.children);
+    const headline = children.findIndex((child) => child.matches("h1"));
+    let lastParagraph = children.length - 1;
+    while (lastParagraph > headline) {
+      const child = children[lastParagraph];
+      if (child.matches("p") && normalizedLabel(child.textContent).length >= 80 && !child.querySelector('a[href*="#"]')) break;
+      lastParagraph--;
+    }
+    if (headline < 1 || lastParagraph <= headline) return [];
+    const pageUrl = body.ownerDocument.URL.split("#")[0];
+    const indexLinks = (region) => {
+      const hrefs = /* @__PURE__ */ new Set();
+      for (const link of region.querySelectorAll('a[href*="#"]')) {
+        const label = normalizedLabel(link.textContent);
+        if (!new RegExp("^\\p{L}$", "u").test(label)) continue;
+        const href = (
+          /** @type {HTMLAnchorElement} */
+          link.href
+        );
+        const [page, fragment] = href.split("#");
+        if (page !== pageUrl && fragment?.toLowerCase() === label) hrefs.add(href);
+      }
+      if (hrefs.size < 8 || new Set(Array.from(hrefs, (href) => href.split("#")[0])).size !== 1) return "";
+      return [...hrefs].sort().join("\n");
+    };
+    const candidates = (regions) => regions.filter((region) => region.matches("table,div,p")).map((region) => ({ region, links: indexLinks(region) })).filter((entry) => entry.links);
+    const before = candidates(children.slice(0, headline));
+    const after = candidates(children.slice(lastParagraph + 1));
+    return [
+      ...before.filter((entry) => after.some((other) => entry.links === other.links)),
+      ...after.filter((entry) => before.some((other) => entry.links === other.links))
+    ].map((entry) => entry.region);
   }
   function isWhitespaceNode(node) {
     return node.nodeType === 8 || node.nodeType === 3 && !node.textContent?.trim();
@@ -1875,469 +1894,6 @@ var clipaibleArticleExtractor = (() => {
   }
   function isFlowContainer(element) {
     return ["DIV", "ARTICLE", "SECTION", "MAIN", "ASIDE", "BODY", "DL", "DT", "DD", "TD", "TH"].includes(element.tagName);
-  }
-
-  // scripts/utils/html/tokenizer.js
-  var ENTITIES = {
-    amp: "&",
-    AMP: "&",
-    lt: "<",
-    LT: "<",
-    gt: ">",
-    GT: ">",
-    quot: '"',
-    QUOT: '"',
-    apos: "'",
-    nbsp: " ",
-    mdash: "—",
-    ndash: "–",
-    hellip: "…",
-    laquo: "«",
-    raquo: "»",
-    copy: "©",
-    reg: "®",
-    trade: "™",
-    colon: ":",
-    semi: ";",
-    Tab: "	",
-    NewLine: "\n"
-  };
-  function decodeEntities(value) {
-    return String(value ?? "").replace(/&#(\d+);?|&#x([a-f\d]+);?|&([a-z][a-z\d]+);/gi, (entity, decimal, hex, named) => {
-      if (named !== void 0) return ENTITIES[named] ?? entity;
-      const point = decimal !== void 0 ? Number(decimal) : parseInt(hex, 16);
-      return point > 0 && point <= 1114111 && !(point >= 55296 && point <= 57343) ? String.fromCodePoint(point) : "�";
-    });
-  }
-  var INLINE = new Set("a strong b em i u s del ins code br sub sup mark small span abbr cite q time dfn kbd var samp".split(" "));
-  var BLOCK = /* @__PURE__ */ new Set([...INLINE, ..."h1 h2 h3 h4 h5 h6 p hr pre blockquote ul ol li table thead tbody tfoot tr th td".split(" ")]);
-  var BLOCK_BOUNDARIES = new Set("p div li tr h1 h2 h3 h4 h5 h6 blockquote ul ol pre table section article".split(" "));
-  var DROP = new Set("script style iframe object embed form input button textarea select template".split(" "));
-
-  // scripts/extraction/extractor/metadata.js
-  function isValidArticleTitle(h1Element) {
-    if (!h1Element || !h1Element.textContent) return false;
-    const text = readArticleMetadataText(h1Element);
-    if (text.length < 5) return false;
-    const siteNamePatterns = ["home", "about", "contact", "blog", "news", "archive"];
-    const lowerText = text.toLowerCase();
-    if (siteNamePatterns.some((pattern) => lowerText === pattern)) return false;
-    return true;
-  }
-  function extractAuthorFromUrl(url) {
-    if (!url) return null;
-    try {
-      const profileMatch = url.match(/\/(?:profile|author)\/([^\/\?]+)/i);
-      if (profileMatch) {
-        const slug = profileMatch[1];
-        const parts = slug.split(/[-_]/);
-        if (parts.length > 1) {
-          const name2 = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()).join(" ");
-          if (name2.length > 2 && name2.length < 100) return name2;
-        }
-        const camelCaseMatch = slug.match(/^([a-z]+)([A-Z][a-z]*)$/);
-        if (camelCaseMatch) {
-          const name2 = [
-            camelCaseMatch[1].charAt(0).toUpperCase() + camelCaseMatch[1].slice(1).toLowerCase(),
-            camelCaseMatch[2].charAt(0).toUpperCase() + camelCaseMatch[2].slice(1).toLowerCase()
-          ].join(" ");
-          if (name2.length > 2 && name2.length < 100) return name2;
-        }
-        const name = slug.charAt(0).toUpperCase() + slug.slice(1).toLowerCase();
-        if (name.length > 2 && name.length < 100) return name;
-      }
-    } catch (e) {
-    }
-    return null;
-  }
-  function getMonthNumber(monthName) {
-    const months = {
-      "january": "01",
-      "jan": "01",
-      "february": "02",
-      "feb": "02",
-      "march": "03",
-      "mar": "03",
-      "april": "04",
-      "apr": "04",
-      "may": "05",
-      "june": "06",
-      "jun": "06",
-      "july": "07",
-      "jul": "07",
-      "august": "08",
-      "aug": "08",
-      "september": "09",
-      "sep": "09",
-      "sept": "09",
-      "october": "10",
-      "oct": "10",
-      "november": "11",
-      "nov": "11",
-      "december": "12",
-      "dec": "12"
-    };
-    const name = monthName.toLowerCase();
-    return Object.hasOwn(months, name) ? months[name] : null;
-  }
-  function validatedCalendarDate(date) {
-    const value = /* @__PURE__ */ new Date(`${date}T00:00:00Z`);
-    return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date ? date : null;
-  }
-  function parseDateToISO(dateStr) {
-    const input = dateStr?.trim();
-    if (!input) return null;
-    const isoMatch = input.match(/^\d{4}-\d{2}-\d{2}(?=$|[Tt\s])/);
-    if (isoMatch) return validatedCalendarDate(isoMatch[0]);
-    if (/^\d{4}(?:-\d{2})?$/.test(input)) {
-      return /^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/.test(input) ? input : null;
-    }
-    const namedDate = input.match(/\b(?<day>\d{1,2})(?:st|nd|rd|th)?\s+(?<name>[a-z]+)\s+(?<year>\d{4})\b/i) || input.match(/\b(?<name>[a-z]+)\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?<year>\d{4})\b/i);
-    if (namedDate?.groups) {
-      const { day: day2, name, year: year2 } = namedDate.groups;
-      const month2 = getMonthNumber(name);
-      if (month2) return validatedCalendarDate(`${year2}-${month2}-${day2.padStart(2, "0")}`);
-    }
-    const monthYear = input.match(/^(?:published\s+(?:in\s+)?)?([a-z]+)\s+(\d{4})$/i);
-    if (monthYear) {
-      const month2 = getMonthNumber(monthYear[1]);
-      if (month2) return `${monthYear[2]}-${month2}`;
-    }
-    const date = new Date(input);
-    if (!Number.isFinite(date.getTime())) return null;
-    const year = String(date.getFullYear()).padStart(4, "0");
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return validatedCalendarDate(`${year}-${month}-${day}`);
-  }
-  function readPublicationDate(root, selectors) {
-    for (const selector of selectors) {
-      for (const element of root.querySelectorAll(selector)) {
-        const parsed = readDateElement(element);
-        if (parsed) return parsed;
-      }
-    }
-    return "";
-  }
-  function readDateElement(element) {
-    return parseDateToISO(element.getAttribute("content") || element.getAttribute("datetime") || element.textContent);
-  }
-  function readStructuredArticleMetadata(doc, baseUrl) {
-    const records = [];
-    for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
-      try {
-        const data = JSON.parse(script.textContent || "");
-        const pending = [data];
-        while (pending.length) {
-          const record = pending.shift();
-          if (!record || typeof record !== "object") continue;
-          if (Array.isArray(record)) {
-            pending.push(...record);
-            continue;
-          }
-          records.push(record);
-          pending.push(...Object.values(record).filter((value) => value && typeof value === "object"));
-        }
-      } catch (_) {
-      }
-    }
-    const absoluteId = (value) => {
-      try {
-        return typeof value === "string" && value.trim() ? new URL(value, baseUrl).href : "";
-      } catch (_) {
-        return "";
-      }
-    };
-    const pageIdentity = (value) => {
-      try {
-        const url = new URL(value, baseUrl);
-        if (!["http:", "https:"].includes(url.protocol)) return "";
-        url.hash = "";
-        return url.href;
-      } catch (_) {
-        return "";
-      }
-    };
-    const pages = new Set([baseUrl, doc.URL, doc.querySelector('link[rel="canonical"]')?.getAttribute("href")].filter(Boolean).map(pageIdentity).filter(Boolean));
-    const byId = /* @__PURE__ */ new Map();
-    const conflictingIds = /* @__PURE__ */ new Set();
-    const comparable = (value) => {
-      if (Array.isArray(value)) return value.map(comparable);
-      if (!value || typeof value !== "object") return value;
-      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, key === "@id" ? absoluteId(value[key]) : comparable(value[key])]));
-    };
-    for (const record of records) {
-      const id = absoluteId(record["@id"]);
-      if (!id) continue;
-      byId.set(id, { ...byId.get(id), ...record });
-    }
-    const resolve = (value) => value && typeof value === "object" && value["@id"] ? { ...byId.get(absoluteId(value["@id"])), ...value } : value;
-    const values = (value) => Array.isArray(value) ? value : [value];
-    const identities = (value) => values(value).flatMap((item) => {
-      const resolved = resolve(item);
-      return typeof resolved === "string" ? [resolved] : resolved?.url ? values(resolved.url).filter((url) => typeof url === "string") : typeof resolved?.["@id"] === "string" ? [resolved["@id"]] : [];
-    });
-    const matchesPage = (value) => identities(value).some((identity) => pages.has(pageIdentity(identity)));
-    const metadataValue = (field, value) => {
-      if (field === "url" || field === "mainEntityOfPage") return identities(value).map((identity) => pageIdentity(identity) || absoluteId(identity));
-      if (field === "datePublished" && typeof value === "string") return parseDateToISO(value);
-      if (field === "author") return values(value).map((author) => {
-        if (typeof author === "string") return byId.get(absoluteId(author))?.name || author;
-        return resolve(author)?.name || absoluteId(author?.["@id"]);
-      });
-      return comparable(value);
-    };
-    const assertions = /* @__PURE__ */ new Map();
-    for (const record of records) {
-      const id = absoluteId(record["@id"]);
-      if (!id) continue;
-      const previous = assertions.get(id) || {};
-      for (const field of ["author", "datePublished", "url", "mainEntityOfPage", "name", "headline"]) {
-        if (record[field] === void 0) continue;
-        const value = JSON.stringify(metadataValue(field, record[field]));
-        if (previous[field] !== void 0 && previous[field] !== value) conflictingIds.add(id);
-        previous[field] = value;
-      }
-      assertions.set(id, previous);
-    }
-    const hasType = (record, pattern) => values(record?.["@type"]).some((type) => typeof type === "string" && pattern.test(type));
-    const currentPageSubjects = /* @__PURE__ */ new Set();
-    const inlineSubjects = /* @__PURE__ */ new Set();
-    for (const record of records) {
-      if (!hasType(record, /WebPage$/) || !matchesPage(record.url || record["@id"])) continue;
-      for (const subject of values(record.mainEntity)) {
-        const id = absoluteId(typeof subject === "string" ? subject : subject?.["@id"]);
-        if (id) currentPageSubjects.add(id);
-        if (subject && typeof subject === "object") inlineSubjects.add(subject);
-      }
-    }
-    const title = (readArticleMetadataText(doc.querySelector("article h1,main h1,h1")) || doc.title || "").replace(/\s+/g, " ").trim();
-    const candidates = [];
-    const seenIds = /* @__PURE__ */ new Set();
-    for (const source of records) {
-      const record = resolve(source);
-      const articleType = hasType(record, /(?:Article|BlogPosting)$/);
-      const pageTitleMatches = [record.headline, record.name].some((name) => typeof name === "string" && [name, decodeEntities(name)].some((text) => text.replace(/\s+/g, " ").trim() === title));
-      const currentEditorialPage = !articleType && hasType(record, /WebPage$/) && pageTitleMatches && matchesPage(record.url || record["@id"]) && (record.author || record.datePublished);
-      if (!articleType && !currentEditorialPage) continue;
-      const id = absoluteId(record["@id"]);
-      if (id && conflictingIds.has(id)) continue;
-      if (id && seenIds.has(id)) continue;
-      if (id) seenIds.add(id);
-      let rank;
-      if (currentEditorialPage) {
-        rank = 1;
-      } else if (identities(record.mainEntityOfPage).length) {
-        if (!matchesPage(record.mainEntityOfPage)) continue;
-        rank = 4;
-      } else if (id && currentPageSubjects.has(id) || inlineSubjects.has(source)) {
-        rank = 4;
-      } else if (identities(record.url).length) {
-        if (!matchesPage(record.url)) continue;
-        rank = 3;
-      } else if (id && pageIdentity(id)) {
-        if (!pages.has(pageIdentity(id))) continue;
-        rank = 2;
-      } else if (id) continue;
-      else rank = 0;
-      candidates.push({ record, rank, headlineMatches: pageTitleMatches });
-    }
-    candidates.sort((a, b) => b.rank - a.rank || Number(b.headlineMatches) - Number(a.headlineMatches));
-    const chosen = candidates[0];
-    const empty = { author: "", publishDate: "" };
-    if (!chosen || candidates.some((candidate, index) => index > 0 && candidate.rank === chosen.rank && candidate.headlineMatches === chosen.headlineMatches && JSON.stringify(comparable([candidate.record.author, candidate.record.datePublished])) !== JSON.stringify(comparable([chosen.record.author, chosen.record.datePublished])))) return empty;
-    const article = chosen.record;
-    const names = values(article.author).map((author) => {
-      if (typeof author === "string") {
-        if (conflictingIds.has(absoluteId(author))) return "";
-        const referenced = byId.get(absoluteId(author));
-        return referenced?.name || (/^(?:https?:|urn:|#)/i.test(author) ? "" : author);
-      }
-      if (conflictingIds.has(absoluteId(author?.["@id"]))) return "";
-      return resolve(author)?.name;
-    }).filter((name) => typeof name === "string").map((name) => name.trim()).filter(Boolean);
-    return { author: names.join(", "), publishDate: typeof article.datePublished === "string" ? parseDateToISO(article.datePublished) || "" : "" };
-  }
-  function isAuthorCandidateDisplayed(element) {
-    for (let node = element; node; node = node.parentElement) {
-      const style = safeGetComputedStyle(element.ownerDocument.defaultView, node);
-      if (style?.display === "none" || !style && node.hasAttribute("hidden")) return false;
-    }
-    return true;
-  }
-  function isArticleAuthorCandidate(element) {
-    if (!isAuthorCandidateDisplayed(element) || element.closest("figure, figcaption")) return false;
-    for (let node = element; node; node = node.parentElement) {
-      const types = (node.getAttribute("itemtype") || "").split(/\s+/);
-      if (types.some((type) => /^https?:\/\/schema\.org\/(ImageObject|VideoObject|AudioObject)\/?$/.test(type))) return false;
-    }
-    return true;
-  }
-  function ownsArticleByline(element, title) {
-    if (!isArticleAuthorCandidate(element)) return false;
-    const article = element.closest('article,[role~="article"]');
-    const headlineArticle = title?.closest('article,[role~="article"]');
-    if (article && headlineArticle && article !== headlineArticle) return false;
-    if (!element.closest('aside,[role~="complementary"]')) return true;
-    return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
-  }
-  function readAuthorProfileName(element, baseUrl) {
-    const readLabel = (node) => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, "").trim();
-    const label = readLabel(element);
-    const anchor = element.closest("a[href]");
-    const initials = label.replace(/[\s.\u00b7-]/g, "");
-    if (!anchor || !new RegExp("^\\p{Lu}{1,4}$", "u").test(initials)) return label;
-    let identity;
-    try {
-      identity = new URL(anchor.getAttribute("href"), baseUrl).href;
-    } catch (_) {
-      return label;
-    }
-    for (const candidate of Array.from(element.ownerDocument.querySelectorAll("a[href]"))) {
-      if (!isArticleAuthorCandidate(candidate)) continue;
-      try {
-        if (new URL(candidate.getAttribute("href"), baseUrl).href !== identity) continue;
-      } catch (_) {
-        continue;
-      }
-      const name = readLabel(candidate);
-      const words = name.match(/[\p{L}\p{M}]+/gu) || [];
-      if (words.length < 2 || name.length >= 100) continue;
-      const letters = words.map((word) => Array.from(word)[0].toUpperCase());
-      if (letters.join("") === initials || letters[0] + letters[letters.length - 1] === initials || initials.length === 1 && letters[0] === initials) return name;
-    }
-    return label;
-  }
-  function readResponsiveAuthorName(link) {
-    if (link.closest('[hidden],[inert],[aria-hidden="true"],template')) return "";
-    for (let node = link; node; node = node.parentElement) {
-      if (
-        /** @type {HTMLElement} */
-        node.style?.display === "none"
-      ) return "";
-    }
-    const profile = (
-      /** @type {HTMLAnchorElement} */
-      link.href
-    );
-    const name = (link.textContent || "").trim().replace(/\s+/g, " ");
-    if (!profile || !name) return "";
-    const confirmed = Array.from(link.ownerDocument.querySelectorAll("a[href]")).some((candidate) => {
-      if (candidate === link || /** @type {HTMLAnchorElement} */
-      candidate.href !== profile || !isArticleAuthorCandidate(candidate)) return false;
-      const label = readArticleMetadataText(candidate).replace(/^by\s+/i, "");
-      return label === name || label.startsWith(name + " ");
-    });
-    return confirmed ? name : "";
-  }
-  function readAuthorLabel(element, baseUrl) {
-    const label = element.tagName === "META" ? element.getAttribute("content") || "" : readAuthorProfileName(element, baseUrl);
-    const name = label.replace(/^by\s+/i, "").trim();
-    if (name && !/^https?:/i.test(name) && name.length < 100) return name;
-    return element.tagName === "A" ? extractAuthorFromUrl(element.getAttribute("href") || "") || "" : "";
-  }
-  function readHeadlineByline(title, baseUrl) {
-    if (!isDocumentHeadline(title)) return "";
-    for (let scope = title.parentElement, depth = 0; scope && depth < 4; scope = scope.parentElement, depth++) {
-      if (scope.matches('body,main,article,[role~="main"],[role~="article"]')) break;
-      if (scope.querySelectorAll("h1").length > 1) break;
-      const candidates = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]')).filter((group2) => !group2.contains(title) && group2.querySelector("a[href]"));
-      const visible = candidates.filter(isArticleAuthorCandidate);
-      const groups = visible.length ? visible : candidates;
-      const [group] = groups;
-      if (!group || !groups.every((candidate) => group.contains(candidate))) continue;
-      const names = Array.from(group.querySelectorAll("a[href]")).filter((link) => !link.closest('time,[itemprop~="datePublished"]')).map((link) => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
-      if (names.length) return [...new Set(names)].join(", ");
-    }
-    return "";
-  }
-  function extractMetadata(doc, baseUrl, titleElement = findArticleTitleElement(doc)) {
-    const metadata = {
-      title: titleElement ? cleanHeadingText(readArticleMetadataText(titleElement)) : doc.title || "",
-      author: "",
-      publishDate: ""
-    };
-    const structured = readStructuredArticleMetadata(doc, baseUrl);
-    metadata.author = readHeadlineByline(titleElement, baseUrl);
-    const authorSelectors = [
-      'meta[name="author"]',
-      'meta[name="citation_author"]',
-      'meta[property="article:author"]',
-      'a[rel~="author"]',
-      ".author",
-      ".byline",
-      ".meta-author",
-      '[itemprop~="author"]'
-    ];
-    for (const selector of authorSelectors) {
-      if (metadata.author) break;
-      try {
-        if (!selector.startsWith("meta[") && structured.author) break;
-        const elements = Array.from(doc.querySelectorAll(selector));
-        if (selector === 'meta[name="citation_author"]') {
-          const names = elements.map((element) => (element.getAttribute("content") || "").normalize("NFC").replace(/\s+/g, " ").trim()).filter((name) => name && !/^https?:/i.test(name) && name.length < 100);
-          if (names.length) {
-            metadata.author = [...new Set(names)].join(", ");
-            break;
-          }
-        }
-        if (selector === 'a[rel~="author"]') {
-          const names = elements.filter((element) => ownsArticleByline(element, titleElement)).map((element) => readAuthorLabel(element, baseUrl)).filter(Boolean);
-          if (names.length) metadata.author = [...new Set(names)].join(", ");
-          continue;
-        }
-        for (const element of elements) {
-          if (element.tagName !== "META" && !ownsArticleByline(element, titleElement)) continue;
-          const author = readAuthorLabel(element, baseUrl);
-          if (author) {
-            metadata.author = author;
-            break;
-          }
-        }
-        if (metadata.author) break;
-      } catch (e) {
-      }
-    }
-    if (!metadata.author) metadata.author = structured.author;
-    if (!metadata.author) {
-      for (const element of Array.from(doc.querySelectorAll('a[href*="/author/"], a[href*="/profile/"]'))) {
-        try {
-          if (new URL(element.getAttribute("href"), baseUrl).origin !== new URL(baseUrl).origin) continue;
-          if (!ownsArticleByline(element, titleElement)) continue;
-          const text = readAuthorProfileName(element, baseUrl);
-          if (text && !text.startsWith("http") && text.length < 100) {
-            metadata.author = text;
-            break;
-          }
-        } catch (_) {
-        }
-      }
-    }
-    metadata.publishDate = readPublicationDate(doc, [
-      'meta[property="article:published_time"]',
-      'meta[name="datePublished"]',
-      'meta[name="citation_date"]',
-      '[itemprop="datePublished"]',
-      "time[pubdate]"
-    ]) || structured.publishDate || readPublicationDate(doc, ['meta[name="date"]']);
-    if (!metadata.publishDate) {
-      const article = titleElement?.closest("article, main");
-      const titleHeader = titleElement?.closest("header");
-      const header = article?.contains(titleHeader) ? titleHeader : article?.querySelector(":scope > header");
-      if (header) metadata.publishDate = readPublicationDate(header, ["time[datetime]", ".published", ".date", ".meta-date"]);
-      if (!metadata.publishDate && article) {
-        const next = titleElement?.nextElementSibling;
-        metadata.publishDate = next?.matches("time[datetime],.published,.meta-date") && readDateElement(next) || readPublicationDate(article, [":scope > .published", ":scope > .meta-date"]);
-      }
-    }
-    return metadata;
-  }
-  function findArticleTitleElement(doc) {
-    for (const selector of ["article h1", "main h1", "h1"]) {
-      const heading = doc.querySelector(selector);
-      if (heading && isValidArticleTitle(heading)) return heading;
-    }
-    return null;
   }
 
   // scripts/extraction/extractor/discover.js
@@ -2801,13 +2357,22 @@ var clipaibleArticleExtractor = (() => {
     if (longParagraphs > 3) score += longParagraphs * 5;
     return score;
   }
-  function findContentsDocument(doc, isExcluded2) {
+  var SECTION_HEADINGS = "h1,h2,h3,h4,h5,h6";
+  function findDocumentHeadlines(doc) {
     const title = doc.title.trim().toLowerCase();
-    const headlines = Array.from(doc.querySelectorAll("h1")).filter((heading) => {
+    const pageTitle = title.split(/\s+[|–—]\s+/)[0];
+    const titleWords = (text) => text.normalize("NFKC").match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ");
+    const pageTitleWords = titleWords(pageTitle);
+    return Array.from(doc.querySelectorAll("h1")).filter((heading) => {
       if (heading.closest(INTERFACE_REGIONS)) return false;
       const label = readArticleMetadataText(heading).trim().toLowerCase();
-      return isDocumentHeadline(heading) || label.length > 0 && (title.endsWith(": " + label) || title.startsWith(label + " "));
+      if (isDocumentHeadline(heading)) return true;
+      if (!label) return false;
+      return title.endsWith(": " + label) || title.startsWith(label + " ") || !!pageTitleWords && titleWords(label) === pageTitleWords || !!pageTitle && (label.startsWith(pageTitle + ". ") || label.startsWith(pageTitle + ": "));
     });
+  }
+  function findContentsDocument(doc, isExcluded2) {
+    const headlines = findDocumentHeadlines(doc);
     if (!headlines.length) return null;
     for (const contents of doc.querySelectorAll(DOCUMENT_CONTENTS)) {
       const destinations = /* @__PURE__ */ new Set();
@@ -2817,8 +2382,11 @@ var clipaibleArticleExtractor = (() => {
         const section = target?.closest('section,[role~="doc-chapter"]');
         if (section && !section.contains(contents) && !isExcluded2(section) && section.querySelector("h2,h3,h4,h5,h6") && section.querySelector("p,pre,blockquote,table")) {
           destinations.add(section);
-        } else if (target.matches("h2,h3") && contents.compareDocumentPosition(target) & target.DOCUMENT_POSITION_FOLLOWING && target.nextElementSibling?.matches("p,pre,blockquote,table,ul,ol,dl,div,section")) {
-          destinations.add(target);
+        } else {
+          const heading = target.closest(SECTION_HEADINGS);
+          if (heading && !headlines.includes(heading) && !isExcluded2(heading) && contents.compareDocumentPosition(heading) & heading.DOCUMENT_POSITION_FOLLOWING && heading.nextElementSibling?.matches("p,pre,blockquote,table,ul,ol,dl,div,section")) {
+            destinations.add(heading);
+          }
         }
       }
       const chapters = [...destinations].filter((destination) => {
@@ -2838,9 +2406,55 @@ var clipaibleArticleExtractor = (() => {
     }
     return null;
   }
+  function hasSiblingChapters(win, start, owner, isExcluded2) {
+    let awaitingProse = false;
+    let paragraphs = 0;
+    let characters = 0;
+    let chapters = 0;
+    for (let sibling = start.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+      if (isOutsideArticleBody(sibling, owner) || sibling.matches('article,[role~="article"],form')) continue;
+      const heading = sibling.matches(SECTION_HEADINGS) ? sibling : Array.from(sibling.children).find((child) => child.matches(SECTION_HEADINGS));
+      if (heading) {
+        awaitingProse = !isExcluded2(heading) && !Array.from(heading.querySelectorAll("a[href]")).some((link) => !getDocumentFragmentTarget(link));
+        paragraphs = 0;
+        characters = 0;
+      }
+      if (!awaitingProse) continue;
+      const blocks = sibling.matches("p") ? [sibling] : Array.from(sibling.querySelectorAll("p"));
+      for (const block of blocks) {
+        if (isOutsideArticleBody(block, sibling) || safeGetComputedStyle(win, block)?.display === "none") continue;
+        const length = (block.textContent || "").trim().length;
+        if (length < 40) continue;
+        paragraphs++;
+        characters += length;
+        if (paragraphs < 2 || characters < 140) continue;
+        if (++chapters >= 2) return true;
+        awaitingProse = false;
+        break;
+      }
+    }
+    return false;
+  }
+  function findSiblingChapterDocument(win, doc, isExcluded2) {
+    for (const headline of findDocumentHeadlines(doc)) {
+      for (let start = (
+        /** @type {Element} */
+        headline
+      ); start.parentElement && start !== doc.body; start = start.parentElement) {
+        const owner = start.parentElement;
+        if ((owner === doc.body || !isExcluded2(owner)) && hasSiblingChapters(win, start, owner, isExcluded2)) return owner;
+      }
+    }
+    return null;
+  }
+  function hasUnwrappedChapterDocument(win, doc, isExcluded2) {
+    if (!doc.body) return false;
+    const headlines = Array.from(doc.body.children).filter((element) => element.matches("h1"));
+    return headlines.length === 1 && !isExcluded2(headlines[0]) && hasSiblingChapters(win, headlines[0], doc.body, isExcluded2);
+  }
   function findMainContent(win, doc, isExcluded2, debugInfo, pushDebugLog) {
     const confirmedOwner = Array.from(doc.querySelectorAll(EDITORIAL_CONTAINERS)).find((element) => isEditorialOwner(element) && !isExcluded2(element));
-    const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find((element) => !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none" && Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline)) || doc.querySelector("main");
+    const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find((element) => !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none" && Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline)) || doc.querySelector("main") || Array.from(doc.querySelectorAll(".newsletter")).find(isNewsletterEdition);
     const mainOwnsProse = main && Array.from(main.querySelectorAll("p")).filter((paragraph) => !paragraph.closest('article,[role~="article"],figure') && !isOutsideArticleBody(paragraph, main) && (paragraph.textContent || "").trim().length >= 60).length >= 2 && Array.from(main.querySelectorAll("h1")).some(isDocumentHeadline);
     const isForeignPreview = (element) => mainOwnsProse && !!linkedArticlePreview(element);
     const spaSelectors = [
@@ -2969,6 +2583,9 @@ var clipaibleArticleExtractor = (() => {
       } catch (e) {
       }
     }
+    const siblingDocument = findSiblingChapterDocument(win, doc, isExcluded2);
+    if (siblingDocument) return siblingDocument;
+    if (hasUnwrappedChapterDocument(win, doc, isExcluded2)) return doc.body;
     let candidates = Array.from(doc.querySelectorAll("div, article, main, section, table"));
     if (candidates.length > 500) {
       candidates = candidates.slice(0, 500);
@@ -3823,6 +3440,16 @@ var clipaibleArticleExtractor = (() => {
     LOG_COLLECTION_MAX_SIZE: 1e4
     // Maximum number of logs in memory collection
   };
+  function getDocumentLanguageTag(language) {
+    const value = typeof language === "string" ? language.trim() : "";
+    if (!value || ["auto", "unknown", "not detected"].includes(value.toLowerCase())) return "und";
+    const tag = value.replace(/_/g, "-").replace(/^ua(?=-|$)/i, "uk");
+    try {
+      return Intl.getCanonicalLocales(tag)[0] || "und";
+    } catch {
+      return "und";
+    }
+  }
 
   // scripts/utils/html/image-bytes.js
   var MAX_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -3917,575 +3544,50 @@ var clipaibleArticleExtractor = (() => {
     return bytes;
   }
 
-  // scripts/extraction/extractor/graphics.js
-  var SVG_NS = "http://www.w3.org/2000/svg";
-  var GRAPHIC_SURFACE = "svg:not(svg svg),canvas";
-  var OMIT = 'figcaption,script,style,template,noscript,source,button,input,select,textarea,nav,footer,iframe,video,audio,object,embed,[role="button"],[role="navigation"],[contenteditable="true"]';
-  var DEFINITIONS = "defs,marker,pattern,linearGradient,radialGradient,clipPath,mask,symbol,title,desc";
-  var FAILURE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=";
-  var CAPTION_GLYPH_MAX_SIZE = 48;
-  function failure() {
-    return Object.assign(new Error("The article graphic could not be captured."), {
-      code: "GRAPHIC_CAPTURE_FAILED",
-      translationKey: "errorImageUnavailable",
-      translationParams: {}
-    });
+  // scripts/extraction/extractor/text-utils.js
+  function cleanHeadingText(text) {
+    return text ? text.replace(/\uFFFC/g, "").replace(/\s+/g, " ").trim() : "";
   }
-  function hidden(element, descendants = false) {
-    const win = element.ownerDocument.defaultView;
-    for (let node = element; node; node = node.parentElement) {
-      const style = win.getComputedStyle(node);
-      if (style.display === "none" || style.contentVisibility === "hidden" || style.opacity === "0") return true;
-      const absolute = style.position === "absolute" || style.position === "fixed";
-      const emptyClip = absolute && /^rect\(0px,0px,0px,0px\)$/.test((style.clip || "").replace(/\s/g, ""));
-      if (emptyClip || style.clipPath === "inset(50%)") return true;
-      if (node.matches(".katex-mathml,.MJX_Assistive_MathML") && style.position === "absolute" && style.overflow === "hidden") return true;
-    }
-    return ["hidden", "collapse"].includes(win.getComputedStyle(element).visibility) && (!descendants || !Array.from(element.querySelectorAll("*")).some((node) => !node.closest(DEFINITIONS) && !hidden(node)));
+  function stripObjMarkers(text) {
+    if (!text) return "";
+    return text.replace(/\uFFFC/g, "").replace(/\s+/g, " ").trim();
   }
-  function controls(element) {
-    return !!element.closest('button,input,select,textarea,nav,footer,[role="button"],[role="navigation"],[contenteditable="true"]');
+  function cleanLatexFormula(latex) {
+    if (!latex) return "";
+    return latex.replace(/^\{\\displaystyle\s*(.+?)\}$/s, "$1").replace(/\\displaystyle\s*/g, "").replace(/^\{(.+)\}$/, "$1").trim();
   }
-  function isRenderedPlaceholder(element) {
-    if (element.tagName !== "IMG") return false;
-    const image = (
-      /** @type {HTMLImageElement} */
-      element
-    );
-    const source = image.currentSrc || image.getAttribute("src");
-    return !!source && isPlaceholderUrl(source, image);
+  function normalizeHeadingForDedup(text) {
+    return stripObjMarkers(text).toLowerCase().trim();
   }
-  function hasLayeredImages(figure) {
-    const bounds = Array.from(figure.querySelectorAll("img")).filter((image) => image.closest("figure") === figure && image.complete && image.naturalWidth && image.naturalHeight && !isRenderedPlaceholder(image) && !controls(image) && !hidden(image)).map((image) => {
-      const border = image.getBoundingClientRect(), style = image.ownerDocument.defaultView.getComputedStyle(image);
-      if (!(border.width > 0 && border.height > 0)) return null;
-      const inset = (side) => parseFloat(style.getPropertyValue(`border-${side}-width`) || "0") + parseFloat(style.getPropertyValue(`padding-${side}`) || "0");
-      const horizontal = inset("left") + inset("right"), vertical = inset("top") + inset("bottom");
-      const scaleX = border.width / ((parseFloat(style.width) || border.width) + (style.boxSizing === "border-box" ? 0 : horizontal));
-      const scaleY = border.height / ((parseFloat(style.height) || border.height) + (style.boxSizing === "border-box" ? 0 : vertical));
-      const rect = { left: border.left + inset("left") * scaleX, top: border.top + inset("top") * scaleY, right: border.right - inset("right") * scaleX, bottom: border.bottom - inset("bottom") * scaleY, width: border.width - horizontal * scaleX, height: border.height - vertical * scaleY };
-      if (!["contain", "scale-down", "none"].includes(style.objectFit)) return rect;
-      const fit = style.objectFit === "none" ? 1 : Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight, style.objectFit === "scale-down" ? 1 : Infinity);
-      const width = image.naturalWidth * fit, height = image.naturalHeight * fit;
-      const positions = (style.objectPosition || "50% 50%").split(/\s+/);
-      if (positions.length !== 2) return null;
-      const offset = (value, space) => value.endsWith("%") ? parseFloat(value) * space / 100 : value.endsWith("px") ? parseFloat(value) : { left: 0, top: 0, center: space / 2, right: space, bottom: space }[value];
-      const x = offset(positions[0], rect.width - width), y = offset(positions[1], rect.height - height);
-      return Number.isFinite(x + y) ? { left: Math.max(rect.left, rect.left + x), top: Math.max(rect.top, rect.top + y), right: Math.min(rect.right, rect.left + x + width), bottom: Math.min(rect.bottom, rect.top + y + height) } : null;
-    }).filter(Boolean).sort((first, second) => first.left - second.left);
-    return bounds.some((first, index) => {
-      for (let next = index + 1; next < bounds.length && bounds[next].left < first.right; next++) {
-        const second = bounds[next];
-        if (Math.min(first.bottom, second.bottom) > Math.max(first.top, second.top)) return true;
-      }
-      return false;
-    });
-  }
-  function isDecorativeLinkGraphic(graphic) {
-    if (graphic && isExternalLinkAdornment(graphic)) return true;
-    if (graphic?.tagName.toLowerCase() !== "svg" || graphic.getAttribute("aria-hidden") !== "true" || graphic.textContent?.trim() || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby")) return false;
-    const link = graphic.closest("a[href]");
-    const figure = graphic.closest("figure");
-    return !!link?.textContent?.trim() && !(figure && link.contains(figure));
-  }
-  function isCaptionSvgGlyph(graphic, figure) {
-    if (graphic.localName !== "svg" || graphic.closest("figcaption")?.closest("figure") !== figure) return false;
-    if (graphic.hasAttribute("role") || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby") || graphic.textContent?.trim() || graphic.querySelector("title,desc,text,image,foreignObject")) return false;
-    const { width, height } = graphic.getBoundingClientRect();
-    return width > 0 && height > 0 && width <= CAPTION_GLYPH_MAX_SIZE && height <= CAPTION_GLYPH_MAX_SIZE;
-  }
-  function getGraphicReadingOwner(element, roots) {
-    if (!element || !roots?.some((root) => root === element || root.contains(element))) return null;
-    const graphic = element.closest(GRAPHIC_SURFACE);
-    if (graphic && !roots.some((root) => root === graphic || root.contains(graphic))) return null;
-    const pre = graphic?.parentElement;
-    const replacesCodeBlock = pre?.tagName === "PRE" && Array.from(pre.childNodes).every((node) => node === graphic || node.nodeType === 8 || node.nodeType === 3 && !node.textContent?.trim());
-    if (element.closest("code,math,mjx-container,.MathJax,.katex") || !replacesCodeBlock && element.closest("pre")) return null;
-    const figure = element.closest("figure");
-    if (!figure && !graphic || isDecorativeLinkGraphic(graphic) || controls(element) || hidden(element, true)) return null;
-    if (figure && roots.some((root) => root === figure || root.contains(figure))) {
-      const graphics = Array.from(figure.querySelectorAll(GRAPHIC_SURFACE)).filter((node) => node.closest("figure") === figure && !isCaptionSvgGlyph(node, figure) && !isDecorativeLinkGraphic(node) && !controls(node) && !hidden(node, true));
-      const layered = hasLayeredImages(figure);
-      if (graphics.length || layered) {
-        const mixed = !!figure.querySelector("figure") || Array.from(figure.querySelectorAll("p,table,img,blockquote,pre,ul,ol")).some((node) => !(layered && node.tagName === "IMG") && !isRenderedPlaceholder(node) && !node.closest('figcaption,svg,[role="img"]') && !controls(node) && !hidden(node));
-        if (!mixed) return figure;
-        return graphic;
-      }
-    }
-    if (!graphic || /(?:^|[\s_-])icon(?:$|[\s_-])/i.test(graphic.getAttribute("class") || "")) return null;
-    const labelled = replacesCodeBlock || graphic.tagName === "CANVAS" || graphic.matches('[role~="img"],[role~="graphics-document"]') || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby") || !!graphic.querySelector("title") || roots.includes(graphic);
-    return labelled ? graphic : null;
-  }
-  function excluded(element, owner, selectors) {
-    if (element.tagName === "IMG" && isCollapsedImageLayer(
-      /** @type {HTMLImageElement} */
-      element
-    )) return true;
-    if (isRenderedPlaceholder(element) || hidden(element, true) || isSourceExcluded(element, selectors)) return true;
-    for (let node = element; node && node !== owner; node = node.parentElement) {
-      if (node.matches(OMIT)) return true;
-    }
-    return isSourceExcluded(owner, selectors);
-  }
-  function visibleText(owner, selectors, caption = false) {
-    function read(node) {
-      if (node.nodeType === 3) return !hidden(node.parentElement) ? node.textContent || "" : "";
-      if (node.nodeType !== 1) return "";
-      const element = (
-        /** @type {Element} */
-        node
-      );
-      if (!caption && element.closest("figcaption") || excluded(element, owner, selectors) || element.matches("script,style,template,noscript,title,desc,defs")) return "";
-      if (element.tagName === "IMG") return "\n" + (element.getAttribute("alt") || graphicLabel(element)) + "\n";
-      const annotation = element.matches(".katex,.MathJax") ? element.querySelector('annotation[encoding*="tex"]') : null;
-      if (annotation?.textContent?.trim()) return " " + annotation.textContent.trim() + " ";
-      let text = Array.from(element.childNodes).map(read).join("");
-      if (element.namespaceURI !== SVG_NS && !hidden(element)) {
-        const pseudo = (name) => {
-          const style = element.ownerDocument.defaultView.getComputedStyle(element, name);
-          if (style.display === "none" || style.visibility === "hidden") return "";
-          return (style.content.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g) || []).map((value) => value.slice(1, -1).replace(/\\(?:([a-f\d]{1,6})\s?|([\s\S]))/gi, (_, hex, character) => hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 1114111)) : character)).join("");
-        };
-        text = [pseudo("::before"), text, pseudo("::after")].filter(Boolean).join("\n");
-      }
-      if (element !== owner && element.matches("svg,canvas")) {
-        const label = graphicLabel(element);
-        if (label && label !== text.trim()) text = label + "\n" + text;
-      }
-      const display = element.ownerDocument.defaultView.getComputedStyle(element).display;
-      return /^(?:block|flex|grid|flow-root|list-item|table)/.test(display) || element.tagName === "BR" || element.localName === "text" ? "\n" + text + "\n" : text;
-    }
-    return read(owner).replace(/[\t ]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
-  }
-  function graphicLabel(element) {
-    const doc = element.ownerDocument;
-    return (element.getAttribute("aria-label") || (element.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => doc.getElementById(id)?.textContent || "").join(" ") || element.querySelector("title")?.textContent || "").trim();
-  }
-  function hasCanvasPixels(context, canvas, deadline) {
-    for (let top = 0; top < canvas.height; top += 64) {
-      if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
-      const pixels = context.getImageData(0, top, canvas.width, Math.min(64, canvas.height - top)).data;
-      for (let index = 3; index < pixels.length; index += 4) {
-        if (pixels[index] !== 0) return true;
-      }
-    }
-    return false;
-  }
-  function unavailableGraphicReference(owner, roots, text, allowPageLink = false) {
-    const doc = owner.ownerDocument;
-    const link = doc.createElement("a");
-    const target = owner.closest("[id]");
-    const articleTarget = target?.id && roots.some((root) => root === target || root.contains(target));
-    if (articleTarget || allowPageLink) {
-      const url = new URL(doc.URL);
-      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
-        url.hash = articleTarget ? encodeURIComponent(target.id) : "";
-        link.href = url.href;
-      }
-    }
-    if (!link.hasAttribute("href") && !text) return null;
-    link.textContent = text || "Open original graphic";
-    const html = link.hasAttribute("href") ? link.outerHTML : link.innerHTML;
-    return { type: "paragraph", text: html, html };
-  }
-  function isBrowserDeferredGraphic(win, graphic) {
-    let reportsDeferredLayout = false;
-    const options = { get contentVisibilityAuto() {
-      reportsDeferredLayout = true;
+  function isRealHeading(element, win) {
+    if (!element || !win) {
       return true;
-    } };
-    const skipped = (node) => node.checkVisibility?.() === true && node.checkVisibility(options) === false;
-    if (skipped(graphic)) return true;
-    if (win.getComputedStyle(graphic).contentVisibility === "auto" && Array.from(graphic.children).some((child) => !child.matches(DEFINITIONS) && skipped(child))) return true;
-    if (reportsDeferredLayout || graphic.checkVisibility?.() !== true) return false;
-    const { width, height, top, left, bottom, right } = graphic.getBoundingClientRect();
-    const outsideViewport = top >= win.innerHeight || left >= win.innerWidth || bottom < 0 || right < 0;
-    if (width || height || !outsideViewport || graphic.localName !== "svg") return false;
-    const svg = (
-      /** @type {SVGSVGElement} */
-      graphic
-    );
-    const viewBox = svg.viewBox?.baseVal;
-    if (!(viewBox?.width > 0 && viewBox?.height > 0)) return false;
-    const style = svg.computedStyleMap?.();
-    if (!style || ["width", "height", "max-width", "max-height"].some((property) => /^0(?:px|%)?$/.test(String(style.get(property))))) return false;
-    for (let node = graphic; node; node = node.parentElement) {
-      if (win.getComputedStyle(node).contentVisibility === "auto") return true;
     }
-    return false;
-  }
-  function localReference(value, doc) {
+    const text = (element.textContent || "").trim();
+    const cleanedText = cleanHeadingText(text);
+    const tagName = element.tagName?.toLowerCase() || "unknown";
+    let fontStyle = "normal";
+    let fontSize = "";
+    let fontWeight = "";
+    let isItalic = false;
+    let result = true;
+    let reason = "";
     try {
-      const url = new URL(value, doc.baseURI), source = new URL(doc.URL);
-      const hash = url.hash;
-      url.hash = source.hash = "";
-      return hash && url.href === source.href ? hash : null;
-    } catch {
-      return null;
-    }
-  }
-  function originalImageLayers(owner, included) {
-    if (owner.tagName !== "FIGURE" || included.some((node) => node.matches("svg,canvas"))) return [];
-    const images = included.filter((node) => node.tagName === "IMG" && node.closest("figure") === owner);
-    const sources = [];
-    for (const node of images) {
-      const image = (
-        /** @type {HTMLImageElement} */
-        node
-      );
-      const source = image.currentSrc || image.getAttribute("src");
-      if (!source || !image.complete || !image.naturalWidth || !image.naturalHeight) return [];
-      const url = new URL(source, image.ownerDocument.baseURI);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return [];
-      sources.push(url.href);
-    }
-    return sources;
-  }
-  function paintedRectangles(win, owner, elements) {
-    const clips = /* @__PURE__ */ new Map();
-    const boundary = owner.parentElement;
-    const clipsAxis = (value) => /^(hidden|clip|auto|scroll)$/.test(value);
-    const clippingBox = (element) => {
-      if (!clips.has(element)) {
-        const style = win.getComputedStyle(element);
-        const horizontal = clipsAxis(style.overflowX || style.overflow);
-        const vertical = clipsAxis(style.overflowY || style.overflow);
-        clips.set(element, horizontal || vertical ? { horizontal, vertical, rect: element.getBoundingClientRect() } : null);
-      }
-      return clips.get(element);
-    };
-    const rectangles = [];
-    for (const element of elements) {
-      let { left, top, right, bottom } = element.getBoundingClientRect();
-      if (right <= left || bottom <= top) continue;
-      for (let parent = element.parentElement; parent && parent !== boundary; parent = parent.parentElement) {
-        const clip = clippingBox(parent);
-        if (clip?.horizontal) {
-          left = Math.max(left, clip.rect.left);
-          right = Math.min(right, clip.rect.right);
+      const style = win.getComputedStyle(element);
+      fontStyle = style.fontStyle || "normal";
+      fontSize = style.fontSize || "";
+      fontWeight = style.fontWeight || "";
+      isItalic = fontStyle === "italic" || fontStyle === "oblique";
+      if (isItalic) {
+        if (cleanedText.length < 20) {
+          result = false;
+          reason = `short italic text (${cleanedText.length} chars, italic)`;
         }
-        if (clip?.vertical) {
-          top = Math.max(top, clip.rect.top);
-          bottom = Math.min(bottom, clip.rect.bottom);
-        }
-        if (right <= left || bottom <= top) break;
       }
-      if (right > left && bottom > top) rectangles.push({ left, top, right, bottom });
+    } catch (e) {
+      reason = `style check failed: ${e.message}`;
     }
-    return rectangles;
-  }
-  async function captureReadingGraphics(win, elements, state, constants) {
-    const roots = state.referenceRoots || [];
-    const selectors = state.selectionExclusions || [];
-    const deadline = state.extractionDeadline ?? Date.now() + CONFIG.EXTRACTION_AUTOMATIC_TIMEOUT;
-    const owners = /* @__PURE__ */ new Set();
-    for (const element of elements) {
-      if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
-      const owner = getGraphicReadingOwner(element, roots);
-      if (owner) owners.add(owner);
-    }
-    const result = /* @__PURE__ */ new Map();
-    if (!owners.size) return result;
-    const controller = new win.AbortController();
-    const timer = win.setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
-    const aborted = new Promise((_, reject) => controller.signal.addEventListener("abort", () => reject(imageDataError("IMAGE_TIMEOUT")), { once: true }));
-    const bounded = (promise) => Promise.race([promise, aborted]);
-    const resources = /* @__PURE__ */ new Map();
-    const failedFetches = /* @__PURE__ */ new WeakSet();
-    const validateResource = (bytes) => {
-      const mime = detectImageMime(bytes);
-      if (mime === "image/svg+xml") {
-        const xml = new win.DOMParser().parseFromString(new TextDecoder().decode(bytes), "image/svg+xml");
-        const externalCss = (value) => /@import/i.test(value) || [...value.matchAll(/url\((['"]?)(.*?)\1\)/g)].some((match) => !match[2].trim().startsWith("#"));
-        if (xml.querySelector("parsererror,script,foreignObject") || Array.from(xml.querySelectorAll("*")).some((node) => node.localName === "style" && externalCss(node.textContent || "") || Array.from(node.attributes).some((attribute) => /^on/i.test(attribute.name) || (attribute.name === "href" || attribute.name.endsWith(":href")) && !attribute.value.startsWith("#") || externalCss(attribute.value)))) throw failure();
-      }
-      return mime;
-    };
-    const dataUrl = async (url, doc) => {
-      if (/^data:image\//i.test(url)) {
-        validateResource(imageDataUrlBytes(url));
-        return url;
-      }
-      const absolute = new URL(url, doc.baseURI);
-      if (!["https:", "http:", "blob:"].includes(absolute.protocol) || absolute.username || absolute.password) throw failure();
-      if (!resources.has(absolute.href)) resources.set(absolute.href, (async () => {
-        const response = await win.fetch(absolute.href, { credentials: "omit", signal: controller.signal }).catch((error) => {
-          if (!controller.signal.aborted && error?.name === "TypeError") failedFetches.add(error);
-          throw error;
-        });
-        if (!response.ok) throw failure();
-        const bytes = await readImageBytes(response), mime = validateResource(bytes);
-        return await new Promise((resolve, reject) => {
-          const reader = new win.FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = reject;
-          reader.readAsDataURL(new win.Blob([bytes], { type: mime }));
-        });
-      })());
-      return bounded(resources.get(absolute.href));
-    };
-    async function image(url) {
-      return bounded(new Promise((resolve, reject) => {
-        const img = new win.Image();
-        img.onload = () => img.naturalWidth && img.naturalHeight ? resolve(img) : reject(failure());
-        img.onerror = () => reject(failure());
-        img.src = url;
-      }));
-    }
-    try {
-      captureOwner: for (const owner of owners) {
-        if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
-        if (excluded(owner, owner, selectors)) continue;
-        const doc = owner.ownerDocument;
-        if (doc.fonts?.ready) await bounded(doc.fonts.ready);
-        const captionNode = owner.tagName === "FIGURE" ? Array.from(owner.querySelectorAll("figcaption")).find((node) => node.closest("figure") === owner) : null;
-        const caption = captionNode ? visibleText(captionNode, selectors, true) : "";
-        const label = graphicLabel(owner);
-        const text = visibleText(owner, selectors);
-        const alt = [label.trim() && label.trim() !== text && label.trim() !== caption ? label.trim() : "", text].filter(Boolean).join("\n");
-        const nodes = [owner, ...Array.from(owner.querySelectorAll("*"))];
-        const included = nodes.filter((node) => !excluded(node, owner, selectors) && !node.closest(DEFINITIONS));
-        const surfaces = included.filter((node) => node.matches(GRAPHIC_SURFACE));
-        if (surfaces.length && surfaces.every((surface) => isBrowserDeferredGraphic(win, surface))) {
-          const reference = unavailableGraphicReference(owner, roots, [caption, alt].filter(Boolean).join("\n"), true);
-          if (reference) result.set(owner, reference);
-          continue;
-        }
-        const rectangles = paintedRectangles(win, owner, owner.tagName === "FIGURE" ? included.slice(1) : included);
-        if (!rectangles.length) throw failure();
-        const extent = rectangles.reduce((bounds, rect) => ({ left: Math.min(bounds.left, rect.left), top: Math.min(bounds.top, rect.top), right: Math.max(bounds.right, rect.right), bottom: Math.max(bounds.bottom, rect.bottom) }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
-        if (owner.localName === "svg") {
-          const viewport = owner.getBoundingClientRect();
-          const { overflowX, overflowY } = win.getComputedStyle(owner);
-          if (viewport.width && /^(hidden|clip|auto|scroll)$/.test(overflowX)) {
-            extent.left = viewport.left;
-            extent.right = viewport.right;
-          }
-          if (viewport.height && /^(hidden|clip|auto|scroll)$/.test(overflowY)) {
-            extent.top = viewport.top;
-            extent.bottom = viewport.bottom;
-          }
-        }
-        let width = extent.right - extent.left, height = extent.bottom - extent.top;
-        if (!Number.isFinite(width * height) || width <= 0 || height <= 0) throw failure();
-        const scale = Math.min(1, 32767 / width, 32767 / height, Math.sqrt(2 ** 25 / (width * height)));
-        const canvas = doc.createElement("canvas");
-        canvas.width = Math.max(1, Math.floor(width * scale));
-        canvas.height = Math.max(1, Math.floor(height * scale));
-        const context = canvas.getContext("2d");
-        if (!context) throw failure();
-        const backdrop = [];
-        for (let node = owner; node; node = node.parentElement) backdrop.push(win.getComputedStyle(node).backgroundColor);
-        if (owner.tagName === "CANVAS") {
-          context.drawImage(owner, 0, 0, canvas.width, canvas.height);
-          if (!hasCanvasPixels(context, canvas, deadline)) {
-            const reference = unavailableGraphicReference(owner, roots, alt);
-            if (reference) result.set(owner, reference);
-            continue;
-          }
-          context.globalCompositeOperation = "destination-over";
-          for (const color of backdrop) {
-            context.fillStyle = color;
-            context.fillRect(0, 0, canvas.width, canvas.height);
-          }
-          context.fillStyle = "white";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-        } else {
-          context.fillStyle = "white";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          for (const color of backdrop.reverse()) {
-            context.fillStyle = color;
-            context.fillRect(0, 0, canvas.width, canvas.height);
-          }
-          const clone = owner.cloneNode(true), copies = [clone, ...Array.from(clone.querySelectorAll("*"))];
-          const definitions = doc.createElementNS(SVG_NS, "svg");
-          definitions.setAttribute("width", "0");
-          definitions.setAttribute("height", "0");
-          definitions.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;";
-          const definitionRoot = doc.createElementNS(SVG_NS, "defs");
-          definitions.append(definitionRoot);
-          const referenceScope = doc.createElement("div");
-          referenceScope.append(clone, definitions);
-          const pseudoRules = [];
-          for (let index = 0; index < nodes.length; index++) {
-            if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
-            const original = nodes[index], copy = copies[index];
-            const pseudoReferences = [];
-            const style = win.getComputedStyle(original);
-            if (copy.style) {
-              const declarations = [];
-              for (const property of Array.from(copy.style)) {
-                if (property.startsWith("--")) copy.style.removeProperty(property);
-              }
-              for (const property of Array.from(style)) {
-                if (property.startsWith("--")) continue;
-                const value = style.getPropertyValue(property).replace(/url\((['"]?)(.*?)\1\)/g, (match, quote, url) => {
-                  const local = localReference(url, doc);
-                  return local ? `url("${local}")` : match;
-                });
-                if (value) declarations.push(`${property}:${value}!important;`);
-                else copy.style.removeProperty(property);
-              }
-              copy.style.cssText += declarations.join("");
-            }
-            for (const attribute of Array.from(copy.attributes || [])) if (/^on/i.test(attribute.name)) copy.removeAttribute(attribute.name);
-            if ((original === owner || owner.contains(original)) && excluded(original, owner, selectors)) {
-              const rect = original.getBoundingClientRect();
-              copy.replaceChildren();
-              copy.style?.setProperty("visibility", "hidden", "important");
-              copy.style?.setProperty("width", rect.width + "px", "important");
-              copy.style?.setProperty("height", rect.height + "px", "important");
-              for (const attribute of Array.from(copy.attributes)) if (attribute.name !== "style") copy.removeAttribute(attribute.name);
-              for (const property of Array.from(copy.style || [])) if (/url\(|@import/i.test(copy.style.getPropertyValue(property))) copy.style.removeProperty(property);
-              if ("value" in copy) copy.value = "";
-              continue;
-            }
-            if (original.namespaceURI !== SVG_NS) {
-              for (const pseudo of ["::before", "::after"]) {
-                const pseudoStyle = win.getComputedStyle(original, pseudo);
-                if (!pseudoStyle.content || ["none", "normal"].includes(pseudoStyle.content) || pseudoStyle.display === "none") continue;
-                const token = `reading-graphic-${index}-${pseudo.slice(2)}`;
-                copy.classList.add(token);
-                const declarations = Array.from(pseudoStyle).filter((property) => !property.startsWith("--")).map((property) => `${property}:${pseudoStyle.getPropertyValue(property)}!important;`).join("");
-                pseudoReferences.push(...[...declarations.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]));
-                pseudoRules.push(`.${token}${pseudo}{${declarations}}`);
-              }
-            }
-            if (original.tagName === "CANVAS") {
-              const bitmap = doc.createElement("img");
-              bitmap.src = original.toDataURL();
-              bitmap.style.cssText = copy.style.cssText;
-              copy.replaceWith(bitmap);
-              continue;
-            }
-            if (original.tagName === "IMG") {
-              const source = original.currentSrc || original.getAttribute("src");
-              if (!source) throw failure();
-              let embeddedSource;
-              try {
-                embeddedSource = await dataUrl(source, doc);
-              } catch (error) {
-                if (!failedFetches.has(error) || new URL(source, doc.baseURI).origin === new URL(doc.URL).origin) throw error;
-                const layers = originalImageLayers(owner, included);
-                if (layers.length < 2) throw error;
-                state.originalImageLayers ||= /* @__PURE__ */ new Map();
-                state.originalImageLayers.set(owner, layers);
-                continue captureOwner;
-              }
-              copy.setAttribute("src", embeddedSource);
-              for (const attribute of ["srcset", "sizes", "loading", "crossorigin"]) copy.removeAttribute(attribute);
-            }
-            for (const attribute of ["href", "xlink:href", "src"]) {
-              const value = copy.getAttribute(attribute);
-              if (!value) continue;
-              if (copy.tagName === "A" || copy.localName === "a") {
-                copy.removeAttribute(attribute);
-                continue;
-              }
-              const local = localReference(value, doc);
-              if (local) copy.setAttribute(attribute, local);
-              else if (copy.localName === "use") throw failure();
-              else if (["img", "image", "feImage"].includes(copy.localName)) copy.setAttribute(attribute, await dataUrl(value, doc));
-            }
-            for (const property of Array.from(copy.style || [])) {
-              const value = copy.style.getPropertyValue(property);
-              const matches = [...value.matchAll(/url\((['"]?)(.*?)\1\)/g)];
-              let embedded = value;
-              for (const match of matches) {
-                if (match[2].startsWith("#") || match[2].startsWith("data:")) continue;
-                if (!/^(?:background|mask|-webkit-mask|border-image|list-style-image)/.test(property)) throw failure();
-                embedded = embedded.replace(match[0], `url("${await dataUrl(match[2], doc)}")`);
-              }
-              if (embedded !== value || copy.style.getPropertyPriority(property) !== "important") {
-                copy.style.setProperty(property, embedded, "important");
-              }
-            }
-            const references2 = [...pseudoReferences, ...Array.from(copy.attributes).flatMap((attribute) => {
-              const values = [...attribute.value.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]);
-              if ((attribute.name === "href" || attribute.name.endsWith(":href")) && attribute.value.startsWith("#")) values.push(attribute.value);
-              return values;
-            })];
-            for (const reference of references2) {
-              const id = decodeURIComponent(reference.slice(1));
-              if (Array.from(referenceScope.querySelectorAll("[id]")).some((node) => node.id === id)) continue;
-              const source = doc.getElementById(id);
-              if (!source || source.namespaceURI !== SVG_NS || source.matches("script,foreignObject")) throw failure();
-              const definition = source.cloneNode(true);
-              definitionRoot.append(definition);
-              nodes.push(source, ...Array.from(source.querySelectorAll("*")));
-              copies.push(definition, ...Array.from(definition.querySelectorAll("*")));
-            }
-          }
-          const rootRect = owner.getBoundingClientRect(), rootStyle = win.getComputedStyle(owner);
-          let matrix = new win.DOMMatrix();
-          for (let node = owner; node; node = node.parentElement) {
-            const transform = win.getComputedStyle(node).transform;
-            if (transform && transform !== "none") matrix = new win.DOMMatrix(transform).multiply(matrix);
-          }
-          if (!matrix.is2D) throw failure();
-          const dimension = (axis) => {
-            const sides = axis === "width" ? ["left", "right"] : ["top", "bottom"];
-            return parseFloat(rootStyle[axis]) + (rootStyle.boxSizing === "border-box" ? 0 : sides.reduce((total, side) => total + parseFloat(rootStyle.getPropertyValue(`padding-${side}`) || "0") + parseFloat(rootStyle.getPropertyValue(`border-${side}-width`) || "0"), 0));
-          };
-          const sourceWidth = dimension("width"), sourceHeight = dimension("height");
-          const corners = [[0, 0], [sourceWidth, 0], [0, sourceHeight], [sourceWidth, sourceHeight]].map(([x, y]) => ({ x: matrix.a * x + matrix.c * y, y: matrix.b * x + matrix.d * y }));
-          const left = Math.min(...corners.map((point) => point.x)), top = Math.min(...corners.map((point) => point.y));
-          if (!Number.isFinite(sourceWidth * sourceHeight) || Math.abs(Math.max(...corners.map((point) => point.x)) - left - rootRect.width) > 2 || Math.abs(Math.max(...corners.map((point) => point.y)) - top - rootRect.height) > 2) throw failure();
-          const wrapper = doc.createElement("div");
-          wrapper.style.cssText = `position:relative;width:${width}px;height:${height}px;overflow:hidden;`;
-          clone.style.setProperty("position", "absolute", "important");
-          clone.style.setProperty("margin", "0", "important");
-          clone.style.setProperty("transform", `matrix(${matrix.a},${matrix.b},${matrix.c},${matrix.d},0,0)`, "important");
-          clone.style.setProperty("transform-origin", "0 0", "important");
-          clone.style.setProperty("left", rootRect.left - extent.left - left + "px", "important");
-          clone.style.setProperty("top", rootRect.top - extent.top - top + "px", "important");
-          wrapper.append(clone, definitions);
-          if (pseudoRules.length) {
-            const styles = doc.createElement("style");
-            styles.textContent = pseudoRules.join("\n");
-            wrapper.append(styles);
-          }
-          const svgUrl = await bounded(toSvg(wrapper, {
-            width,
-            height,
-            skipFonts: true,
-            includeQueryParams: true,
-            includeStyleProperties: [],
-            imagePlaceholder: FAILURE_IMAGE,
-            fetchRequestInit: { credentials: "omit", signal: controller.signal },
-            onImageErrorHandler: () => {
-              throw failure();
-            }
-          }));
-          const xml = decodeURIComponent(svgUrl.slice(svgUrl.indexOf(",") + 1));
-          if (xml.includes(FAILURE_IMAGE) || /url\(\s*["']?(?:https?:|blob:)/i.test(xml)) throw failure();
-          const serialized = new win.DOMParser().parseFromString(xml, "image/svg+xml");
-          if (serialized.querySelector("parsererror")) throw failure();
-          const serializedElements = Array.from(serialized.querySelectorAll("*"));
-          if (serializedElements.some((node) => Array.from(node.attributes).some((attribute) => ["href", "src"].includes(attribute.localName) && /^(?:https?:|blob:)/i.test(attribute.value.trim())))) throw failure();
-          const ids = new Set(Array.from(serialized.querySelectorAll("[id]")).map((node) => node.id));
-          const references = [...xml.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]);
-          references.push(...serializedElements.flatMap((node) => Array.from(node.attributes).filter((attribute) => (attribute.name === "href" || attribute.name.endsWith(":href")) && attribute.value.startsWith("#")).map((attribute) => attribute.value)));
-          if (references.some((reference) => !ids.has(decodeURIComponent(reference.slice(1))))) throw failure();
-          if (scale < 1) {
-            serialized.documentElement.setAttribute("width", String(canvas.width));
-            serialized.documentElement.setAttribute("height", String(canvas.height));
-          }
-          const rendered = await image(scale < 1 ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new win.XMLSerializer().serializeToString(serialized)) : svgUrl);
-          context.drawImage(rendered, 0, 0, canvas.width, canvas.height);
-        }
-        const src = canvas.toDataURL("image/png");
-        const bytes = imageDataUrlBytes(src);
-        if (detectImageMime(bytes) !== "image/png" || bytes.byteLength > MAX_IMAGE_BYTES) throw failure();
-        result.set(owner, { type: "image", isGraphic: true, src, alt, caption, captionFormat: "text" });
-      }
-      return result;
-    } catch (error) {
-      if (controller.signal.aborted) throw imageDataError("IMAGE_TIMEOUT");
-      throw typeof error?.code === "string" ? error : failure();
-    } finally {
-      win.clearTimeout(timer);
-    }
+    return result;
   }
 
   // scripts/extraction/extractor/annotations.js
@@ -4639,625 +3741,6 @@ var clipaibleArticleExtractor = (() => {
         reference.replaceWith(" ", marker);
       }
     }
-  }
-
-  // scripts/extraction/extractor/filters.js
-  var LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="listbox"],[role="tablist"],[role="menu"])[aria-labelledby]';
-  function semanticClassNames(element) {
-    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name)).join(" ").toLowerCase();
-  }
-  function isVisibleArticleProse(win, element, readingRoots, batch) {
-    if (!element.matches("p.paywall") || !readingRoots.some((root) => root.contains(element)) || !element.closest('article,[itemprop~="articleBody"],[role~="article"]') || element.closest('aside,form,dialog,[hidden],[inert],[aria-hidden="true"]') || element.querySelector('button,input,[role~="button"]')) return false;
-    const bounds = element.getBoundingClientRect();
-    if (bounds.width <= 1 || bounds.height <= 1) return false;
-    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-      const style = safeGetComputedStyle(win, parent);
-      if (style?.opacity === "0" || style?.contentVisibility === "hidden") return false;
-      if (/^(?:hidden|clip)$/.test(style?.overflowY || "")) {
-        const outer = parent.getBoundingClientRect();
-        if (bounds.top < outer.top || bounds.bottom > outer.bottom + 1) return false;
-      }
-    }
-    const hasBarrier = () => Array.from(win.document.querySelectorAll(
-      '[aria-modal="true"],[class*="paywall-modal" i],[data-testid*="paywall" i],[class*="payment-wall" i]'
-    )).some((node) => {
-      const rect = node.getBoundingClientRect();
-      const style = safeGetComputedStyle(win, node);
-      return rect.height > 1 && rect.width > 1 && style?.visibility !== "hidden" && style?.display !== "none" && (node.getAttribute("aria-modal") === "true" || !!node.querySelector("a[href],button,form"));
-    });
-    if (batch && batch.hasReadingBarrier === void 0) batch.hasReadingBarrier = hasBarrier();
-    return !(batch ? batch.hasReadingBarrier : hasBarrier());
-  }
-  function readControlLabelIds(document2) {
-    const ids = /* @__PURE__ */ new Set();
-    for (const control of document2.querySelectorAll(LABELLED_CONTROLS)) {
-      for (const id of control.getAttribute("aria-labelledby").trim().split(/\s+/)) {
-        if (id) ids.add(id);
-      }
-    }
-    return ids;
-  }
-  function isInteractiveControlLabel(element, controlLabelIds = null) {
-    const label = element.closest("label,[id]");
-    if (!label) return false;
-    if (label.tagName === "LABEL" && label.getAttribute("for")) return true;
-    if (!label.id || !label.contains(element)) return false;
-    return (controlLabelIds ?? readControlLabelIds(element.ownerDocument)).has(label.id);
-  }
-  function compileClassExclusions(names) {
-    return names.map((name) => ({
-      name,
-      word: new RegExp(`\\b${name}\\b`),
-      role: new RegExp(`(?:^|[\\s_-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[\\s_-])`)
-    }));
-  }
-  function matchesNavigationPattern(text, patterns) {
-    for (const pattern of patterns) {
-      if (pattern.test(text)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  function isIcon(element) {
-    if (element.closest("pre,code,math,mjx-container,.MathJax,.katex")) return false;
-    const tagName = element.tagName.toLowerCase();
-    if (tagName === "svg") return true;
-    const className = semanticClassNames(element);
-    const id = (element.id || "").toLowerCase();
-    if (/(?:^|[\s_-])(?:icon|fa|fas|far|fab)(?:$|[\s_-])/.test(className) || /(?:^|[\s_-])icon(?:$|[\s_-])/.test(id)) {
-      return true;
-    }
-    if (tagName === "span" || tagName === "i" || tagName === "em" || tagName === "sup") {
-      const text = (element.textContent || "").trim();
-      if (text.length <= 3 && /[←→↑↓↗↘◀▶▲▼↩]/.test(text)) {
-        return true;
-      }
-      if (tagName === "sup" && text.toLowerCase().includes("open these")) {
-        return true;
-      }
-    }
-    if (tagName === "img") {
-      const imgElement = (
-        /** @type {HTMLImageElement} */
-        element
-      );
-      const alt = (imgElement.alt || "").trim();
-      const src = (imgElement.src || "").toLowerCase();
-      if (alt === "↩" || /[←→↑↓↗↘↩]/.test(alt) || src.includes("emoji") && alt.includes("arrow")) {
-        return true;
-      }
-    }
-    return false;
-  }
-  function isWidget(win, element) {
-    const style = safeGetComputedStyle(win, element);
-    if (!style) return false;
-    const position = style.position;
-    if (position !== "fixed" && position !== "absolute") return false;
-    const rect = element.getBoundingClientRect();
-    if (rect.width > 400 || rect.height > 400) return false;
-    const paragraphs = element.querySelectorAll("p");
-    if (paragraphs.length > 2) return false;
-    return true;
-  }
-  function isNavigationParagraph(text, navPatternsStartsWith, paywallPatterns) {
-    const textTrimmed = text.trim();
-    const textLength = textTrimmed.length;
-    if (textLength > 200) {
-      return false;
-    }
-    const linkCount = (textTrimmed.match(/<a\s+/gi) || []).length;
-    const textWithoutLinks = textTrimmed.replace(/<[^>]+>/g, "").trim();
-    const linkDensity = textWithoutLinks.length > 0 ? linkCount / (textWithoutLinks.length / 50) : linkCount;
-    if (linkCount >= 2 && textLength < 100) {
-      return true;
-    }
-    if (navPatternsStartsWith.some((pattern) => pattern.test(textTrimmed))) {
-      return true;
-    }
-    const textLower = text.toLowerCase();
-    if (paywallPatterns.some((pattern) => textLower.includes(pattern.toLowerCase()))) {
-      return true;
-    }
-    return false;
-  }
-  function isSubscriptionFormContent(element) {
-    const form = element.closest("form");
-    if (!form) return false;
-    const emailFields = Array.from(form.querySelectorAll("input")).filter((input) => (input.getAttribute("type") || "").toLowerCase() === "email" || (input.getAttribute("name") || "").toLowerCase() === "email" || /^e-?mail(?: address)?$/i.test((input.getAttribute("aria-label") || "").trim()) || (input.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("email"));
-    if (!emailFields.length) return false;
-    const labels = [form.getAttribute("aria-label") || ""];
-    for (const id of (form.getAttribute("aria-labelledby") || "").split(/\s+/)) {
-      if (id) labels.push(form.ownerDocument.getElementById(id)?.textContent || "");
-    }
-    const subscription = (label) => /\b(?:sign[\s-]*up|subscribe|subscription)\b/i.test(label);
-    const actions = Array.from(form.querySelectorAll('button,input[type="submit"],input[type="button"],[role="button"]'));
-    const subscriptionActions = actions.filter((action) => [
-      action.textContent || "",
-      action.getAttribute("aria-label") || "",
-      action.getAttribute("value") || "",
-      ...Array.from(action.querySelectorAll("*")).map((part) => part.textContent || "")
-    ].some(subscription));
-    if (!subscriptionActions.length && !labels.some(subscription)) return false;
-    for (const email of emailFields) {
-      for (const action of subscriptionActions.length ? subscriptionActions : actions) {
-        let component = email.parentElement;
-        while (component && component !== form && !component.contains(action)) component = component.parentElement;
-        if (!component || !component.contains(element)) continue;
-        if (component === form && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
-        return true;
-      }
-    }
-    return false;
-  }
-  var PANEL_HEADING = "h2,h3,h4,h5,h6";
-  var FORM_CONTROL = 'button,input[type="submit"],[role="button"]';
-  var SUBSCRIBE_PROMPT = /^(?:subscribe|sign[\s-]*up)\b/i;
-  var SUBSCRIBE_PREFACE = /^(?:do you want more (?:stories|articles|posts) like this\?\s*(?:then\s*)?)$/i;
-  var NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletter|mailing list)\b/i;
-  var PANEL_PROMPT = /^(?:subscribe|sign[\s-]*up) (?:to|for) [^.!?:]{1,100}$/i;
-  var SUBSCRIPTION_PANEL = /^(?:newsletter|subscription)(?: (?:promotion|sign[\s-]*up|form))?$/i;
-  var PROTECTED_READING = 'article,main,[role~="article"],[role~="main"],[itemprop~="articleBody"],.instapaper_body,h1,table,pre,blockquote,math';
-  function isSingleChildBlock(element) {
-    return element?.matches("div,section") && element.childElementCount === 1 && element.textContent.trim() === element.firstElementChild.textContent.trim();
-  }
-  function findSignupBanner(sibling, linkedTargets) {
-    let figure = sibling;
-    while (isSingleChildBlock(figure)) {
-      if (linkedTargets.has(figure)) return null;
-      figure = figure.firstElementChild;
-    }
-    if (!figure?.matches("figure") || linkedTargets.has(figure) || figure.querySelector("figcaption") || figure.textContent.trim()) return null;
-    return Array.from(figure.querySelectorAll("img[alt]")).some((image) => /\b(?:promotional banner|newsletter (?:banner|sign[\s-]*up))\b/i.test(image.getAttribute("alt") || "")) ? figure : null;
-  }
-  function findPublisherFormRegions(root) {
-    const regions = /* @__PURE__ */ new Set();
-    const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
-    for (const link of Array.from(root.querySelectorAll('a[href="#"]'))) {
-      if (link.closest("p,blockquote,pre,figcaption") || linkedTargets.has(link)) continue;
-      const action = (link.getAttribute("class") || "").replace(/([a-z])([A-Z])/g, "$1 $2").split(/[\s_-]+/);
-      if (action.some((word) => /^(?:show|open|toggle)$/i.test(word)) && action.some((word) => /^comments?$/i.test(word))) regions.add(link);
-    }
-    for (const form of Array.from(root.querySelectorAll("form"))) {
-      const subscription = isSubscriptionFormContent(form);
-      const comment = form.querySelector('textarea[name="comment" i]') && form.querySelector(FORM_CONTROL) && form.querySelector('input[name="email" i],input[name="author" i]');
-      if (!subscription && !comment || form.querySelector(PROTECTED_READING) || form.closest("blockquote,pre")) continue;
-      regions.add(form);
-      for (let panel = form.parentElement; panel && panel !== root; panel = panel.parentElement) {
-        if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING) || panel.querySelectorAll("form").length !== 1) break;
-        const heading = Array.from(panel.querySelectorAll(PANEL_HEADING));
-        const label = (panel.getAttribute("aria-label") || "").trim();
-        const caption = panel.firstElementChild;
-        const isCommentPanel = comment && caption?.matches("p," + PANEL_HEADING) && /^(?:leave a (?:comment|reply)|post a comment)$/i.test(caption.textContent.trim()) && !Array.from(panel.childNodes).some((node) => node !== form && node !== caption && node.textContent?.trim());
-        const isSubscriptionPanel = subscription && (SUBSCRIPTION_PANEL.test(label) || heading.length === 1 && PANEL_PROMPT.test(heading[0].textContent.trim()) && compareDomOrder(heading[0], form) < 0 && !form.contains(heading[0]) && Array.from(panel.querySelectorAll("a[href]")).some((link) => /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim())));
-        if (!isCommentPanel && !isSubscriptionPanel) continue;
-        if (linkedTargets.has(panel) || heading.some((node) => linkedTargets.has(node))) break;
-        regions.add(panel);
-        if (label && isSubscriptionPanel) addPanelSkipControls(panel, label, regions);
-        break;
-      }
-    }
-    const paragraphs = root.matches("p") ? [root] : Array.from(root.querySelectorAll("p"));
-    for (const paragraph of paragraphs) {
-      if (paragraph.closest("blockquote,pre,figcaption,form") || linkedTargets.has(paragraph)) continue;
-      const actions = Array.from(paragraph.querySelectorAll("a[href]"));
-      const firstAction = actions[0]?.textContent.trim() || "";
-      const text = paragraph.textContent.trim().replace(/\s+/g, " ");
-      const firstIndex = text.indexOf(firstAction);
-      const isPublicationNote = actions.length === 1 && paragraph.closest("aside") && /\b(?:this (?:story|article)|in your inbox)\b/i.test(text) && /\bnewsletter\b/i.test(text);
-      if (!SUBSCRIBE_PROMPT.test(firstAction) || firstIndex !== 0 && !SUBSCRIBE_PREFACE.test(text.slice(0, firstIndex).trim()) && !isPublicationNote) continue;
-      if (!actions.every((action) => {
-        try {
-          const pathname = new URL(action.getAttribute("href"), action.baseURI).pathname;
-          return /(?:^|[/_-])(?:newsletters?|subscribers?|subscribe|subscriptions?|signup|sign-up)(?:$|[/_.-])/i.test(pathname);
-        } catch {
-          return false;
-        }
-      })) continue;
-      regions.add(paragraph);
-      for (let block = paragraph; block !== root; block = block.parentElement) {
-        for (const sibling of [block.previousElementSibling, block.nextElementSibling]) {
-          const banner = findSignupBanner(sibling, linkedTargets);
-          if (banner) regions.add(banner);
-        }
-        if (!isSingleChildBlock(block.parentElement) || linkedTargets.has(block.parentElement)) break;
-      }
-    }
-    for (const region of findPublisherWidgets(root, linkedTargets)) regions.add(region);
-    return [...regions];
-  }
-  function findPublisherWidgets(root, linkedTargets) {
-    const regions = [];
-    const ownsFragment = (element) => linkedTargets.has(element) || [...linkedTargets].some((target) => target && element.contains(target));
-    const normalize = (text) => (text || "").trim().replace(/\s+/g, " ");
-    for (const panel of root.querySelectorAll('[class~="cta-content"],[class~="cta-panel"],[data-component="newsletter-cta"]')) {
-      if (panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
-      const labels = Array.from(panel.querySelectorAll('a[href],button,[role="button"]'));
-      if (labels.some((action) => SUBSCRIBE_PROMPT.test(normalize(action.textContent || action.getAttribute("aria-label")))) && /\b(?:newsletter|mailing list)\b/i.test(normalize(panel.textContent))) regions.push(panel);
-    }
-    for (const link of root.querySelectorAll("a[href]")) {
-      if (!NEWSLETTER_INVITATION.test(normalize(link.textContent)) || link.closest("p,blockquote,pre,figure,figcaption,form")) continue;
-      for (let panel = link.parentElement; panel && panel !== root; panel = panel.parentElement) {
-        if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) break;
-        if (panel.querySelectorAll("a[href]").length !== 1) break;
-        const headings = Array.from(panel.querySelectorAll(PANEL_HEADING));
-        const descriptions = Array.from(panel.querySelectorAll("p"));
-        if (headings.length > 1 || descriptions.length > 1) break;
-        if (headings.length !== 1 || descriptions.length !== 1 || !NEWSLETTER_INVITATION.test(normalize(descriptions[0].textContent)) || panel.querySelector("img,picture,video,canvas,ul,ol,dl,form,input,textarea")) continue;
-        const labels = [headings[0], descriptions[0], link];
-        const walker = panel.ownerDocument.createTreeWalker(panel, panel.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
-        let hasOtherText = false;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if (normalize(node.textContent) && !labels.some((label) => label.contains(node))) {
-            hasOtherText = true;
-            break;
-          }
-        }
-        if (!hasOtherText) regions.push(panel);
-        break;
-      }
-    }
-    for (const counter of root.querySelectorAll("[data-view-count],[data-view-counter]")) {
-      if (counter.closest("p,blockquote,pre,figure,figcaption") || counter.querySelector(PROTECTED_READING) || ownsFragment(counter)) continue;
-      const count = normalize(counter.textContent);
-      if (new RegExp("^\\p{N}[\\p{N}.,\\s]*(?:(?:page\\s+)?views?)?$", "iu").test(count) && (counter.closest("[data-view-counter-url]") || /\bviews?\b/i.test(count + " " + counter.getAttribute("aria-label")))) {
-        regions.push(counter);
-      }
-    }
-    regions.push(...findSearchPreviewLists(root, ownsFragment));
-    regions.push(...findPublicationToolPanels(root));
-    regions.push(...findPublisherFundingLinks(root, ownsFragment));
-    const headline = Array.from(root.querySelectorAll("h1")).find(isDocumentHeadline);
-    if (!headline) return regions;
-    const categoryLinks = [...root.querySelectorAll('a[href][rel~="category"]')];
-    if (categoryLinks.length) {
-      const bodyStart = [...root.querySelectorAll("p,blockquote,pre")].find((block) => compareDomOrder(headline, block) < 0 && normalize(block.textContent));
-      if (bodyStart) {
-        const groups = new Set(categoryLinks.map((link) => link.closest("li")).filter(Boolean));
-        for (const group of groups) {
-          if (!root.contains(group) || compareDomOrder(group, bodyStart) >= 0 || ownsFragment(group) || group.matches(PROTECTED_READING) || group.querySelector(PROTECTED_READING + ",img,video,picture,input,button,time")) continue;
-          const links = [...group.querySelectorAll("a[href]")];
-          if (!links.every((link) => link.matches('[rel~="category"]') && !getDocumentFragmentTarget(link))) continue;
-          const walker = group.ownerDocument.createTreeWalker(group, group.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
-          let hasProse = false;
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            if (/[\p{L}\p{N}]/u.test(node.textContent || "") && !node.parentElement?.closest("a[href]")) {
-              hasProse = true;
-              break;
-            }
-          }
-          if (!hasProse) regions.push(group);
-        }
-      }
-    }
-    const topic = headline.previousElementSibling;
-    const topicalLabel = topic && Array.from(topic.classList).some((name) => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
-    for (const link of root.querySelectorAll("a[href]")) {
-      if (compareDomOrder(link, headline) >= 0 || link.closest("p,blockquote,pre,figure,figcaption") || ownsFragment(link)) continue;
-      if (link.matches('[rel~="tag"]')) {
-        regions.push(link);
-        continue;
-      }
-      const linkedTopic = topicalLabel && topic.contains(link) && !ownsFragment(topic) && (link === topic || topic.querySelectorAll("a[href]").length === 1) && normalize(topic.textContent) === normalize(link.textContent) && !topic.querySelector("img,picture,video,audio");
-      const bracketed = /^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent));
-      if (!linkedTopic && !bracketed) continue;
-      try {
-        const href = new URL(link.getAttribute("href"), link.baseURI);
-        if (href.origin !== new URL(root.ownerDocument.URL).origin) continue;
-        if (linkedTopic && /\/(?:tag|tags|category|topic|topics)\//i.test(href.pathname)) regions.push(topic);
-        if (bracketed && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
-      } catch {
-      }
-    }
-    return regions;
-  }
-  function findPublicationToolPanels(root) {
-    const panels = [];
-    const citationAction = /\bcite this (?:entry|article|page|paper|publication)\b/i;
-    const formatAction = /\b(?:pdf|print) (?:version|copy) of this (?:entry|article|page|paper|publication)\b/i;
-    const references = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"],[role~="doc-noteref"][href*="#"]'), getDocumentFragmentTarget);
-    for (const heading of root.querySelectorAll(PANEL_HEADING)) {
-      if (!/^(?:academic|citation|publication|article|entry) tools$/i.test(heading.textContent.trim())) continue;
-      const panel = heading.parentElement;
-      if (panel === root || panel.childElementCount !== 2 || panel.firstElementChild !== heading || panel.closest('[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-appendix"]') || references.some((target) => target && panel.contains(target))) continue;
-      const wrapper = panel.lastElementChild;
-      const table = wrapper.matches("table") ? wrapper : wrapper.firstElementChild;
-      if (!table?.matches("table") || wrapper.textContent.trim() !== table.textContent.trim() || table.querySelector("th,thead,caption")) continue;
-      const rows = Array.from(
-        /** @type {HTMLTableElement} */
-        table.rows
-      );
-      if (rows.length < 2 || !rows.every((row) => row.cells.length === 2 && !row.cells[0].textContent.trim() && row.cells[0].querySelector("img,svg") && row.cells[1].querySelector("a[href]"))) continue;
-      const labels = Array.from(table.querySelectorAll("a[href]"), (link) => link.textContent.trim());
-      if (labels.some((label) => citationAction.test(label)) && labels.some((label) => formatAction.test(label))) panels.push(panel);
-    }
-    return panels;
-  }
-  function findPublisherFundingLinks(root, ownsFragment) {
-    const regions = [];
-    for (const link of root.querySelectorAll("a[href]")) {
-      if (link.closest('p,blockquote,pre,figure,figcaption,li,table,[role~="doc-appendix"]') || ownsFragment(link)) continue;
-      const wrapper = link.parentElement;
-      if (!isSingleChildBlock(wrapper) || ownsFragment(wrapper) || link.querySelector("p,article,table,pre,blockquote")) continue;
-      const message = link.textContent.trim().replace(/\s+/g, " ");
-      if (!/\b(?:donat(?:e|ions?)|funding|fundraising|support)\b/i.test(message) || !/\b(?:please (?:read|help|consider|donate)|help (?:support|keep|fund)|needs? your support)\b/i.test(message)) continue;
-      try {
-        const destination = new URL(link.getAttribute("href"), link.baseURI);
-        if (/\/(?:giving|fundraising|donate|donations?)(?:\/|$)/i.test(destination.pathname)) regions.push(wrapper);
-      } catch {
-      }
-    }
-    const opening = Array.from(root.querySelectorAll("p")).find((paragraph) => paragraph.textContent.trim().length >= 80);
-    if (!opening) return regions;
-    for (const table of root.querySelectorAll("table")) {
-      if (table.contains(opening) || compareDomOrder(table, opening) >= 0 || ownsFragment(table) || table.querySelector("th,caption,thead,table")) continue;
-      const rows = (
-        /** @type {HTMLTableElement} */
-        table.rows
-      );
-      if (rows.length !== 1 || rows[0].cells.length !== 1 || !rows[0].cells[0].hasAttribute("bgcolor")) continue;
-      const links = table.querySelectorAll("a[href]");
-      const message = table.textContent.trim().replace(/\s+/g, " ");
-      if (links.length !== 1 || message.length > 200 || !/\b(?:get funded|(?:receive|secure|apply for) funding)\b/i.test(message)) continue;
-      try {
-        const destination = new URL(links[0].getAttribute("href"), links[0].baseURI);
-        if (/^https?:$/.test(destination.protocol) && destination.origin !== new URL(root.ownerDocument.URL).origin && /\/(?:apply|application)(?:[./-]|$)/i.test(destination.pathname)) regions.push(table);
-      } catch {
-      }
-    }
-    return regions;
-  }
-  function findSearchPreviewLists(root, ownsFragment) {
-    const boundary = 'section,[role~="region"]';
-    const searchField = 'input[type="search"],[role~="searchbox"]';
-    const controls2 = 'button[aria-pressed],[role~="tab"][aria-selected]';
-    const protectedList = 'blockquote,pre,figcaption,[role~="doc-bibliography"],[role~="doc-endnotes"]';
-    const regions = new Set(Array.from(root.querySelectorAll(searchField), (input) => input.closest(boundary)).filter((region) => region && root.contains(region)));
-    const containingRegion = root.closest(boundary);
-    if (containingRegion && Array.from(containingRegion.querySelectorAll(searchField)).some((input) => input.closest(boundary) === containingRegion)) regions.add(containingRegion);
-    const lists = [];
-    for (const region of regions) {
-      for (const list of region.querySelectorAll("ul,ol")) {
-        if (list.closest(boundary) !== region || list.closest(protectedList) || ownsFragment(list)) continue;
-        const rows = Array.from(list.children).filter((child) => child.matches("li"));
-        const previewRows = rows.filter((row) => row.querySelector(controls2));
-        if (previewRows.length < 3) continue;
-        const links = previewRows.map((row) => Array.from(row.querySelectorAll("a[href]")).find((link) => link.closest("li") === row && link.textContent?.trim() && !getDocumentFragmentTarget(link)));
-        if (links.some((link) => !link) || new Set(links.map((link) => link.href)).size < 3) continue;
-        if (rows.some((row) => (row.firstElementChild || row.textContent?.trim()) && !previewRows.includes(row) && (!row.querySelector('button,[role~="button"]') || row.querySelector("a[href],p,figure")))) continue;
-        if (previewRows.some((row, index) => Array.from(row.querySelectorAll("p,blockquote,pre,table,figcaption")).some((block) => !links[index].contains(block) && block.textContent?.trim()))) continue;
-        lists.push(list);
-      }
-    }
-    return lists;
-  }
-  function addPanelSkipControls(panel, label, regions) {
-    const wrapper = panel.closest("figure,section");
-    if (!wrapper) return;
-    const normalize = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
-    const after = "after " + normalize(label);
-    for (const link of Array.from(wrapper.querySelectorAll('a[href*="#"]'))) {
-      if (!/^skip\b/i.test(link.textContent.trim()) || compareDomOrder(link, panel) >= 0) continue;
-      const target = getDocumentFragmentTarget(link);
-      if (wrapper.contains(target) && compareDomOrder(panel, target) < 0 && target.matches('[role~="note"]') && normalize(target.getAttribute("aria-label") || target.textContent || "") === after) {
-        regions.add(link);
-        regions.add(target);
-      }
-    }
-  }
-  function isExcluded(win, element, constants, readingRoots = [], tocRoots = [], selectedIllustration = false, batch = null) {
-    const {
-      EXCLUDED_CLASSES: EXCLUDED_CLASSES2,
-      PAYWALL_CLASSES: PAYWALL_CLASSES2,
-      NAV_PATTERNS_CONTAINS,
-      COURSE_AD_PATTERNS: COURSE_AD_PATTERNS2
-    } = constants;
-    const tagName = element.tagName.toLowerCase();
-    const className = semanticClassNames(element);
-    const id = (element.id || "").toLowerCase();
-    const isSemanticContainer = tagName === "article" || tagName === "main";
-    const isImageOrFigure = tagName === "img" || tagName === "figure";
-    const readingOwned = isReadingOwned(element, readingRoots);
-    const authoredHeading = readingOwned && /^h[1-6]$/.test(tagName);
-    const selectedFlows = readingRoots.filter((root) => root.contains(element) && root.querySelector("p,pre,table,blockquote"));
-    const articleOwner = element.closest('article,[role~="article"]');
-    const layoutRoles = [
-      "nav",
-      "navigation",
-      "menu",
-      "sidebar",
-      "related",
-      "social",
-      "share",
-      "header",
-      "newsletter",
-      "subscribe",
-      "comment",
-      "comments"
-    ];
-    const panelLabel = /(?:^|[\s_-])(?:widget|banner|rail|box|cta|panel|prompt|promotion|signup)(?:$|[\s_-])/;
-    const strongAdRole = (node) => {
-      if (!batch) return shouldSkipStronglyExcluded(node, readingRoots);
-      if (!batch.adRoles.has(node)) batch.adRoles.set(node, shouldSkipStronglyExcluded(node, readingRoots));
-      return batch.adRoles.get(node);
-    };
-    const hasAuthoredAnchor = (node) => isReadingOwned(node, readingRoots) && (node.matches("h1,h2,h3,h4,h5,h6") || node.matches("section") && node.querySelector(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6"));
-    const ownsContentsHeading = (node) => {
-      if (!node.matches("div,section,h2,h3,h4,h5,h6")) return false;
-      const heading = node.matches("div,section") ? node.firstElementChild : node;
-      if (!heading?.matches("h2,h3,h4,h5,h6")) return false;
-      const headings = batch ? batch.contentsHeadings ??= new Set(readingRoots.flatMap(findContentsHeadings)) : new Set(readingRoots.flatMap(findContentsHeadings));
-      return headings.has(heading);
-    };
-    const hasExactRole = (node, role2) => node.id.toLowerCase() === role2 || Array.from(node.classList).some((name) => name.toLowerCase() === role2);
-    if (element.closest(INTERFACE_REGIONS) || isPublisherLinkAction(element)) return true;
-    const control = element.closest('button,[role="button"],input,select,textarea');
-    if (control && !getAnnotationTarget(control)) {
-      const figure = element.closest("figure");
-      const authoredImage = tagName === "img" && readingOwned && control.matches('button,[role="button"]') && element.getAttribute("alt")?.trim() && figure?.contains(control) && !element.closest("figcaption") && Array.from(figure.querySelectorAll("figcaption")).some((caption) => caption.closest("figure") === figure && caption.textContent?.trim());
-      if (!authoredImage) return true;
-    }
-    const selectedMedia = readingRoots.some((root) => root.matches("figure,img,picture,svg,canvas") && (root === element || root.contains(element)));
-    const illustrationAside = selectedIllustration ? element.closest('aside,[role~="complementary"]') : null;
-    const selectedInline = readingRoots.some((root) => root.matches("p,span,div") && !root.querySelector("article,section,p,table,ul,ol,figure,form") && (root === element || root.contains(element)));
-    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
-      const ancestorStyle = safeGetComputedStyle(win, ancestor);
-      if (ancestorStyle?.display === "none") return true;
-      if (["data-module", "data-component", "data-type"].some((attribute) => ["ad", "advertisement"].includes((ancestor.getAttribute(attribute) || "").toLowerCase()))) return true;
-    }
-    const style = safeGetComputedStyle(win, element);
-    if (!style) {
-      return false;
-    }
-    if (isImageOrFigure) {
-      if (style.display === "none" || style.visibility === "hidden") {
-        const hasLazySrc = element.hasAttribute("data-src") || element.hasAttribute("data-lazy-src") || element.hasAttribute("data-original") || element.hasAttribute("data-srcset");
-        if (hasLazySrc) return false;
-        if (tagName === "figure") {
-          const img = element.querySelector("img");
-          if (img && (img.hasAttribute("data-src") || img.hasAttribute("data-lazy-src"))) {
-            return false;
-          }
-        }
-        return true;
-      }
-    } else {
-      if (style.display === "none" || style.visibility === "hidden") {
-        return true;
-      }
-    }
-    if (isSubscriptionFormContent(element)) return true;
-    if (isInteractiveControlLabel(element, batch?.controlLabelIds)) return true;
-    if (tagName === "iframe") {
-      const iframeElement = (
-        /** @type {HTMLIFrameElement} */
-        element
-      );
-      try {
-        const hostname = new URL(iframeElement.src, element.ownerDocument.baseURI).hostname.toLowerCase();
-        const adHosts = ["doubleclick.net", "googleadservices.com", "pubmatic.com", "imasdk.googleapis.com"];
-        if (adHosts.some((host) => hostname === host || hostname.endsWith("." + host))) return true;
-      } catch (_) {
-      }
-    }
-    if (isIcon(element) && !getGraphicReadingOwner(element, readingRoots)) return true;
-    if (!readingOwned && (tagName === "aside" || element.getAttribute("role") === "complementary")) {
-      return true;
-    }
-    const text = element.textContent || "";
-    const textLower = text.toLowerCase();
-    const textTrimmed = text.trim();
-    if (!isSemanticContainer && element.querySelector && element.querySelector('input[type="email"]')) {
-      const hasNewsletterText = textLower.includes("newsletter") || textLower.includes("subscribe") || textLower.includes("signup");
-      if (hasNewsletterText) return true;
-      const isInNavArea = safeClosest(element, "nav, aside, .sidebar, footer, header") !== null;
-      if (isInNavArea) return true;
-    }
-    const adClasses = ["book-cta", "course-cta", "product-cta", "course-ad", "product-ad"];
-    if (adClasses.some((adClass) => className.includes(adClass) || id.includes(adClass))) {
-      return true;
-    }
-    const dataModule = (element.getAttribute("data-module") || "").toLowerCase();
-    const dataComponent = (element.getAttribute("data-component") || "").toLowerCase();
-    const dataType = (element.getAttribute("data-type") || "").toLowerCase();
-    if (dataModule === "ad" || dataModule === "advertisement" || dataComponent === "ad" || dataComponent === "advertisement" || dataType === "ad" || dataType === "advertisement") {
-      return true;
-    }
-    const dataOuter = ((element.getAttribute("data-widget") || "") + (element.getAttribute("data-embed") || "")).toLowerCase();
-    if (dataOuter.includes("google") || dataOuter.includes("facebook") || dataOuter.includes("twitter")) {
-      return true;
-    }
-    const hasPaywallLabel = PAYWALL_CLASSES2.some((paywallClass) => className.includes(paywallClass) || id.includes(paywallClass));
-    const publicProse = hasPaywallLabel && isVisibleArticleProse(win, element, readingRoots, batch);
-    if (hasPaywallLabel && !publicProse) {
-      return true;
-    }
-    const pricePattern = /\$\s*\d{3,4}(\.\d{2})?/;
-    const hasPrice = pricePattern.test(text);
-    const isCourseAd = COURSE_AD_PATTERNS2.some((pattern) => textLower.includes(pattern));
-    if (!readingOwned && hasPrice && isCourseAd) {
-      return true;
-    }
-    const role = element.getAttribute("role") || "";
-    if (role === "tab" || safeClosest(element, '[role="tablist"]') !== null) {
-      return true;
-    }
-    if (!readingOwned && !isSemanticContainer && !isImageOrFigure) {
-      const isParagraphOrHeading = tagName === "p" || tagName.match(/^h[1-6]$/);
-      if (isParagraphOrHeading) {
-        if (textTrimmed.length < 200 && matchesNavigationPattern(text, NAV_PATTERNS_CONTAINS)) {
-          return true;
-        }
-      }
-    }
-    if (!readingOwned && !isSemanticContainer && (textLower.includes("sign up to our newsletter") || textLower.includes("newsletter") && textLower.includes("subscribe"))) {
-      return true;
-    }
-    if (!readingOwned && (textLower.includes("powered by salesforce") || textLower.includes("marketing cloud"))) {
-      return true;
-    }
-    const exclusionRules = batch?.exclusionRules ?? compileClassExclusions(EXCLUDED_CLASSES2);
-    for (const { name: excluded2, word: pattern } of exclusionRules) {
-      if (publicProse && excluded2 === "paywall") continue;
-      if ((authoredHeading || selectedMedia || selectedInline) && ["header", "article-section-title"].includes(excluded2)) continue;
-      if (selectedMedia && excluded2 === "overlay") continue;
-      if (excluded2 === "ad" && !strongAdRole(element)) continue;
-      const exactPanelId = id === excluded2 && !(authoredHeading && Array.from(element.ownerDocument.querySelectorAll(DOCUMENT_CONTENTS)).some((contents) => Array.from(contents.querySelectorAll('a[href*="#"]')).some((link) => getDocumentFragmentTarget(link) === element)));
-      if ((pattern.test(className) || exactPanelId || pattern.test(id) && !hasAuthoredAnchor(element) || className === excluded2 || className.startsWith(excluded2 + "-") || className.endsWith("-" + excluded2)) && !isEditorialLayoutLabel(element, element, excluded2) && !(excluded2.startsWith("related") && ownsContentsHeading(element)) && !(excluded2 === "sidebar" && isReferencedReadingAside(element, readingRoots, tocRoots))) {
-        return true;
-      }
-    }
-    if (!isSemanticContainer) {
-      let parent = element.parentElement;
-      let iterations = 0;
-      const maxIterations = 50;
-      while (parent && parent !== element.ownerDocument.body && iterations < maxIterations) {
-        iterations++;
-        const parentClass = semanticClassNames(parent);
-        const parentId = (parent.id || "").toLowerCase();
-        const parentTag = parent.tagName.toLowerCase();
-        if (parentTag === "nav" || parentTag === "footer" || parent.getAttribute("role") === "navigation") return true;
-        if (exclusionRules.some(({ name: excluded2, role: role2 }) => {
-          if ((authoredHeading || selectedMedia || selectedInline) && ["header", "article-section-title"].includes(excluded2)) return false;
-          if (selectedMedia && excluded2 === "overlay") return false;
-          if (excluded2 === "sidebar" && illustrationAside && parent.contains(illustrationAside)) return false;
-          if (excluded2 === "ad" && !strongAdRole(parent)) return false;
-          if (excluded2 === "next" || excluded2 === "prev" || excluded2 === "previous") {
-            return parentClass.split(/\s+/).includes(excluded2) || parentId === excluded2;
-          }
-          const matchingRole = role2.test(parentClass) || parentId === excluded2 || role2.test(parentId) && !hasAuthoredAnchor(parent);
-          if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2.startsWith("related") && ownsContentsHeading(parent) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
-          if (excluded2 === "overlay" && !parent.matches('aside,dialog,[role~="dialog"],[aria-modal="true"],[inert]') && selectedFlows.some((root) => parent.contains(root)) && Array.from(parent.querySelectorAll('h1,[itemprop~="headline"]')).some(isDocumentHeadline)) return false;
-          if (excluded2 === "widget" && articleOwner && !parent.matches('aside,[role~="complementary"],form,[inert]') && selectedFlows.some((root) => articleOwner.contains(root))) {
-            const bodyWrapper = articleOwner.contains(parent) && /(?:^|\s)widget[-_]+(?:body|content)(?:$|\s)/.test(parentClass) && !panelLabel.test(parentClass.replace(/(?:^|\s)widget[-_]+(?:body|content)(?=$|\s)/g, " ")) && selectedFlows.some((root) => root !== parent && parent.contains(root));
-            const articleWrapper = parent.childElementCount === 1 && parent.firstElementChild === articleOwner && (articleOwner.querySelector("h1") || selectedFlows.some((root) => root.querySelectorAll("p").length >= 4 && root.textContent.trim().length >= 450));
-            if (bodyWrapper || articleWrapper) return false;
-          }
-          const wrapsSelectedFlow = layoutRoles.includes(excluded2) && !hasExactRole(parent, excluded2) && !panelLabel.test(parentClass + " " + parentId) && !parent.matches('aside,header,form,[role~="complementary"],[role~="banner"],[inert]') && selectedFlows.some((root) => root !== parent && parent.contains(root));
-          return !wrapsSelectedFlow;
-        })) return true;
-        const isClearAd = strongAdRole(parent);
-        if (isClearAd || parentTag === "aside" && parent !== illustrationAside && !isReadingOwned(parent, readingRoots) && !isArticleContentFigure(win, element)) {
-          return true;
-        }
-        parent = parent.parentElement;
-      }
-    }
-    return false;
-  }
-  function shouldSkipStronglyExcluded(element, readingRoots = []) {
-    const className = semanticClassNames(element);
-    const id = (element.id || "").toLowerCase();
-    const labels = [id, ...className.split(/\s+/)];
-    const adLabel = /(?:^|[-_])(?:ads|advertisement|sponsor|sponsored|(?:paid|partner|promo)[-_]ad)(?:$|[-_])|^ad(?:$|[-_])/;
-    if (labels.some((label) => adLabel.test(label))) return true;
-    if (!labels.some((label) => /\bad\b/.test(label))) return false;
-    const boundary = 'aside,form,button,nav,[role~="complementary"],[role~="navigation"],[hidden],[inert]';
-    if (element.closest(boundary)) return true;
-    const paragraphs = (node) => Array.from(node.querySelectorAll("p")).filter((paragraph) => !paragraph.closest(boundary) && (paragraph.textContent || "").trim().length >= 60);
-    const prose = paragraphs(element);
-    return prose.length < 2 || !readingRoots.some((root) => root === element || root.contains(element) && paragraphs(root).filter((paragraph) => !element.contains(paragraph)).length <= 1);
   }
 
   // scripts/extraction/extractor/inline-content.js
@@ -5486,9 +3969,10 @@ var clipaibleArticleExtractor = (() => {
             emphasis.append(...wrapper.childNodes);
             wrapper.append(emphasis);
           }
-          if (el.id) {
+          if (el.id || el.hasAttribute("dir")) {
             const anchor = clone.ownerDocument.createElement("span");
-            anchor.id = el.id;
+            if (el.id) anchor.id = el.id;
+            if (el.hasAttribute("dir")) anchor.setAttribute("dir", el.getAttribute("dir"));
             anchor.append(wrapper);
             el.replaceWith(anchor);
           } else {
@@ -5730,6 +4214,7 @@ var clipaibleArticleExtractor = (() => {
     const naturalWidth = naturalSize.width || (naturalSize.matchesSource ? img.width : Number(img.getAttribute("width"))) || 0;
     const naturalHeight = naturalSize.height || (naturalSize.matchesSource ? img.height : Number(img.getAttribute("height"))) || 0;
     if (img.getAttribute("role") === "separator") return true;
+    if (isHeaderBrandImage(img)) return true;
     if (isCoveredImagePreview(win, img, src, naturalSize.width, naturalSize.height)) return true;
     if (naturalWidth > 0 && naturalHeight > 0 && (naturalWidth > 3 && naturalHeight <= 3 || naturalHeight > 3 && naturalWidth <= 3)) {
       return true;
@@ -5768,6 +4253,34 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     return false;
+  }
+  function isHeaderBrandImage(img) {
+    const link = img.closest("a[href]");
+    if (!link || link.textContent?.trim() || !link.closest('header,[role~="banner"],.header') || img.closest('main,article,[role~="main"],[role~="article"],figure')) return false;
+    if (!/\blogo\s*$/i.test(img.alt) && !/(?:^|[\s_-])logo(?:$|[\s_-])/i.test(link.className)) return false;
+    try {
+      const doc = img.ownerDocument;
+      const target = new URL(link.getAttribute("href"), doc.baseURI);
+      const isHome = target.pathname === "/" || /\/home\/?$/i.test(target.pathname);
+      return target.origin === new URL(doc.URL).origin && isHome && !target.hash;
+    } catch {
+      return false;
+    }
+  }
+  function findWrappedImageCaption(image) {
+    for (let branch = image; branch.parentElement; branch = branch.parentElement) {
+      const group = branch.parentElement;
+      if (group.matches("picture")) continue;
+      if (!group.matches("div,section,p") || group.firstElementChild !== branch) return null;
+      if (group.childElementCount === 1 && !group.textContent.trim()) continue;
+      const caption = branch.nextElementSibling;
+      if (group.childElementCount !== 2 || !caption || group.querySelectorAll("img").length !== 1) return null;
+      const label = (caption.id || "") + " " + (caption.getAttribute("class") || "");
+      if (!caption.matches('figcaption,[role~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
+      const text = caption.textContent.trim();
+      return text && group.textContent.trim() === text && !caption.querySelector("img,video,iframe,button,input,form") ? caption : null;
+    }
+    return null;
   }
   function getImageCaption(img, captionOwners = null, excludedElements = [], selectedIllustration = null) {
     const captionText = (element) => serializeReadingHtml(element, excludedElements).replace(/<!--[\s\S]*?-->/g, "").trim();
@@ -5825,6 +4338,17 @@ var clipaibleArticleExtractor = (() => {
           captionOwners?.add(captionEl);
           return text;
         }
+      }
+    }
+    const wrappedCaption = !figure && findWrappedImageCaption(img);
+    if (wrappedCaption && readable(wrappedCaption)) {
+      const text = captionText(wrappedCaption);
+      if (text) {
+        if (captionOwners) {
+          captionOwners.add(wrappedCaption);
+          for (const child of wrappedCaption.querySelectorAll("*")) captionOwners.add(child);
+        }
+        return text;
       }
     }
     const preview = findImagePreviewLink(img);
@@ -6169,6 +4693,2041 @@ var clipaibleArticleExtractor = (() => {
       html: `<a href="${escape(source.href)}">${escape(label)}</a>`
     });
     return items;
+  }
+
+  // scripts/extraction/extractor/graphics.js
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var GRAPHIC_SURFACE = "svg:not(svg svg),canvas";
+  var OMIT = 'figcaption,script,style,template,noscript,source,button,input,select,textarea,nav,footer,iframe,video,audio,object,embed,[role="button"],[role="navigation"],[contenteditable="true"]';
+  var DEFINITIONS = "defs,marker,pattern,linearGradient,radialGradient,clipPath,mask,symbol,title,desc";
+  var FAILURE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=";
+  var CAPTION_GLYPH_MAX_SIZE = 48;
+  function failure() {
+    return Object.assign(new Error("The article graphic could not be captured."), {
+      code: "GRAPHIC_CAPTURE_FAILED",
+      translationKey: "errorImageUnavailable",
+      translationParams: {}
+    });
+  }
+  function hidden(element, descendants = false) {
+    const win = element.ownerDocument.defaultView;
+    for (let node = element; node; node = node.parentElement) {
+      const style = win.getComputedStyle(node);
+      if (style.display === "none" || style.contentVisibility === "hidden" || style.opacity === "0") return true;
+      const absolute = style.position === "absolute" || style.position === "fixed";
+      const emptyClip = absolute && /^rect\(0px,0px,0px,0px\)$/.test((style.clip || "").replace(/\s/g, ""));
+      if (emptyClip || style.clipPath === "inset(50%)") return true;
+      if (node.matches(".katex-mathml,.MJX_Assistive_MathML") && style.position === "absolute" && style.overflow === "hidden") return true;
+    }
+    return ["hidden", "collapse"].includes(win.getComputedStyle(element).visibility) && (!descendants || !Array.from(element.querySelectorAll("*")).some((node) => !node.closest(DEFINITIONS) && !hidden(node)));
+  }
+  function controls(element) {
+    return !!element.closest('button,input,select,textarea,nav,footer,[role="button"],[role="navigation"],[contenteditable="true"]');
+  }
+  function isRenderedPlaceholder(element) {
+    if (element.tagName !== "IMG") return false;
+    const image = (
+      /** @type {HTMLImageElement} */
+      element
+    );
+    const source = image.currentSrc || image.getAttribute("src");
+    return !!source && isPlaceholderUrl(source, image);
+  }
+  function hasLayeredImages(figure) {
+    const bounds = Array.from(figure.querySelectorAll("img")).filter((image) => image.closest("figure") === figure && image.complete && image.naturalWidth && image.naturalHeight && !isRenderedPlaceholder(image) && !controls(image) && !hidden(image)).map((image) => {
+      const border = image.getBoundingClientRect(), style = image.ownerDocument.defaultView.getComputedStyle(image);
+      if (!(border.width > 0 && border.height > 0)) return null;
+      const inset = (side) => parseFloat(style.getPropertyValue(`border-${side}-width`) || "0") + parseFloat(style.getPropertyValue(`padding-${side}`) || "0");
+      const horizontal = inset("left") + inset("right"), vertical = inset("top") + inset("bottom");
+      const scaleX = border.width / ((parseFloat(style.width) || border.width) + (style.boxSizing === "border-box" ? 0 : horizontal));
+      const scaleY = border.height / ((parseFloat(style.height) || border.height) + (style.boxSizing === "border-box" ? 0 : vertical));
+      const rect = { left: border.left + inset("left") * scaleX, top: border.top + inset("top") * scaleY, right: border.right - inset("right") * scaleX, bottom: border.bottom - inset("bottom") * scaleY, width: border.width - horizontal * scaleX, height: border.height - vertical * scaleY };
+      if (!["contain", "scale-down", "none"].includes(style.objectFit)) return rect;
+      const fit = style.objectFit === "none" ? 1 : Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight, style.objectFit === "scale-down" ? 1 : Infinity);
+      const width = image.naturalWidth * fit, height = image.naturalHeight * fit;
+      const positions = (style.objectPosition || "50% 50%").split(/\s+/);
+      if (positions.length !== 2) return null;
+      const offset = (value, space) => value.endsWith("%") ? parseFloat(value) * space / 100 : value.endsWith("px") ? parseFloat(value) : { left: 0, top: 0, center: space / 2, right: space, bottom: space }[value];
+      const x = offset(positions[0], rect.width - width), y = offset(positions[1], rect.height - height);
+      return Number.isFinite(x + y) ? { left: Math.max(rect.left, rect.left + x), top: Math.max(rect.top, rect.top + y), right: Math.min(rect.right, rect.left + x + width), bottom: Math.min(rect.bottom, rect.top + y + height) } : null;
+    }).filter(Boolean).sort((first, second) => first.left - second.left);
+    return bounds.some((first, index) => {
+      for (let next = index + 1; next < bounds.length && bounds[next].left < first.right; next++) {
+        const second = bounds[next];
+        if (Math.min(first.bottom, second.bottom) > Math.max(first.top, second.top)) return true;
+      }
+      return false;
+    });
+  }
+  function isDecorativeLinkGraphic(graphic) {
+    if (graphic && isExternalLinkAdornment(graphic)) return true;
+    if (graphic?.tagName.toLowerCase() !== "svg" || graphic.getAttribute("aria-hidden") !== "true" || graphic.textContent?.trim() || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby")) return false;
+    const link = graphic.closest("a[href]");
+    const figure = graphic.closest("figure");
+    return !!link?.textContent?.trim() && !(figure && link.contains(figure));
+  }
+  function isCaptionSvgGlyph(graphic, figure) {
+    if (graphic.localName !== "svg" || graphic.closest("figcaption")?.closest("figure") !== figure) return false;
+    if (graphic.hasAttribute("role") || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby") || graphic.textContent?.trim() || graphic.querySelector("title,desc,text,image,foreignObject")) return false;
+    const { width, height } = graphic.getBoundingClientRect();
+    return width > 0 && height > 0 && width <= CAPTION_GLYPH_MAX_SIZE && height <= CAPTION_GLYPH_MAX_SIZE;
+  }
+  function getGraphicReadingOwner(element, roots) {
+    if (!element || !roots?.some((root) => root === element || root.contains(element))) return null;
+    const graphic = element.closest(GRAPHIC_SURFACE);
+    if (graphic && !roots.some((root) => root === graphic || root.contains(graphic))) return null;
+    const pre = graphic?.parentElement;
+    const replacesCodeBlock = pre?.tagName === "PRE" && Array.from(pre.childNodes).every((node) => node === graphic || node.nodeType === 8 || node.nodeType === 3 && !node.textContent?.trim());
+    if (element.closest("code,math,mjx-container,.MathJax,.katex") || !replacesCodeBlock && element.closest("pre")) return null;
+    const figure = element.closest("figure");
+    if (!figure && !graphic || isDecorativeLinkGraphic(graphic) || controls(element) || hidden(element, true)) return null;
+    if (figure && roots.some((root) => root === figure || root.contains(figure))) {
+      const graphics = Array.from(figure.querySelectorAll(GRAPHIC_SURFACE)).filter((node) => node.closest("figure") === figure && !isCaptionSvgGlyph(node, figure) && !isDecorativeLinkGraphic(node) && !controls(node) && !hidden(node, true));
+      const layered = hasLayeredImages(figure);
+      if (graphics.length || layered) {
+        const mixed = !!figure.querySelector("figure") || Array.from(figure.querySelectorAll("p,table,img,blockquote,pre,ul,ol")).some((node) => !(layered && node.tagName === "IMG") && !isRenderedPlaceholder(node) && !node.closest('figcaption,svg,[role="img"]') && !controls(node) && !hidden(node));
+        if (!mixed) return figure;
+        return graphic;
+      }
+    }
+    if (!graphic || /(?:^|[\s_-])icon(?:$|[\s_-])/i.test(graphic.getAttribute("class") || "")) return null;
+    const labelled = replacesCodeBlock || graphic.tagName === "CANVAS" || graphic.matches('[role~="img"],[role~="graphics-document"]') || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby") || !!graphic.querySelector("title") || roots.includes(graphic);
+    return labelled ? graphic : null;
+  }
+  function excluded(element, owner, selectors) {
+    if (element.tagName === "IMG" && isCollapsedImageLayer(
+      /** @type {HTMLImageElement} */
+      element
+    )) return true;
+    if (isRenderedPlaceholder(element) || hidden(element, true) || isSourceExcluded(element, selectors)) return true;
+    for (let node = element; node && node !== owner; node = node.parentElement) {
+      if (node.matches(OMIT)) return true;
+    }
+    return isSourceExcluded(owner, selectors);
+  }
+  function visibleText(owner, selectors, caption = false) {
+    function read(node) {
+      if (node.nodeType === 3) return !hidden(node.parentElement) ? node.textContent || "" : "";
+      if (node.nodeType !== 1) return "";
+      const element = (
+        /** @type {Element} */
+        node
+      );
+      if (!caption && element.closest("figcaption") || excluded(element, owner, selectors) || element.matches("script,style,template,noscript,title,desc,defs")) return "";
+      if (element.tagName === "IMG") return "\n" + (element.getAttribute("alt") || graphicLabel(element)) + "\n";
+      const annotation = element.matches(".katex,.MathJax") ? element.querySelector('annotation[encoding*="tex"]') : null;
+      if (annotation?.textContent?.trim()) return " " + annotation.textContent.trim() + " ";
+      let text = Array.from(element.childNodes).map(read).join("");
+      if (element.namespaceURI !== SVG_NS && !hidden(element)) {
+        const pseudo = (name) => {
+          const style = element.ownerDocument.defaultView.getComputedStyle(element, name);
+          if (style.display === "none" || style.visibility === "hidden") return "";
+          return (style.content.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g) || []).map((value) => value.slice(1, -1).replace(/\\(?:([a-f\d]{1,6})\s?|([\s\S]))/gi, (_, hex, character) => hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 1114111)) : character)).join("");
+        };
+        text = [pseudo("::before"), text, pseudo("::after")].filter(Boolean).join("\n");
+      }
+      if (element !== owner && element.matches("svg,canvas")) {
+        const label = graphicLabel(element);
+        if (label && label !== text.trim()) text = label + "\n" + text;
+      }
+      const display = element.ownerDocument.defaultView.getComputedStyle(element).display;
+      return /^(?:block|flex|grid|flow-root|list-item|table)/.test(display) || element.tagName === "BR" || element.localName === "text" ? "\n" + text + "\n" : text;
+    }
+    return read(owner).replace(/[\t ]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+  }
+  function graphicLabel(element) {
+    const doc = element.ownerDocument;
+    return (element.getAttribute("aria-label") || (element.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => doc.getElementById(id)?.textContent || "").join(" ") || element.querySelector("title")?.textContent || "").trim();
+  }
+  function hasCanvasPixels(context, canvas, deadline) {
+    for (let top = 0; top < canvas.height; top += 64) {
+      if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
+      const pixels = context.getImageData(0, top, canvas.width, Math.min(64, canvas.height - top)).data;
+      for (let index = 3; index < pixels.length; index += 4) {
+        if (pixels[index] !== 0) return true;
+      }
+    }
+    return false;
+  }
+  function findCanvasLoadingOverlays(win, canvas, roots) {
+    const bounds = canvas.getBoundingClientRect();
+    const overlays = [];
+    for (let branch = canvas; branch?.parentElement; branch = branch.parentElement) {
+      const parent = branch.parentElement;
+      if (!roots.some((root) => root !== parent && root.contains(parent))) break;
+      for (const candidate of parent.children) {
+        if (candidate === branch || candidate.id || !candidate.matches('div,span,[role="status"]') || candidate.closest("figcaption,blockquote,pre") || candidate.querySelector("a,img,picture,svg,canvas,figcaption,p") || !/^loading[.\s…]*$/i.test(candidate.textContent.trim()) || win.getComputedStyle(candidate).position !== "absolute" || /** @type {HTMLElement} */
+        candidate.offsetParent !== parent) continue;
+        const rect = candidate.getBoundingClientRect();
+        const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+        if (rect.width > 0 && rect.height > 0 && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+          overlays.push(candidate);
+        }
+      }
+      if (overlays.length || parent.matches("figure") || parent.querySelector(":scope > :is(p,blockquote,pre,table,figcaption,h1,h2,h3,h4,h5,h6)")) break;
+    }
+    return overlays;
+  }
+  function unavailableGraphicReference(owner, roots, text, allowPageLink = false) {
+    const doc = owner.ownerDocument;
+    const link = doc.createElement("a");
+    const target = owner.closest("[id]");
+    const articleTarget = target?.id && roots.some((root) => root === target || root.contains(target));
+    if (articleTarget || allowPageLink) {
+      const url = new URL(doc.URL);
+      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
+        url.hash = articleTarget ? encodeURIComponent(target.id) : "";
+        link.href = url.href;
+      }
+    }
+    if (!link.hasAttribute("href") && !text) return null;
+    link.textContent = text || "Open original graphic";
+    const html = link.hasAttribute("href") ? link.outerHTML : link.innerHTML;
+    return { type: "paragraph", text: html, html };
+  }
+  function isBrowserDeferredGraphic(win, graphic) {
+    let reportsDeferredLayout = false;
+    const options = { get contentVisibilityAuto() {
+      reportsDeferredLayout = true;
+      return true;
+    } };
+    const skipped = (node) => node.checkVisibility?.() === true && node.checkVisibility(options) === false;
+    if (skipped(graphic)) return true;
+    if (win.getComputedStyle(graphic).contentVisibility === "auto" && Array.from(graphic.children).some((child) => !child.matches(DEFINITIONS) && skipped(child))) return true;
+    if (reportsDeferredLayout || graphic.checkVisibility?.() !== true) return false;
+    const { width, height, top, left, bottom, right } = graphic.getBoundingClientRect();
+    const outsideViewport = top >= win.innerHeight || left >= win.innerWidth || bottom < 0 || right < 0;
+    if (width || height || !outsideViewport || graphic.localName !== "svg") return false;
+    const svg = (
+      /** @type {SVGSVGElement} */
+      graphic
+    );
+    const viewBox = svg.viewBox?.baseVal;
+    if (!(viewBox?.width > 0 && viewBox?.height > 0)) return false;
+    const style = svg.computedStyleMap?.();
+    if (!style || ["width", "height", "max-width", "max-height"].some((property) => /^0(?:px|%)?$/.test(String(style.get(property))))) return false;
+    for (let node = graphic; node; node = node.parentElement) {
+      if (win.getComputedStyle(node).contentVisibility === "auto") return true;
+    }
+    return false;
+  }
+  function localReference(value, doc) {
+    try {
+      const url = new URL(value, doc.baseURI), source = new URL(doc.URL);
+      const hash = url.hash;
+      url.hash = source.hash = "";
+      return hash && url.href === source.href ? hash : null;
+    } catch {
+      return null;
+    }
+  }
+  function originalImageLayers(owner, included) {
+    if (owner.tagName !== "FIGURE" || included.some((node) => node.matches("svg,canvas"))) return [];
+    const images = included.filter((node) => node.tagName === "IMG" && node.closest("figure") === owner);
+    const sources = [];
+    for (const node of images) {
+      const image = (
+        /** @type {HTMLImageElement} */
+        node
+      );
+      const source = image.currentSrc || image.getAttribute("src");
+      if (!source || !image.complete || !image.naturalWidth || !image.naturalHeight) return [];
+      const url = new URL(source, image.ownerDocument.baseURI);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return [];
+      sources.push(url.href);
+    }
+    return sources;
+  }
+  function paintedRectangles(win, owner, elements) {
+    const clips = /* @__PURE__ */ new Map();
+    const boundary = owner.parentElement;
+    const clipsAxis = (value) => /^(hidden|clip|auto|scroll)$/.test(value);
+    const clippingBox = (element) => {
+      if (!clips.has(element)) {
+        const style = win.getComputedStyle(element);
+        const horizontal = clipsAxis(style.overflowX || style.overflow);
+        const vertical = clipsAxis(style.overflowY || style.overflow);
+        clips.set(element, horizontal || vertical ? { horizontal, vertical, rect: element.getBoundingClientRect() } : null);
+      }
+      return clips.get(element);
+    };
+    const rectangles = [];
+    for (const element of elements) {
+      let { left, top, right, bottom } = element.getBoundingClientRect();
+      if (right <= left || bottom <= top) continue;
+      for (let parent = element.parentElement; parent && parent !== boundary; parent = parent.parentElement) {
+        const clip = clippingBox(parent);
+        if (clip?.horizontal) {
+          left = Math.max(left, clip.rect.left);
+          right = Math.min(right, clip.rect.right);
+        }
+        if (clip?.vertical) {
+          top = Math.max(top, clip.rect.top);
+          bottom = Math.min(bottom, clip.rect.bottom);
+        }
+        if (right <= left || bottom <= top) break;
+      }
+      if (right > left && bottom > top) rectangles.push({ left, top, right, bottom });
+    }
+    return rectangles;
+  }
+  async function captureReadingGraphics(win, elements, state, constants) {
+    const roots = state.referenceRoots || [];
+    const selectors = state.selectionExclusions || [];
+    const deadline = state.extractionDeadline ?? Date.now() + CONFIG.EXTRACTION_AUTOMATIC_TIMEOUT;
+    const owners = /* @__PURE__ */ new Set();
+    for (const element of elements) {
+      if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
+      const owner = getGraphicReadingOwner(element, roots);
+      if (owner) owners.add(owner);
+    }
+    const graphics = /* @__PURE__ */ new Map();
+    const loadingOverlays = (
+      /** @type {Set<Element>} */
+      /* @__PURE__ */ new Set()
+    );
+    const result = { graphics, loadingOverlays };
+    if (!owners.size) return result;
+    const controller = new win.AbortController();
+    const timer = win.setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    const aborted = new Promise((_, reject) => controller.signal.addEventListener("abort", () => reject(imageDataError("IMAGE_TIMEOUT")), { once: true }));
+    const bounded = (promise) => Promise.race([promise, aborted]);
+    const resources = /* @__PURE__ */ new Map();
+    const failedFetches = /* @__PURE__ */ new WeakSet();
+    const validateResource = (bytes) => {
+      const mime = detectImageMime(bytes);
+      if (mime === "image/svg+xml") {
+        const xml = new win.DOMParser().parseFromString(new TextDecoder().decode(bytes), "image/svg+xml");
+        const externalCss = (value) => /@import/i.test(value) || [...value.matchAll(/url\((['"]?)(.*?)\1\)/g)].some((match) => !match[2].trim().startsWith("#"));
+        if (xml.querySelector("parsererror,script,foreignObject") || Array.from(xml.querySelectorAll("*")).some((node) => node.localName === "style" && externalCss(node.textContent || "") || Array.from(node.attributes).some((attribute) => /^on/i.test(attribute.name) || (attribute.name === "href" || attribute.name.endsWith(":href")) && !attribute.value.startsWith("#") || externalCss(attribute.value)))) throw failure();
+      }
+      return mime;
+    };
+    const dataUrl = async (url, doc) => {
+      if (/^data:image\//i.test(url)) {
+        validateResource(imageDataUrlBytes(url));
+        return url;
+      }
+      const absolute = new URL(url, doc.baseURI);
+      if (!["https:", "http:", "blob:"].includes(absolute.protocol) || absolute.username || absolute.password) throw failure();
+      if (!resources.has(absolute.href)) resources.set(absolute.href, (async () => {
+        const response = await win.fetch(absolute.href, { credentials: "omit", signal: controller.signal }).catch((error) => {
+          if (!controller.signal.aborted && error?.name === "TypeError") failedFetches.add(error);
+          throw error;
+        });
+        if (!response.ok) throw failure();
+        const bytes = await readImageBytes(response), mime = validateResource(bytes);
+        return await new Promise((resolve, reject) => {
+          const reader = new win.FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(new win.Blob([bytes], { type: mime }));
+        });
+      })());
+      return bounded(resources.get(absolute.href));
+    };
+    async function image(url) {
+      return bounded(new Promise((resolve, reject) => {
+        const img = new win.Image();
+        img.onload = () => img.naturalWidth && img.naturalHeight ? resolve(img) : reject(failure());
+        img.onerror = () => reject(failure());
+        img.src = url;
+      }));
+    }
+    try {
+      async function captureOwner(owner, caption, alt) {
+        const doc = owner.ownerDocument;
+        const nodes = [owner, ...Array.from(owner.querySelectorAll("*"))];
+        const included = nodes.filter((node) => !excluded(node, owner, selectors) && !node.closest(DEFINITIONS));
+        const surfaces = included.filter((node) => node.matches(GRAPHIC_SURFACE));
+        if (surfaces.length && surfaces.every((surface) => isBrowserDeferredGraphic(win, surface))) {
+          const reference = unavailableGraphicReference(owner, roots, [caption, alt].filter(Boolean).join("\n"), true);
+          if (reference) graphics.set(owner, reference);
+          return;
+        }
+        const rectangles = paintedRectangles(win, owner, owner.tagName === "FIGURE" ? included.slice(1) : included);
+        if (!rectangles.length) throw failure();
+        const extent = rectangles.reduce((bounds, rect) => ({ left: Math.min(bounds.left, rect.left), top: Math.min(bounds.top, rect.top), right: Math.max(bounds.right, rect.right), bottom: Math.max(bounds.bottom, rect.bottom) }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+        if (owner.localName === "svg") {
+          const viewport = owner.getBoundingClientRect();
+          const { overflowX, overflowY } = win.getComputedStyle(owner);
+          if (viewport.width && /^(hidden|clip|auto|scroll)$/.test(overflowX)) {
+            extent.left = viewport.left;
+            extent.right = viewport.right;
+          }
+          if (viewport.height && /^(hidden|clip|auto|scroll)$/.test(overflowY)) {
+            extent.top = viewport.top;
+            extent.bottom = viewport.bottom;
+          }
+        }
+        let width = extent.right - extent.left, height = extent.bottom - extent.top;
+        if (!Number.isFinite(width * height) || width <= 0 || height <= 0) throw failure();
+        const scale = Math.min(1, 32767 / width, 32767 / height, Math.sqrt(2 ** 25 / (width * height)));
+        const canvas = doc.createElement("canvas");
+        canvas.width = Math.max(1, Math.floor(width * scale));
+        canvas.height = Math.max(1, Math.floor(height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) throw failure();
+        const backdrop = [];
+        for (let node = owner; node; node = node.parentElement) backdrop.push(win.getComputedStyle(node).backgroundColor);
+        if (owner.tagName === "CANVAS") {
+          context.drawImage(owner, 0, 0, canvas.width, canvas.height);
+          if (!hasCanvasPixels(context, canvas, deadline)) {
+            const reference = unavailableGraphicReference(owner, roots, alt);
+            if (reference) {
+              graphics.set(owner, reference);
+              for (const overlay of findCanvasLoadingOverlays(win, owner, roots)) loadingOverlays.add(overlay);
+            }
+            return;
+          }
+          context.globalCompositeOperation = "destination-over";
+          for (const color of backdrop) {
+            context.fillStyle = color;
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          context.fillStyle = "white";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+        } else {
+          context.fillStyle = "white";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          for (const color of backdrop.reverse()) {
+            context.fillStyle = color;
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          const clone = owner.cloneNode(true), copies = [clone, ...Array.from(clone.querySelectorAll("*"))];
+          const definitions = doc.createElementNS(SVG_NS, "svg");
+          definitions.setAttribute("width", "0");
+          definitions.setAttribute("height", "0");
+          definitions.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;";
+          const definitionRoot = doc.createElementNS(SVG_NS, "defs");
+          definitions.append(definitionRoot);
+          const referenceScope = doc.createElement("div");
+          referenceScope.append(clone, definitions);
+          const pseudoRules = [];
+          for (let index = 0; index < nodes.length; index++) {
+            if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
+            const original = nodes[index], copy = copies[index];
+            const pseudoReferences = [];
+            const style = win.getComputedStyle(original);
+            if (copy.style) {
+              const declarations = [];
+              for (const property of Array.from(copy.style)) {
+                if (property.startsWith("--")) copy.style.removeProperty(property);
+              }
+              for (const property of Array.from(style)) {
+                if (property.startsWith("--")) continue;
+                const value = style.getPropertyValue(property).replace(/url\((['"]?)(.*?)\1\)/g, (match, quote, url) => {
+                  const local = localReference(url, doc);
+                  return local ? `url("${local}")` : match;
+                });
+                if (value) declarations.push(`${property}:${value}!important;`);
+                else copy.style.removeProperty(property);
+              }
+              copy.style.cssText += declarations.join("");
+            }
+            for (const attribute of Array.from(copy.attributes || [])) if (/^on/i.test(attribute.name)) copy.removeAttribute(attribute.name);
+            if ((original === owner || owner.contains(original)) && excluded(original, owner, selectors)) {
+              const rect = original.getBoundingClientRect();
+              copy.replaceChildren();
+              copy.style?.setProperty("visibility", "hidden", "important");
+              copy.style?.setProperty("width", rect.width + "px", "important");
+              copy.style?.setProperty("height", rect.height + "px", "important");
+              for (const attribute of Array.from(copy.attributes)) if (attribute.name !== "style") copy.removeAttribute(attribute.name);
+              for (const property of Array.from(copy.style || [])) if (/url\(|@import/i.test(copy.style.getPropertyValue(property))) copy.style.removeProperty(property);
+              if ("value" in copy) copy.value = "";
+              continue;
+            }
+            if (original.namespaceURI !== SVG_NS) {
+              for (const pseudo of ["::before", "::after"]) {
+                const pseudoStyle = win.getComputedStyle(original, pseudo);
+                if (!pseudoStyle.content || ["none", "normal"].includes(pseudoStyle.content) || pseudoStyle.display === "none") continue;
+                const token = `reading-graphic-${index}-${pseudo.slice(2)}`;
+                copy.classList.add(token);
+                const declarations = Array.from(pseudoStyle).filter((property) => !property.startsWith("--")).map((property) => `${property}:${pseudoStyle.getPropertyValue(property)}!important;`).join("");
+                pseudoReferences.push(...[...declarations.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]));
+                pseudoRules.push(`.${token}${pseudo}{${declarations}}`);
+              }
+            }
+            if (original.tagName === "CANVAS") {
+              const bitmap = doc.createElement("img");
+              bitmap.src = original.toDataURL();
+              bitmap.style.cssText = copy.style.cssText;
+              copy.replaceWith(bitmap);
+              continue;
+            }
+            if (original.tagName === "IMG") {
+              const source = original.currentSrc || original.getAttribute("src");
+              if (!source) throw failure();
+              let embeddedSource;
+              try {
+                embeddedSource = await dataUrl(source, doc);
+              } catch (error) {
+                if (!failedFetches.has(error) || new URL(source, doc.baseURI).origin === new URL(doc.URL).origin) throw error;
+                const layers = originalImageLayers(owner, included);
+                if (layers.length < 2) throw error;
+                state.originalImageLayers ||= /* @__PURE__ */ new Map();
+                state.originalImageLayers.set(owner, layers);
+                return;
+              }
+              copy.setAttribute("src", embeddedSource);
+              for (const attribute of ["srcset", "sizes", "loading", "crossorigin"]) copy.removeAttribute(attribute);
+            }
+            for (const attribute of ["href", "xlink:href", "src"]) {
+              const value = copy.getAttribute(attribute);
+              if (!value) continue;
+              if (copy.tagName === "A" || copy.localName === "a") {
+                copy.removeAttribute(attribute);
+                continue;
+              }
+              const local = localReference(value, doc);
+              if (local) copy.setAttribute(attribute, local);
+              else if (copy.localName === "use") throw failure();
+              else if (["img", "image", "feImage"].includes(copy.localName)) copy.setAttribute(attribute, await dataUrl(value, doc));
+            }
+            for (const property of Array.from(copy.style || [])) {
+              const value = copy.style.getPropertyValue(property);
+              const matches = [...value.matchAll(/url\((['"]?)(.*?)\1\)/g)];
+              let embedded = value;
+              for (const match of matches) {
+                if (match[2].startsWith("#") || match[2].startsWith("data:")) continue;
+                if (!/^(?:background|mask|-webkit-mask|border-image|list-style-image)/.test(property)) throw failure();
+                embedded = embedded.replace(match[0], `url("${await dataUrl(match[2], doc)}")`);
+              }
+              if (embedded !== value || copy.style.getPropertyPriority(property) !== "important") {
+                copy.style.setProperty(property, embedded, "important");
+              }
+            }
+            const references2 = [...pseudoReferences, ...Array.from(copy.attributes).flatMap((attribute) => {
+              const values = [...attribute.value.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]);
+              if ((attribute.name === "href" || attribute.name.endsWith(":href")) && attribute.value.startsWith("#")) values.push(attribute.value);
+              return values;
+            })];
+            for (const reference of references2) {
+              const id = decodeURIComponent(reference.slice(1));
+              if (Array.from(referenceScope.querySelectorAll("[id]")).some((node) => node.id === id)) continue;
+              const source = doc.getElementById(id);
+              if (!source || source.namespaceURI !== SVG_NS || source.matches("script,foreignObject")) throw failure();
+              const definition = source.cloneNode(true);
+              definitionRoot.append(definition);
+              nodes.push(source, ...Array.from(source.querySelectorAll("*")));
+              copies.push(definition, ...Array.from(definition.querySelectorAll("*")));
+            }
+          }
+          const rootRect = owner.getBoundingClientRect(), rootStyle = win.getComputedStyle(owner);
+          let matrix = new win.DOMMatrix();
+          for (let node = owner; node; node = node.parentElement) {
+            const transform = win.getComputedStyle(node).transform;
+            if (transform && transform !== "none") matrix = new win.DOMMatrix(transform).multiply(matrix);
+          }
+          if (!matrix.is2D) throw failure();
+          const dimension = (axis) => {
+            const sides = axis === "width" ? ["left", "right"] : ["top", "bottom"];
+            return parseFloat(rootStyle[axis]) + (rootStyle.boxSizing === "border-box" ? 0 : sides.reduce((total, side) => total + parseFloat(rootStyle.getPropertyValue(`padding-${side}`) || "0") + parseFloat(rootStyle.getPropertyValue(`border-${side}-width`) || "0"), 0));
+          };
+          const sourceWidth = dimension("width"), sourceHeight = dimension("height");
+          const corners = [[0, 0], [sourceWidth, 0], [0, sourceHeight], [sourceWidth, sourceHeight]].map(([x, y]) => ({ x: matrix.a * x + matrix.c * y, y: matrix.b * x + matrix.d * y }));
+          const left = Math.min(...corners.map((point) => point.x)), top = Math.min(...corners.map((point) => point.y));
+          if (!Number.isFinite(sourceWidth * sourceHeight) || Math.abs(Math.max(...corners.map((point) => point.x)) - left - rootRect.width) > 2 || Math.abs(Math.max(...corners.map((point) => point.y)) - top - rootRect.height) > 2) throw failure();
+          const wrapper = doc.createElement("div");
+          wrapper.style.cssText = `position:relative;width:${width}px;height:${height}px;overflow:hidden;`;
+          clone.style.setProperty("position", "absolute", "important");
+          clone.style.setProperty("margin", "0", "important");
+          clone.style.setProperty("transform", `matrix(${matrix.a},${matrix.b},${matrix.c},${matrix.d},0,0)`, "important");
+          clone.style.setProperty("transform-origin", "0 0", "important");
+          clone.style.setProperty("left", rootRect.left - extent.left - left + "px", "important");
+          clone.style.setProperty("top", rootRect.top - extent.top - top + "px", "important");
+          wrapper.append(clone, definitions);
+          if (pseudoRules.length) {
+            const styles = doc.createElement("style");
+            styles.textContent = pseudoRules.join("\n");
+            wrapper.append(styles);
+          }
+          const svgUrl = await bounded(toSvg(wrapper, {
+            width,
+            height,
+            skipFonts: true,
+            includeQueryParams: true,
+            includeStyleProperties: [],
+            imagePlaceholder: FAILURE_IMAGE,
+            fetchRequestInit: { credentials: "omit", signal: controller.signal },
+            onImageErrorHandler: () => {
+              throw failure();
+            }
+          }));
+          const xml = decodeURIComponent(svgUrl.slice(svgUrl.indexOf(",") + 1));
+          if (xml.includes(FAILURE_IMAGE) || /url\(\s*["']?(?:https?:|blob:)/i.test(xml)) throw failure();
+          const serialized = new win.DOMParser().parseFromString(xml, "image/svg+xml");
+          if (serialized.querySelector("parsererror")) throw failure();
+          const serializedElements = Array.from(serialized.querySelectorAll("*"));
+          if (serializedElements.some((node) => Array.from(node.attributes).some((attribute) => ["href", "src"].includes(attribute.localName) && /^(?:https?:|blob:)/i.test(attribute.value.trim())))) throw failure();
+          const ids = new Set(Array.from(serialized.querySelectorAll("[id]")).map((node) => node.id));
+          const references = [...xml.matchAll(/url\(['"]?(#[^)'"\s]+)['"]?\)/g)].map((match) => match[1]);
+          references.push(...serializedElements.flatMap((node) => Array.from(node.attributes).filter((attribute) => (attribute.name === "href" || attribute.name.endsWith(":href")) && attribute.value.startsWith("#")).map((attribute) => attribute.value)));
+          if (references.some((reference) => !ids.has(decodeURIComponent(reference.slice(1))))) throw failure();
+          if (scale < 1) {
+            serialized.documentElement.setAttribute("width", String(canvas.width));
+            serialized.documentElement.setAttribute("height", String(canvas.height));
+          }
+          const rendered = await image(scale < 1 ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new win.XMLSerializer().serializeToString(serialized)) : svgUrl);
+          context.drawImage(rendered, 0, 0, canvas.width, canvas.height);
+        }
+        const src = canvas.toDataURL("image/png");
+        const bytes = imageDataUrlBytes(src);
+        if (detectImageMime(bytes) !== "image/png" || bytes.byteLength > MAX_IMAGE_BYTES) throw failure();
+        graphics.set(owner, { type: "image", isGraphic: true, src, alt, caption, captionFormat: "text" });
+      }
+      for (const owner of owners) {
+        if (Date.now() >= deadline) throw imageDataError("IMAGE_TIMEOUT");
+        if (excluded(owner, owner, selectors)) continue;
+        const doc = owner.ownerDocument;
+        if (doc.fonts?.ready) await bounded(doc.fonts.ready);
+        const captionNode = owner.tagName === "FIGURE" ? Array.from(owner.querySelectorAll("figcaption")).find((node) => node.closest("figure") === owner) : null;
+        const caption = captionNode ? visibleText(captionNode, selectors, true) : "";
+        const label = graphicLabel(owner);
+        const text = visibleText(owner, selectors);
+        const alt = [label && label !== text && label !== caption ? label : "", text].filter(Boolean).join("\n");
+        try {
+          await captureOwner(owner, caption, alt);
+        } catch (error) {
+          if (controller.signal.aborted || error?.code === "IMAGE_TIMEOUT") throw imageDataError("IMAGE_TIMEOUT");
+          const description = [caption, alt].filter(Boolean).join("\n");
+          const reference = unavailableGraphicReference(owner, roots, description, Boolean(description));
+          if (reference) graphics.set(owner, reference);
+        }
+      }
+      return result;
+    } finally {
+      win.clearTimeout(timer);
+    }
+  }
+
+  // scripts/extraction/extractor/filters.js
+  var LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="listbox"],[role="tablist"],[role="menu"])[aria-labelledby]';
+  function semanticClassNames(element) {
+    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name)).join(" ").toLowerCase();
+  }
+  var PROSE_LAYOUT_ROLES = /* @__PURE__ */ new Set(["share", "social", "related", "toolbar", "toc", "byline", "sidebar", "subscribe"]);
+  var PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|promotion|widget|banner|rail|box|cta|panel|prompt|signup)(?:$|[-_])/;
+  var PROSE_INTERFACE_REGIONS = INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[role~="banner"]';
+  var PROSE_BOUNDARY = PROSE_INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"]';
+  var READING_LANDMARK = 'article,[role~="article"],[itemprop~="articleBody"],main,[role~="main"]';
+  function hasVisibleReadingBarrier(win, batch) {
+    if (batch?.hasReadingBarrier !== void 0) return batch.hasReadingBarrier;
+    const blocked = Array.from(win.document.querySelectorAll(
+      '[aria-modal="true"],[class*="paywall-modal" i],[data-testid*="paywall" i],[class*="payment-wall" i]'
+    )).some((node) => {
+      const rect = node.getBoundingClientRect();
+      const style = safeGetComputedStyle(win, node);
+      return rect.height > 1 && rect.width > 1 && style?.visibility !== "hidden" && style?.display !== "none" && (node.getAttribute("aria-modal") === "true" || !!node.querySelector("a[href],button,form"));
+    });
+    if (batch) batch.hasReadingBarrier = blocked;
+    return blocked;
+  }
+  function isReadingBoxVisible(win, element) {
+    if (element.closest(PROSE_BOUNDARY)) return false;
+    const bounds = element.getBoundingClientRect();
+    if (bounds.width <= 1 || bounds.height <= 1) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = safeGetComputedStyle(win, node);
+      if (style?.display === "none" || style?.visibility === "hidden" || style?.opacity === "0" || style?.contentVisibility === "hidden") return false;
+      if (node !== element && /^(?:hidden|clip)$/.test(style?.overflowY || "")) {
+        const outer = node.getBoundingClientRect();
+        if (bounds.top < outer.top || bounds.bottom > outer.bottom + 1) return false;
+      }
+    }
+    return true;
+  }
+  function isVisibleArticleProse(win, element, readingRoots, batch) {
+    return element.matches("p.paywall") && readingRoots.some((root) => root.contains(element)) && !!element.closest('article,[itemprop~="articleBody"],[role~="article"]') && !element.querySelector('button,input,[role~="button"]') && isReadingBoxVisible(win, element) && !hasVisibleReadingBarrier(win, batch);
+  }
+  function substantialProse(scope) {
+    return Array.from(scope.querySelectorAll("p")).filter((paragraph) => {
+      const length = (paragraph.textContent || "").trim().length;
+      if (length < 60 || paragraph.closest(PROSE_INTERFACE_REGIONS)) return false;
+      const linked = Array.from(paragraph.querySelectorAll("a[href]")).reduce((sum, link) => sum + (link.textContent || "").trim().length, 0);
+      return length - linked >= length * 0.7;
+    });
+  }
+  function ownsPublicationFlow(region, readingRoots, batch) {
+    const cache2 = batch ? batch.publicationFlowOwners ??= /* @__PURE__ */ new WeakMap() : null;
+    if (cache2?.has(region)) return cache2.get(region);
+    const selected = readingRoots.find((root) => root.contains(region) || region.contains(root));
+    const scope = selected?.closest(READING_LANDMARK);
+    const landmark = scope?.closest('main,[role~="main"]') || scope;
+    const confirmed = isEditorialOwner(scope) ? scope : landmark && Array.from(landmark.querySelectorAll("h1")).some(isDocumentHeadline) ? landmark : null;
+    const paragraphs = confirmed ? substantialProse(confirmed) : [];
+    const owned = paragraphs.filter((paragraph) => region.contains(paragraph));
+    const result = owned.length >= 3 && owned.length >= paragraphs.length * 0.7 ? owned : null;
+    cache2?.set(region, result);
+    return result;
+  }
+  function isPublicationLayoutRole(win, region, role, readingRoots, batch) {
+    if (!PROSE_LAYOUT_ROLES.has(role) || !region.matches('article,main,section,div,[role~="article"],[role~="main"]') || region.closest(PROSE_BOUNDARY) || region.matches(DOCUMENT_CONTENTS) || role === "byline" && !region.matches('article,[role~="article"]')) return false;
+    const roleToken = new RegExp("(?:^|[-_])" + role + "(?:$|[-_])");
+    const labels = [region.id.toLowerCase(), ...semanticClassNames(region).split(/\s+/)].filter((label) => roleToken.test(label));
+    if (!labels.length || labels.some((label) => label === role || PROSE_PANEL_LABEL.test(label))) return false;
+    const owned = ownsPublicationFlow(region, readingRoots, batch);
+    if (!owned) return false;
+    if (role !== "subscribe") return true;
+    const cache2 = batch ? batch.publicPublicationContent ??= /* @__PURE__ */ new WeakMap() : null;
+    if (cache2?.has(region)) return cache2.get(region);
+    const visible = !hasVisibleReadingBarrier(win, batch) && !region.querySelector('form,button,input,[role~="button"]') && owned.every((paragraph) => isReadingBoxVisible(win, paragraph));
+    cache2?.set(region, visible);
+    return visible;
+  }
+  function isCaptionedReadingWidget(win, region, readingRoots, batch) {
+    const cache2 = batch ? batch.captionedReadingWidgets ??= /* @__PURE__ */ new WeakMap() : null;
+    if (cache2?.has(region)) return cache2.get(region);
+    const root = readingRoots.find((node) => node !== region && node.contains(region) && !node.matches("body,html") && node.querySelector("p"));
+    const image = root && !region.closest(PROSE_BOUNDARY + ",a[href]") && !region.querySelector('a[href],figure,article,form,button,input,[role~="button"],video,audio,iframe') && region.querySelector("img");
+    const caption = image && findWrappedImageCaption(image);
+    const result = !!(caption && region.contains(caption) && !hasVisibleReadingBarrier(win, batch) && isReadingBoxVisible(win, image) && isReadingBoxVisible(win, caption));
+    cache2?.set(region, result);
+    return result;
+  }
+  function readControlLabelIds(document2) {
+    const ids = /* @__PURE__ */ new Set();
+    for (const control of document2.querySelectorAll(LABELLED_CONTROLS)) {
+      for (const id of control.getAttribute("aria-labelledby").trim().split(/\s+/)) {
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }
+  function isInteractiveControlLabel(element, controlLabelIds = null) {
+    const label = element.closest("label,[id]");
+    if (!label) return false;
+    if (label.tagName === "LABEL" && label.getAttribute("for")) return true;
+    if (!label.id || !label.contains(element)) return false;
+    return (controlLabelIds ?? readControlLabelIds(element.ownerDocument)).has(label.id);
+  }
+  function compileClassExclusions(names) {
+    return names.map((name) => ({
+      name,
+      word: new RegExp(`\\b${name}\\b`),
+      role: new RegExp(`(?:^|[\\s_-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[\\s_-])`)
+    }));
+  }
+  function matchesNavigationPattern(text, patterns) {
+    for (const pattern of patterns) {
+      if (pattern.test(text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isIcon(element) {
+    if (element.closest("pre,code,math,mjx-container,.MathJax,.katex")) return false;
+    const tagName = element.tagName.toLowerCase();
+    if (tagName === "svg") return true;
+    const className = semanticClassNames(element);
+    const id = (element.id || "").toLowerCase();
+    if (/(?:^|[\s_-])(?:icon|fa|fas|far|fab)(?:$|[\s_-])/.test(className) || /(?:^|[\s_-])icon(?:$|[\s_-])/.test(id)) {
+      return true;
+    }
+    if (tagName === "span" || tagName === "i" || tagName === "em" || tagName === "sup") {
+      const text = (element.textContent || "").trim();
+      if (text.length <= 3 && /[←→↑↓↗↘◀▶▲▼↩]/.test(text)) {
+        return true;
+      }
+      if (tagName === "sup" && text.toLowerCase().includes("open these")) {
+        return true;
+      }
+    }
+    if (tagName === "img") {
+      const imgElement = (
+        /** @type {HTMLImageElement} */
+        element
+      );
+      const alt = (imgElement.alt || "").trim();
+      const src = (imgElement.src || "").toLowerCase();
+      if (alt === "↩" || /[←→↑↓↗↘↩]/.test(alt) || src.includes("emoji") && alt.includes("arrow")) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isWidget(win, element) {
+    const style = safeGetComputedStyle(win, element);
+    if (!style) return false;
+    const position = style.position;
+    if (position !== "fixed" && position !== "absolute") return false;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 400 || rect.height > 400) return false;
+    const paragraphs = element.querySelectorAll("p");
+    if (paragraphs.length > 2) return false;
+    return true;
+  }
+  function isNavigationParagraph(text, navPatternsStartsWith, paywallPatterns) {
+    const textTrimmed = text.trim();
+    const textLength = textTrimmed.length;
+    if (textLength > 200) {
+      return false;
+    }
+    const linkCount = (textTrimmed.match(/<a\s+/gi) || []).length;
+    const textWithoutLinks = textTrimmed.replace(/<[^>]+>/g, "").trim();
+    const linkDensity = textWithoutLinks.length > 0 ? linkCount / (textWithoutLinks.length / 50) : linkCount;
+    if (linkCount >= 2 && textLength < 100) {
+      return true;
+    }
+    if (navPatternsStartsWith.some((pattern) => pattern.test(textTrimmed))) {
+      return true;
+    }
+    const textLower = text.toLowerCase();
+    if (paywallPatterns.some((pattern) => textLower.includes(pattern.toLowerCase()))) {
+      return true;
+    }
+    return false;
+  }
+  function isSubscriptionFormContent(element) {
+    const form = element.closest("form");
+    if (!form) return false;
+    const emailFields = Array.from(form.querySelectorAll("input")).filter((input) => (input.getAttribute("type") || "").toLowerCase() === "email" || (input.getAttribute("name") || "").toLowerCase() === "email" || /^e-?mail(?: address)?$/i.test((input.getAttribute("aria-label") || "").trim()) || (input.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("email"));
+    if (!emailFields.length) return false;
+    const labels = [form.getAttribute("aria-label") || ""];
+    for (const id of (form.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+      if (id) labels.push(form.ownerDocument.getElementById(id)?.textContent || "");
+    }
+    const subscription = (label) => /\b(?:sign[\s-]*up|subscribe|subscription)\b/i.test(label);
+    const actions = Array.from(form.querySelectorAll('button,input[type="submit"],input[type="button"],[role="button"]'));
+    const subscriptionActions = actions.filter((action) => [
+      action.textContent || "",
+      action.getAttribute("aria-label") || "",
+      action.getAttribute("value") || "",
+      ...Array.from(action.querySelectorAll("*")).map((part) => part.textContent || "")
+    ].some(subscription));
+    if (!subscriptionActions.length && !labels.some(subscription)) return false;
+    for (const email of emailFields) {
+      for (const action of subscriptionActions.length ? subscriptionActions : actions) {
+        let component = email.parentElement;
+        while (component && component !== form && !component.contains(action)) component = component.parentElement;
+        if (!component || !component.contains(element)) continue;
+        if (component === form && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+  var PANEL_HEADING = "h2,h3,h4,h5,h6";
+  var FORM_CONTROL = 'button,input[type="submit"],[role="button"]';
+  var SUBSCRIBE_PROMPT = /^(?:subscribe|sign[\s-]*up)\b/i;
+  var SUBSCRIBE_PREFACE = /^(?:do you want more (?:stories|articles|posts) like this\?\s*(?:then\s*)?)$/i;
+  var NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletter|mailing list)\b/i;
+  var PANEL_PROMPT = /^(?:subscribe|sign[\s-]*up) (?:to|for) [^.!?:]{1,100}$/i;
+  var SUBSCRIPTION_PANEL = /^(?:newsletter|subscription)(?: (?:promotion|sign[\s-]*up|form))?$/i;
+  var PROTECTED_READING = 'article,main,[role~="article"],[role~="main"],[itemprop~="articleBody"],.instapaper_body,h1,table,pre,blockquote,math';
+  function isSingleChildBlock(element) {
+    return element?.matches("div,section") && element.childElementCount === 1 && element.textContent.trim() === element.firstElementChild.textContent.trim();
+  }
+  function findSignupBanner(sibling, linkedTargets) {
+    let figure = sibling;
+    while (isSingleChildBlock(figure)) {
+      if (linkedTargets.has(figure)) return null;
+      figure = figure.firstElementChild;
+    }
+    if (!figure?.matches("figure") || linkedTargets.has(figure) || figure.querySelector("figcaption") || figure.textContent.trim()) return null;
+    return Array.from(figure.querySelectorAll("img[alt]")).some((image) => /\b(?:promotional banner|newsletter (?:banner|sign[\s-]*up))\b/i.test(image.getAttribute("alt") || "")) ? figure : null;
+  }
+  function findPublisherFormRegions(root) {
+    const regions = /* @__PURE__ */ new Set();
+    const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
+    for (const link of Array.from(root.querySelectorAll('a[href="#"]'))) {
+      if (link.closest("p,blockquote,pre,figcaption") || linkedTargets.has(link)) continue;
+      const action = (link.getAttribute("class") || "").replace(/([a-z])([A-Z])/g, "$1 $2").split(/[\s_-]+/);
+      if (action.some((word) => /^(?:show|open|toggle)$/i.test(word)) && action.some((word) => /^comments?$/i.test(word))) regions.add(link);
+    }
+    for (const form of Array.from(root.querySelectorAll("form"))) {
+      const subscription = isSubscriptionFormContent(form);
+      const comment = form.querySelector('textarea[name="comment" i]') && form.querySelector(FORM_CONTROL) && form.querySelector('input[name="email" i],input[name="author" i]');
+      if (!subscription && !comment || form.querySelector(PROTECTED_READING) || form.closest("blockquote,pre")) continue;
+      regions.add(form);
+      for (let panel = form.parentElement; panel && panel !== root; panel = panel.parentElement) {
+        if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING) || panel.querySelectorAll("form").length !== 1) break;
+        const heading = Array.from(panel.querySelectorAll(PANEL_HEADING));
+        const label = (panel.getAttribute("aria-label") || "").trim();
+        const caption = panel.firstElementChild;
+        const isCommentPanel = comment && caption?.matches("p," + PANEL_HEADING) && /^(?:leave a (?:comment|reply)|post a comment)$/i.test(caption.textContent.trim()) && !Array.from(panel.childNodes).some((node) => node !== form && node !== caption && node.textContent?.trim());
+        const isSubscriptionPanel = subscription && (SUBSCRIPTION_PANEL.test(label) || heading.length === 1 && PANEL_PROMPT.test(heading[0].textContent.trim()) && compareDomOrder(heading[0], form) < 0 && !form.contains(heading[0]) && Array.from(panel.querySelectorAll("a[href]")).some((link) => /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim())));
+        if (!isCommentPanel && !isSubscriptionPanel) continue;
+        if (linkedTargets.has(panel) || heading.some((node) => linkedTargets.has(node))) break;
+        regions.add(panel);
+        if (label && isSubscriptionPanel) addPanelSkipControls(panel, label, regions);
+        break;
+      }
+    }
+    const paragraphs = root.matches("p") ? [root] : Array.from(root.querySelectorAll("p"));
+    for (const paragraph of paragraphs) {
+      if (paragraph.closest("blockquote,pre,figcaption,form") || linkedTargets.has(paragraph)) continue;
+      const actions = Array.from(paragraph.querySelectorAll("a[href]"));
+      const firstAction = actions[0]?.textContent.trim() || "";
+      const text = paragraph.textContent.trim().replace(/\s+/g, " ");
+      const firstIndex = text.indexOf(firstAction);
+      const isPublicationNote = actions.length === 1 && paragraph.closest("aside") && /\b(?:this (?:story|article)|in your inbox)\b/i.test(text) && /\bnewsletter\b/i.test(text);
+      if (!SUBSCRIBE_PROMPT.test(firstAction) || firstIndex !== 0 && !SUBSCRIBE_PREFACE.test(text.slice(0, firstIndex).trim()) && !isPublicationNote) continue;
+      if (!actions.every((action) => {
+        try {
+          const pathname = new URL(action.getAttribute("href"), action.baseURI).pathname;
+          return /(?:^|[/_-])(?:newsletters?|subscribers?|subscribe|subscriptions?|signup|sign-up)(?:$|[/_.-])/i.test(pathname);
+        } catch {
+          return false;
+        }
+      })) continue;
+      regions.add(paragraph);
+      for (let block = paragraph; block !== root; block = block.parentElement) {
+        for (const sibling of [block.previousElementSibling, block.nextElementSibling]) {
+          const banner = findSignupBanner(sibling, linkedTargets);
+          if (banner) regions.add(banner);
+        }
+        if (!isSingleChildBlock(block.parentElement) || linkedTargets.has(block.parentElement)) break;
+      }
+    }
+    for (const region of findPublisherWidgets(root, linkedTargets)) regions.add(region);
+    for (const region of findPublisherEngagement(root, linkedTargets)) regions.add(region);
+    return [...regions];
+  }
+  function findPublisherEngagement(root, linkedTargets) {
+    const regions = [];
+    const authoredContext = 'blockquote,pre,figure,figcaption,table,[role~="doc-appendix"]';
+    const ownsFragment = (element) => [...linkedTargets].some((target) => target && element.contains(target));
+    const normalize = (text) => (text || "").trim().replace(/\s+/g, " ");
+    const page = new URL(root.ownerDocument.URL);
+    const pagePath = page.pathname.replace(/\/$/, "");
+    for (const link of root.querySelectorAll('a[href]:is(.button,.btn,[role~="button"])')) {
+      if (!/^(?:leave a (?:comment|reply)|join the discussion)$/i.test(normalize(link.textContent)) || link.closest(authoredContext)) continue;
+      const row = link.parentElement;
+      if (row === root || !row?.matches("p,div") || row.childElementCount !== 1 || normalize(row.textContent) !== normalize(link.textContent) || ownsFragment(row)) continue;
+      const signup = row.previousElementSibling;
+      if (!signup || !Array.from(signup.classList).some((name) => /^(?:subscribe|subscription|newsletter)[-_](?:widget|banner|panel|signup)$/i.test(name)) || !Array.from(signup.querySelectorAll('a,button,[role~="button"]')).some((control) => SUBSCRIBE_PROMPT.test(normalize(control.textContent || control.getAttribute("aria-label"))))) continue;
+      try {
+        const target = new URL(link.getAttribute("href"), link.baseURI);
+        if (target.origin === page.origin && [`${pagePath}/comments`, `${pagePath}/discussion`].includes(target.pathname.replace(/\/$/, ""))) regions.push(row);
+      } catch {
+      }
+    }
+    const actions = 'a,button,[role~="button"]';
+    const countLabel = new RegExp("^\\p{N}[\\p{N}.,\\s]*\\s+(likes?|reactions?|shares?|reposts?|restacks?|comments?)$", "iu");
+    const protectedRegion = `${PROTECTED_READING},${authoredContext},h2,h3,h4,h5,h6`;
+    for (const control of root.querySelectorAll('a:not([href]),button,[role~="button"]')) {
+      if (!countLabel.test(normalize(control.textContent)) || control.closest(`p,${authoredContext}`)) continue;
+      for (let panel = control.parentElement; panel && panel !== root; panel = panel.parentElement) {
+        if (panel.matches(protectedRegion) || panel.querySelector(protectedRegion + ",p,ul,ol,dl") || ownsFragment(panel)) break;
+        const controls2 = Array.from(panel.querySelectorAll(actions));
+        const labels = controls2.map((node) => normalize(node.textContent).match(countLabel)?.[1]?.toLowerCase().replace(/s$/, ""));
+        if (controls2.length > 5 || labels.some((label) => !label)) break;
+        if (new Set(labels).size < 2) continue;
+        if (!controls2.some((node, index) => {
+          if (!node.hasAttribute("href")) return false;
+          try {
+            const parts = new URL(node.getAttribute("href"), node.baseURI).pathname.split("/").filter(Boolean);
+            return parts.at(-1)?.toLowerCase().replace(/s$/, "") === labels[index];
+          } catch {
+            return false;
+          }
+        })) continue;
+        const textOnly = panel.cloneNode(true);
+        textOnly.querySelectorAll(actions).forEach((node) => node.remove());
+        if (/[\p{L}\p{N}]/u.test(textOnly.textContent || "")) break;
+        for (let wrapper = panel; wrapper && wrapper !== root; wrapper = wrapper.parentElement) {
+          const preceding = wrapper.previousElementSibling;
+          if (preceding && Array.from(preceding.querySelectorAll("p")).filter((block) => normalize(block.textContent).length >= 60).length >= 2) {
+            regions.push(panel);
+            break;
+          }
+          if (normalize(wrapper.parentElement?.textContent) !== normalize(wrapper.textContent)) break;
+        }
+        break;
+      }
+    }
+    return regions;
+  }
+  function findPublisherWidgets(root, linkedTargets) {
+    const regions = [];
+    const ownsFragment = (element) => linkedTargets.has(element) || [...linkedTargets].some((target) => target && element.contains(target));
+    const normalize = (text) => (text || "").trim().replace(/\s+/g, " ");
+    for (const panel of root.querySelectorAll('[class~="cta-content"],[class~="cta-panel"],[data-component="newsletter-cta"]')) {
+      if (panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
+      const labels = Array.from(panel.querySelectorAll('a[href],button,[role="button"]'));
+      if (labels.some((action) => SUBSCRIBE_PROMPT.test(normalize(action.textContent || action.getAttribute("aria-label")))) && /\b(?:newsletter|mailing list)\b/i.test(normalize(panel.textContent))) regions.push(panel);
+    }
+    for (const link of root.querySelectorAll("a[href]")) {
+      if (!NEWSLETTER_INVITATION.test(normalize(link.textContent)) || link.closest("p,blockquote,pre,figure,figcaption,form")) continue;
+      for (let panel = link.parentElement; panel && panel !== root; panel = panel.parentElement) {
+        if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) break;
+        if (panel.querySelectorAll("a[href]").length !== 1) break;
+        const headings = Array.from(panel.querySelectorAll(PANEL_HEADING));
+        const descriptions = Array.from(panel.querySelectorAll("p"));
+        if (headings.length > 1 || descriptions.length > 1) break;
+        if (headings.length !== 1 || descriptions.length !== 1 || !NEWSLETTER_INVITATION.test(normalize(descriptions[0].textContent)) || panel.querySelector("img,picture,video,canvas,ul,ol,dl,form,input,textarea")) continue;
+        const labels = [headings[0], descriptions[0], link];
+        const walker = panel.ownerDocument.createTreeWalker(panel, panel.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+        let hasOtherText = false;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (normalize(node.textContent) && !labels.some((label) => label.contains(node))) {
+            hasOtherText = true;
+            break;
+          }
+        }
+        if (!hasOtherText) regions.push(panel);
+        break;
+      }
+    }
+    for (const counter of root.querySelectorAll("[data-view-count],[data-view-counter]")) {
+      if (counter.closest("p,blockquote,pre,figure,figcaption") || counter.querySelector(PROTECTED_READING) || ownsFragment(counter)) continue;
+      const count = normalize(counter.textContent);
+      if (new RegExp("^\\p{N}[\\p{N}.,\\s]*(?:(?:page\\s+)?views?)?$", "iu").test(count) && (counter.closest("[data-view-counter-url]") || /\bviews?\b/i.test(count + " " + counter.getAttribute("aria-label")))) {
+        regions.push(counter);
+      }
+    }
+    regions.push(...findSearchPreviewLists(root, ownsFragment));
+    regions.push(...findPublicationToolPanels(root));
+    regions.push(...findPublisherFundingLinks(root, ownsFragment));
+    regions.push(...findPublisherFundingControls(root, ownsFragment));
+    const headline = Array.from(root.querySelectorAll("h1")).find(isDocumentHeadline);
+    if (!headline) return regions;
+    const categoryLinks = [...root.querySelectorAll('a[href][rel~="category"]')];
+    if (categoryLinks.length) {
+      const bodyStart = [...root.querySelectorAll("p,blockquote,pre")].find((block) => compareDomOrder(headline, block) < 0 && normalize(block.textContent));
+      if (bodyStart) {
+        const groups = new Set(categoryLinks.map((link) => link.closest("li")).filter(Boolean));
+        for (const group of groups) {
+          if (!root.contains(group) || compareDomOrder(group, bodyStart) >= 0 || ownsFragment(group) || group.matches(PROTECTED_READING) || group.querySelector(PROTECTED_READING + ",img,video,picture,input,button,time")) continue;
+          const links = [...group.querySelectorAll("a[href]")];
+          if (!links.every((link) => link.matches('[rel~="category"]') && !getDocumentFragmentTarget(link))) continue;
+          const walker = group.ownerDocument.createTreeWalker(group, group.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+          let hasProse = false;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (/[\p{L}\p{N}]/u.test(node.textContent || "") && !node.parentElement?.closest("a[href]")) {
+              hasProse = true;
+              break;
+            }
+          }
+          if (!hasProse) regions.push(group);
+        }
+      }
+    }
+    const topic = headline.previousElementSibling;
+    const topicalLabel = topic && Array.from(topic.classList).some((name) => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
+    for (const link of root.querySelectorAll("a[href]")) {
+      if (compareDomOrder(link, headline) >= 0 || link.closest("p,blockquote,pre,figure,figcaption") || ownsFragment(link)) continue;
+      if (link.matches('[rel~="tag"]')) {
+        regions.push(link);
+        continue;
+      }
+      const linkedTopic = topicalLabel && topic.contains(link) && !ownsFragment(topic) && (link === topic || topic.querySelectorAll("a[href]").length === 1) && normalize(topic.textContent) === normalize(link.textContent) && !topic.querySelector("img,picture,video,audio");
+      const bracketed = /^\[\s*[^\[\]]+\s*\]$/.test(normalize(link.textContent));
+      if (!linkedTopic && !bracketed) continue;
+      try {
+        const href = new URL(link.getAttribute("href"), link.baseURI);
+        if (href.origin !== new URL(root.ownerDocument.URL).origin) continue;
+        if (linkedTopic && /\/(?:tag|tags|category|topic|topics)\//i.test(href.pathname)) regions.push(topic);
+        if (bracketed && /(?:^|\/)search\/?$/i.test(href.pathname) && href.search) regions.push(link);
+      } catch {
+      }
+    }
+    return regions;
+  }
+  function findPublicationToolPanels(root) {
+    const panels = [];
+    const citationAction = /\bcite this (?:entry|article|page|paper|publication)\b/i;
+    const formatAction = /\b(?:pdf|print) (?:version|copy) of this (?:entry|article|page|paper|publication)\b/i;
+    const references = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"],[role~="doc-noteref"][href*="#"]'), getDocumentFragmentTarget);
+    for (const heading of root.querySelectorAll(PANEL_HEADING)) {
+      if (!/^(?:academic|citation|publication|article|entry) tools$/i.test(heading.textContent.trim())) continue;
+      const panel = heading.parentElement;
+      if (panel === root || panel.childElementCount !== 2 || panel.firstElementChild !== heading || panel.closest('[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-appendix"]') || references.some((target) => target && panel.contains(target))) continue;
+      const wrapper = panel.lastElementChild;
+      const table = wrapper.matches("table") ? wrapper : wrapper.firstElementChild;
+      if (!table?.matches("table") || wrapper.textContent.trim() !== table.textContent.trim() || table.querySelector("th,thead,caption")) continue;
+      const rows = Array.from(
+        /** @type {HTMLTableElement} */
+        table.rows
+      );
+      if (rows.length < 2 || !rows.every((row) => row.cells.length === 2 && !row.cells[0].textContent.trim() && row.cells[0].querySelector("img,svg") && row.cells[1].querySelector("a[href]"))) continue;
+      const labels = Array.from(table.querySelectorAll("a[href]"), (link) => link.textContent.trim());
+      if (labels.some((label) => citationAction.test(label)) && labels.some((label) => formatAction.test(label))) panels.push(panel);
+    }
+    return panels;
+  }
+  function findPublisherFundingControls(root, ownsFragment) {
+    const regions = /* @__PURE__ */ new Set();
+    const controlLabels = (control) => [control.textContent, control.getAttribute("aria-label"), control.getAttribute("value")].map((label) => (label || "").trim());
+    const fundingAction = /^(?:donate|make a donation|give now)(?:\s+(?:now|today|monthly|annually))?$/i;
+    const currencyAmount = new RegExp("(?:\\p{Sc}\\s*\\p{N}|\\p{N}[\\p{N}.,\\s]*\\p{Sc})", "u");
+    for (const control of root.querySelectorAll(FORM_CONTROL)) {
+      if (!controlLabels(control).some((label) => fundingAction.test(label)) || control.closest('pre,blockquote,figure,[role~="doc-appendix"]')) continue;
+      const panel = control.closest('form,section,aside,[role~="region"],.cta-panel');
+      if (!panel || panel === root || !root.contains(panel) || regions.has(panel) || ownsFragment(panel) || panel.querySelector(PROTECTED_READING) || panel.textContent.replace(/\s+/g, " ").trim().length > 1200) continue;
+      const presetAmounts = Array.from(panel.querySelectorAll(FORM_CONTROL)).filter((option) => controlLabels(option).some((label) => currencyAmount.test(label)));
+      const amountInput = panel.querySelector('input[type="number"],input[name*="amount" i]');
+      if (presetAmounts.length >= 2 || presetAmounts.length === 1 && amountInput) regions.add(panel);
+    }
+    return [...regions];
+  }
+  function findCompactFundingPanel(root, link, ownsFragment) {
+    const label = link.textContent.trim().replace(/\s+/g, " ");
+    if (!/^(?:donate(?: now)?|make a donation|give now|przekaż darowiznę|前往捐款|捐款支持)$/iu.test(label)) return null;
+    try {
+      const url = new URL(link.getAttribute("href"), link.baseURI);
+      const action = decodeURIComponent(url.pathname);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || !/(?:\/(?:give|giving|donate|donations?|darowizna)(?:\/|$)|(?:^|[\/_-])darowizn[aeę](?:[\/_-]|$)|\/civicrm\/contribute\/transact\/?$)/iu.test(action)) return null;
+    } catch {
+      return null;
+    }
+    const compact = (text) => (text || "").replace(/\s+/g, "");
+    const rootSize = compact(root.textContent).length;
+    for (let panel = link.parentElement; panel && panel !== root; panel = panel.parentElement) {
+      if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING + ",article,img,video,canvas,table,ul,ol,form,button,input") || ownsFragment(panel) || panel.querySelectorAll("a[href]").length !== 1) break;
+      const headings = Array.from(panel.querySelectorAll(PANEL_HEADING));
+      const descriptions = Array.from(panel.querySelectorAll("p"));
+      if (headings.length > 1 || descriptions.length > 2 || panel.querySelector("h1")) break;
+      const text = compact(panel.textContent);
+      if (text.length > 420 || rootSize - text.length < 420) break;
+      if (descriptions.length < (headings.length ? 1 : 2)) continue;
+      const parts = Array.from(panel.querySelectorAll(PANEL_HEADING + ",p,a[href]"));
+      if (text === compact(parts.map((part) => part.textContent).join(""))) return panel;
+    }
+    return null;
+  }
+  function findPublisherFundingLinks(root, ownsFragment) {
+    const regions = [];
+    for (const link of root.querySelectorAll("a[href]")) {
+      if (link.closest('p,blockquote,pre,figure,figcaption,li,table,[role~="doc-appendix"]') || ownsFragment(link)) continue;
+      const compactPanel = findCompactFundingPanel(root, link, ownsFragment);
+      if (compactPanel) {
+        regions.push(compactPanel);
+        continue;
+      }
+      const wrapper = link.parentElement;
+      if (!isSingleChildBlock(wrapper) || ownsFragment(wrapper) || link.querySelector("p,article,table,pre,blockquote")) continue;
+      const message = link.textContent.trim().replace(/\s+/g, " ");
+      if (!/\b(?:donat(?:e|ions?)|funding|fundraising|support)\b/i.test(message) || !/\b(?:please (?:read|help|consider|donate)|help (?:support|keep|fund)|needs? your support)\b/i.test(message)) continue;
+      try {
+        const destination = new URL(link.getAttribute("href"), link.baseURI);
+        if (/\/(?:giving|fundraising|donate|donations?)(?:\/|$)/i.test(destination.pathname)) regions.push(wrapper);
+      } catch {
+      }
+    }
+    const opening = Array.from(root.querySelectorAll("p")).find((paragraph) => paragraph.textContent.trim().length >= 80);
+    if (!opening) return regions;
+    for (const table of root.querySelectorAll("table")) {
+      if (table.contains(opening) || compareDomOrder(table, opening) >= 0 || ownsFragment(table) || table.querySelector("th,caption,thead,table")) continue;
+      const rows = (
+        /** @type {HTMLTableElement} */
+        table.rows
+      );
+      if (rows.length !== 1 || rows[0].cells.length !== 1 || !rows[0].cells[0].hasAttribute("bgcolor")) continue;
+      const links = table.querySelectorAll("a[href]");
+      const message = table.textContent.trim().replace(/\s+/g, " ");
+      if (links.length !== 1 || message.length > 200 || !/\b(?:get funded|(?:receive|secure|apply for) funding)\b/i.test(message)) continue;
+      try {
+        const destination = new URL(links[0].getAttribute("href"), links[0].baseURI);
+        if (/^https?:$/.test(destination.protocol) && destination.origin !== new URL(root.ownerDocument.URL).origin && /\/(?:apply|application)(?:[./-]|$)/i.test(destination.pathname)) regions.push(table);
+      } catch {
+      }
+    }
+    return regions;
+  }
+  function findSearchPreviewLists(root, ownsFragment) {
+    const boundary = 'section,[role~="region"]';
+    const searchField = 'input[type="search"],[role~="searchbox"]';
+    const controls2 = 'button[aria-pressed],[role~="tab"][aria-selected]';
+    const protectedList = 'blockquote,pre,figcaption,[role~="doc-bibliography"],[role~="doc-endnotes"]';
+    const regions = new Set(Array.from(root.querySelectorAll(searchField), (input) => input.closest(boundary)).filter((region) => region && root.contains(region)));
+    const containingRegion = root.closest(boundary);
+    if (containingRegion && Array.from(containingRegion.querySelectorAll(searchField)).some((input) => input.closest(boundary) === containingRegion)) regions.add(containingRegion);
+    const lists = [];
+    for (const region of regions) {
+      for (const list of region.querySelectorAll("ul,ol")) {
+        if (list.closest(boundary) !== region || list.closest(protectedList) || ownsFragment(list)) continue;
+        const rows = Array.from(list.children).filter((child) => child.matches("li"));
+        const previewRows = rows.filter((row) => row.querySelector(controls2));
+        if (previewRows.length < 3) continue;
+        const links = previewRows.map((row) => Array.from(row.querySelectorAll("a[href]")).find((link) => link.closest("li") === row && link.textContent?.trim() && !getDocumentFragmentTarget(link)));
+        if (links.some((link) => !link) || new Set(links.map((link) => link.href)).size < 3) continue;
+        if (rows.some((row) => (row.firstElementChild || row.textContent?.trim()) && !previewRows.includes(row) && (!row.querySelector('button,[role~="button"]') || row.querySelector("a[href],p,figure")))) continue;
+        if (previewRows.some((row, index) => Array.from(row.querySelectorAll("p,blockquote,pre,table,figcaption")).some((block) => !links[index].contains(block) && block.textContent?.trim()))) continue;
+        lists.push(list);
+      }
+    }
+    return lists;
+  }
+  function addPanelSkipControls(panel, label, regions) {
+    const wrapper = panel.closest("figure,section");
+    if (!wrapper) return;
+    const normalize = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
+    const after = "after " + normalize(label);
+    for (const link of Array.from(wrapper.querySelectorAll('a[href*="#"]'))) {
+      if (!/^skip\b/i.test(link.textContent.trim()) || compareDomOrder(link, panel) >= 0) continue;
+      const target = getDocumentFragmentTarget(link);
+      if (wrapper.contains(target) && compareDomOrder(panel, target) < 0 && target.matches('[role~="note"]') && normalize(target.getAttribute("aria-label") || target.textContent || "") === after) {
+        regions.add(link);
+        regions.add(target);
+      }
+    }
+  }
+  function findIndexDestinations(document2, readingRoots) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const link of document2.querySelectorAll('a[href*="#"]')) {
+      const group = link.closest('ul,ol,nav,[role~="navigation"],' + DOCUMENT_CONTENTS);
+      if (!group) continue;
+      const target = getDocumentFragmentTarget(link);
+      if (!target || group.contains(target) || !isReadingOwned(target, readingRoots)) continue;
+      if (!groups.has(group)) groups.set(group, /* @__PURE__ */ new Set());
+      groups.get(group).add(target);
+    }
+    const owners = /* @__PURE__ */ new Map();
+    for (const [group, targets] of groups) {
+      if (targets.size < 2) continue;
+      for (const target of targets) {
+        if (!owners.has(target)) owners.set(target, []);
+        owners.get(target).push(group);
+      }
+    }
+    return owners;
+  }
+  function isExcluded(win, element, constants, readingRoots = [], tocRoots = [], selectedIllustration = false, batch = null) {
+    const {
+      EXCLUDED_CLASSES: EXCLUDED_CLASSES2,
+      PAYWALL_CLASSES: PAYWALL_CLASSES2,
+      NAV_PATTERNS_CONTAINS,
+      COURSE_AD_PATTERNS: COURSE_AD_PATTERNS2
+    } = constants;
+    const tagName = element.tagName.toLowerCase();
+    const className = semanticClassNames(element);
+    const id = (element.id || "").toLowerCase();
+    const isSemanticContainer = tagName === "article" || tagName === "main" || isNewsletterEdition(element);
+    const isImageOrFigure = tagName === "img" || tagName === "figure";
+    const readingOwned = isReadingOwned(element, readingRoots);
+    const authoredHeading = readingOwned && /^h[1-6]$/.test(tagName);
+    const selectedFlows = readingRoots.filter((root) => root.contains(element) && root.querySelector("p,pre,table,blockquote"));
+    const articleOwner = element.closest('article,[role~="article"]');
+    const layoutRoles = [
+      "nav",
+      "navigation",
+      "menu",
+      "sidebar",
+      "related",
+      "social",
+      "share",
+      "header",
+      "newsletter",
+      "subscribe",
+      "comment",
+      "comments"
+    ];
+    const panelLabel = /(?:^|[\s_-])(?:widget|banner|rail|box|cta|panel|prompt|promotion|signup)(?:$|[\s_-])/;
+    const strongAdRole = (node) => {
+      if (!batch) return shouldSkipStronglyExcluded(node, readingRoots);
+      if (!batch.adRoles.has(node)) batch.adRoles.set(node, shouldSkipStronglyExcluded(node, readingRoots));
+      return batch.adRoles.get(node);
+    };
+    const hasAuthoredAnchor = (node) => isReadingOwned(node, readingRoots) && (node.matches("h1,h2,h3,h4,h5,h6") || node.matches("section") && node.querySelector(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6"));
+    const ownsContentsHeading = (node) => {
+      if (!node.matches("div,section,h2,h3,h4,h5,h6")) return false;
+      const heading = node.matches("div,section") ? node.firstElementChild : node;
+      if (!heading?.matches("h2,h3,h4,h5,h6")) return false;
+      const headings = batch ? batch.contentsHeadings ??= new Set(readingRoots.flatMap(findContentsHeadings)) : new Set(readingRoots.flatMap(findContentsHeadings));
+      return headings.has(heading);
+    };
+    const ownsContentsDestination = (node) => {
+      if (node.matches(DOCUMENT_CONTENTS + ',nav,[role~="navigation"]') || !isReadingOwned(node, readingRoots) || !node.querySelector("p,pre,figure,table,blockquote,ol,ul")) return false;
+      const destinations = batch ? batch.indexDestinations ??= findIndexDestinations(node.ownerDocument, readingRoots) : findIndexDestinations(node.ownerDocument, readingRoots);
+      const indexes = (section) => [section, ...section.querySelectorAll("[id]")].flatMap((target) => (destinations.get(target) || []).filter((index) => !section.contains(index)));
+      if (indexes(node).length) return true;
+      const sectionRoles = Array.from(node.classList).filter((name) => /^toc[-_]\w|[-_]toc$/i.test(name));
+      if (!node.id || !sectionRoles.length || !node.parentElement || node.querySelector('nav,[role~="navigation"],form,button') || [...node.children].filter((child) => child.matches("p") && child.textContent.trim().length >= 70).length < 2) return false;
+      const indexCounts = /* @__PURE__ */ new Map();
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || sibling.tagName !== node.tagName || !sectionRoles.some((role2) => sibling.classList.contains(role2))) continue;
+        for (const index of new Set(indexes(sibling))) {
+          const count = (indexCounts.get(index) || 0) + 1;
+          if (count >= 2) return true;
+          indexCounts.set(index, count);
+        }
+      }
+      return false;
+    };
+    const hasExactRole = (node, role2) => node.id.toLowerCase() === role2 || Array.from(node.classList).some((name) => name.toLowerCase() === role2);
+    if (element.closest(INTERFACE_REGIONS) || isPublisherLinkAction(element)) return true;
+    const control = element.closest('button,[role="button"],input,select,textarea');
+    if (control && !getAnnotationTarget(control)) {
+      const figure = element.closest("figure");
+      const authoredImage = tagName === "img" && readingOwned && control.matches('button,[role="button"]') && element.getAttribute("alt")?.trim() && figure?.contains(control) && !element.closest("figcaption") && Array.from(figure.querySelectorAll("figcaption")).some((caption) => caption.closest("figure") === figure && caption.textContent?.trim());
+      if (!authoredImage) return true;
+    }
+    const selectedMedia = readingRoots.some((root) => root.matches("figure,img,picture,svg,canvas") && (root === element || root.contains(element)));
+    const illustrationAside = selectedIllustration ? element.closest('aside,[role~="complementary"]') : null;
+    const selectedInline = readingRoots.some((root) => root.matches("p,span,div") && !root.querySelector("article,section,p,table,ul,ol,figure,form") && (root === element || root.contains(element)));
+    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+      const ancestorStyle = safeGetComputedStyle(win, ancestor);
+      if (ancestorStyle?.display === "none") return true;
+      if (["data-module", "data-component", "data-type"].some((attribute) => ["ad", "advertisement"].includes((ancestor.getAttribute(attribute) || "").toLowerCase()))) return true;
+    }
+    const style = safeGetComputedStyle(win, element);
+    if (!style) {
+      return false;
+    }
+    if (isImageOrFigure) {
+      if (style.display === "none" || style.visibility === "hidden") {
+        const hasLazySrc = element.hasAttribute("data-src") || element.hasAttribute("data-lazy-src") || element.hasAttribute("data-original") || element.hasAttribute("data-srcset");
+        if (hasLazySrc) return false;
+        if (tagName === "figure") {
+          const img = element.querySelector("img");
+          if (img && (img.hasAttribute("data-src") || img.hasAttribute("data-lazy-src"))) {
+            return false;
+          }
+        }
+        return true;
+      }
+    } else {
+      if (style.display === "none" || style.visibility === "hidden") {
+        return true;
+      }
+    }
+    if (isSubscriptionFormContent(element)) return true;
+    if (isInteractiveControlLabel(element, batch?.controlLabelIds)) return true;
+    if (tagName === "iframe") {
+      const iframeElement = (
+        /** @type {HTMLIFrameElement} */
+        element
+      );
+      try {
+        const hostname = new URL(iframeElement.src, element.ownerDocument.baseURI).hostname.toLowerCase();
+        const adHosts = ["doubleclick.net", "googleadservices.com", "pubmatic.com", "imasdk.googleapis.com"];
+        if (adHosts.some((host) => hostname === host || hostname.endsWith("." + host))) return true;
+      } catch (_) {
+      }
+    }
+    if (isIcon(element) && !getGraphicReadingOwner(element, readingRoots)) return true;
+    if (!readingOwned && (tagName === "aside" || element.getAttribute("role") === "complementary")) {
+      return true;
+    }
+    const text = element.textContent || "";
+    const textLower = text.toLowerCase();
+    const textTrimmed = text.trim();
+    if (!isSemanticContainer && element.querySelector && element.querySelector('input[type="email"]')) {
+      const hasNewsletterText = textLower.includes("newsletter") || textLower.includes("subscribe") || textLower.includes("signup");
+      if (hasNewsletterText) return true;
+      const isInNavArea = safeClosest(element, "nav, aside, .sidebar, footer, header") !== null;
+      if (isInNavArea) return true;
+    }
+    const adClasses = ["book-cta", "course-cta", "product-cta", "course-ad", "product-ad"];
+    if (adClasses.some((adClass) => className.includes(adClass) || id.includes(adClass))) {
+      return true;
+    }
+    const dataModule = (element.getAttribute("data-module") || "").toLowerCase();
+    const dataComponent = (element.getAttribute("data-component") || "").toLowerCase();
+    const dataType = (element.getAttribute("data-type") || "").toLowerCase();
+    if (dataModule === "ad" || dataModule === "advertisement" || dataComponent === "ad" || dataComponent === "advertisement" || dataType === "ad" || dataType === "advertisement") {
+      return true;
+    }
+    const dataOuter = ((element.getAttribute("data-widget") || "") + (element.getAttribute("data-embed") || "")).toLowerCase();
+    if (dataOuter.includes("google") || dataOuter.includes("facebook") || dataOuter.includes("twitter")) {
+      return true;
+    }
+    const hasPaywallLabel = PAYWALL_CLASSES2.some((paywallClass) => className.includes(paywallClass) || id.includes(paywallClass));
+    const publicProse = hasPaywallLabel && (isVisibleArticleProse(win, element, readingRoots, batch) || isPublicationLayoutRole(win, element, "subscribe", readingRoots, batch));
+    if (hasPaywallLabel && !publicProse) {
+      return true;
+    }
+    const pricePattern = /\$\s*\d{3,4}(\.\d{2})?/;
+    const hasPrice = pricePattern.test(text);
+    const isCourseAd = COURSE_AD_PATTERNS2.some((pattern) => textLower.includes(pattern));
+    if (!readingOwned && hasPrice && isCourseAd) {
+      return true;
+    }
+    const role = element.getAttribute("role") || "";
+    if (role === "tab" || safeClosest(element, '[role="tablist"]') !== null) {
+      return true;
+    }
+    if (!readingOwned && !isSemanticContainer && !isImageOrFigure) {
+      const isParagraphOrHeading = tagName === "p" || tagName.match(/^h[1-6]$/);
+      if (isParagraphOrHeading) {
+        if (textTrimmed.length < 200 && matchesNavigationPattern(text, NAV_PATTERNS_CONTAINS)) {
+          return true;
+        }
+      }
+    }
+    if (!readingOwned && !isSemanticContainer && (textLower.includes("sign up to our newsletter") || textLower.includes("newsletter") && textLower.includes("subscribe"))) {
+      return true;
+    }
+    if (!readingOwned && (textLower.includes("powered by salesforce") || textLower.includes("marketing cloud"))) {
+      return true;
+    }
+    const exclusionRules = batch?.exclusionRules ?? compileClassExclusions(EXCLUDED_CLASSES2);
+    for (const { name: excluded2, word: pattern } of exclusionRules) {
+      if (publicProse && (excluded2 === "paywall" || excluded2 === "subscribe")) continue;
+      if ((authoredHeading || selectedMedia || selectedInline) && ["header", "article-section-title"].includes(excluded2)) continue;
+      if (selectedMedia && excluded2 === "overlay") continue;
+      if (excluded2 === "ad" && !strongAdRole(element)) continue;
+      const exactPanelId = id === excluded2 && !(authoredHeading && Array.from(element.ownerDocument.querySelectorAll(DOCUMENT_CONTENTS)).some((contents) => Array.from(contents.querySelectorAll('a[href*="#"]')).some((link) => getDocumentFragmentTarget(link) === element)));
+      if ((pattern.test(className) || exactPanelId || pattern.test(id) && !hasAuthoredAnchor(element) || className === excluded2 || className.startsWith(excluded2 + "-") || className.endsWith("-" + excluded2)) && !isEditorialLayoutLabel(element, element, excluded2) && !(excluded2 === "toc" && ownsContentsDestination(element)) && !(excluded2.startsWith("related") && ownsContentsHeading(element)) && !(excluded2 === "sidebar" && isReferencedReadingAside(element, readingRoots, tocRoots))) {
+        if (excluded2 === "widget" && isCaptionedReadingWidget(win, element, readingRoots, batch)) continue;
+        return true;
+      }
+    }
+    if (!isSemanticContainer) {
+      let parent = element.parentElement;
+      let iterations = 0;
+      const maxIterations = 50;
+      while (parent && parent !== element.ownerDocument.body && iterations < maxIterations) {
+        iterations++;
+        const parentClass = semanticClassNames(parent);
+        const parentId = (parent.id || "").toLowerCase();
+        const parentTag = parent.tagName.toLowerCase();
+        if (parentTag === "nav" || parentTag === "footer" || parent.getAttribute("role") === "navigation") return true;
+        if (exclusionRules.some(({ name: excluded2, role: role2 }) => {
+          if ((authoredHeading || selectedMedia || selectedInline) && ["header", "article-section-title"].includes(excluded2)) return false;
+          if (selectedMedia && excluded2 === "overlay") return false;
+          if (excluded2 === "sidebar" && illustrationAside && parent.contains(illustrationAside)) return false;
+          if (excluded2 === "ad" && !strongAdRole(parent)) return false;
+          if (excluded2 === "next" || excluded2 === "prev" || excluded2 === "previous") {
+            return parentClass.split(/\s+/).includes(excluded2) || parentId === excluded2;
+          }
+          const matchingRole = role2.test(parentClass) || parentId === excluded2 || role2.test(parentId) && !hasAuthoredAnchor(parent);
+          if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2 === "toc" && ownsContentsDestination(parent) || excluded2.startsWith("related") && ownsContentsHeading(parent) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
+          if (excluded2 === "widget" && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+          if (isPublicationLayoutRole(win, parent, excluded2, readingRoots, batch)) {
+            return excluded2 === "subscribe" && !isReadingBoxVisible(win, element);
+          }
+          if (excluded2 === "overlay" && !parent.matches('aside,dialog,[role~="dialog"],[aria-modal="true"],[inert]') && selectedFlows.some((root) => parent.contains(root)) && Array.from(parent.querySelectorAll('h1,[itemprop~="headline"]')).some(isDocumentHeadline)) return false;
+          if (excluded2 === "widget" && articleOwner && !parent.matches('aside,[role~="complementary"],form,[inert]') && selectedFlows.some((root) => articleOwner.contains(root))) {
+            const bodyWrapper = articleOwner.contains(parent) && /(?:^|\s)widget[-_]+(?:body|content)(?:$|\s)/.test(parentClass) && !panelLabel.test(parentClass.replace(/(?:^|\s)widget[-_]+(?:body|content)(?=$|\s)/g, " ")) && selectedFlows.some((root) => root !== parent && parent.contains(root));
+            const articleWrapper = parent.childElementCount === 1 && parent.firstElementChild === articleOwner && (articleOwner.querySelector("h1") || selectedFlows.some((root) => root.querySelectorAll("p").length >= 4 && root.textContent.trim().length >= 450));
+            if (bodyWrapper || articleWrapper) return false;
+          }
+          const wrapsSelectedFlow = layoutRoles.includes(excluded2) && !hasExactRole(parent, excluded2) && !panelLabel.test(parentClass + " " + parentId) && !parent.matches('aside,header,form,[role~="complementary"],[role~="banner"],[inert]') && selectedFlows.some((root) => root !== parent && parent.contains(root));
+          return !wrapsSelectedFlow;
+        })) return true;
+        const isClearAd = strongAdRole(parent);
+        if (isClearAd || parentTag === "aside" && parent !== illustrationAside && !isReadingOwned(parent, readingRoots) && !isArticleContentFigure(win, element)) {
+          return true;
+        }
+        parent = parent.parentElement;
+      }
+    }
+    return false;
+  }
+  function shouldSkipStronglyExcluded(element, readingRoots = []) {
+    const className = semanticClassNames(element);
+    const id = (element.id || "").toLowerCase();
+    const labels = [id, ...className.split(/\s+/)];
+    const adLabel = /(?:^|[-_])(?:ads|advertisement|sponsor|sponsored|(?:paid|partner|promo)[-_]ad)(?:$|[-_])|^ad(?:$|[-_])/;
+    if (labels.some((label) => adLabel.test(label))) return true;
+    if (!labels.some((label) => /\bad\b/.test(label))) return false;
+    const boundary = 'aside,form,button,nav,[role~="complementary"],[role~="navigation"],[hidden],[inert]';
+    if (element.closest(boundary)) return true;
+    const paragraphs = (node) => Array.from(node.querySelectorAll("p")).filter((paragraph) => !paragraph.closest(boundary) && (paragraph.textContent || "").trim().length >= 60);
+    const prose = paragraphs(element);
+    return prose.length < 2 || !readingRoots.some((root) => root === element || root.contains(element) && paragraphs(root).filter((paragraph) => !element.contains(paragraph)).length <= 1);
+  }
+
+  // scripts/extraction/extractor/spa.js
+  var ARTICLE_OWNER = 'article, [role="article"]';
+  var BUSY_REGION = '[aria-busy="true"]';
+  var STATIC_DATA_SCRIPT_TYPES = /* @__PURE__ */ new Set(["application/json", "application/ld+json"]);
+  var ANCILLARY_CONTENT = 'nav, aside, header, footer, form, dialog, [role="navigation"], [hidden], [inert]';
+  var HIDDEN_READING_CONTENT = `${ANCILLARY_CONTENT}, [aria-hidden="true"], details:not([open])`;
+  function hasPendingReadingLayout(owner) {
+    if (!owner || owner.closest(HIDDEN_READING_CONTENT)) return false;
+    const win = owner.ownerDocument.defaultView;
+    if (!win || owner.getBoundingClientRect().width === 0) return false;
+    const style = win.getComputedStyle(owner);
+    if (style.visibility !== "visible" || style.contentVisibility === "hidden") return false;
+    let paragraphs = 0;
+    let textLength = 0;
+    for (const paragraph of owner.querySelectorAll("p")) {
+      const text = paragraph.textContent?.trim();
+      if (!text || text.length < 32 || paragraph.closest(HIDDEN_READING_CONTENT)) continue;
+      if (isReadingBoxVisible(win, paragraph)) return false;
+      paragraphs++;
+      textLength += text.length;
+      if (paragraphs === 10) break;
+    }
+    return paragraphs >= 2 && textLength >= 100;
+  }
+  function hasCompleteStaticArticle(doc, article) {
+    if (!article || doc.readyState !== "complete" || isSpaPage(doc)) return false;
+    if (doc.querySelector("iframe, frame, object, embed")) return false;
+    if (Array.from(doc.scripts).some((script) => !STATIC_DATA_SCRIPT_TYPES.has(script.type.trim().toLowerCase()))) return false;
+    if (!Array.from(article.querySelectorAll("p")).some((paragraph) => paragraph.textContent?.trim() && !paragraph.closest(ANCILLARY_CONTENT))) return false;
+    const elements = doc.getElementsByTagName("*");
+    for (const element of elements) {
+      if (element.getAttributeNames().some((name) => name.toLowerCase().startsWith("on"))) return false;
+    }
+    return true;
+  }
+  async function waitForContentLoad(doc, { layoutOnly = false } = {}) {
+    const MAX_WAIT_TIME = 5e3;
+    const CHECK_INTERVAL = 200;
+    const MIN_CONTENT_LENGTH = 500;
+    const SETTLE_DELAY = 300;
+    const contentSelectors = [
+      // Semantic HTML
+      '[role="main"]',
+      // Common content classes
+      ".article-content",
+      ".post-content",
+      ".entry-content",
+      "#content",
+      "#main-content",
+      "#article-content",
+      // SPA framework roots
+      "#root",
+      "#app",
+      "#__next",
+      "[data-reactroot]",
+      "[ng-app]",
+      "[data-vue-app]",
+      // Notion specific
+      ".notion-page-content",
+      ".notion-page",
+      // Generic patterns
+      '[class*="article"]',
+      '[class*="content"]'
+    ];
+    function hasContent() {
+      const article = doc.querySelector("article");
+      const main = doc.querySelector("main");
+      if (article && (article.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
+        return true;
+      }
+      if (main && (main.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
+        return true;
+      }
+      for (const selector of contentSelectors) {
+        try {
+          const el = doc.querySelector(selector);
+          if (el && (el.textContent || "").trim().length >= MIN_CONTENT_LENGTH) {
+            return true;
+          }
+        } catch (e) {
+        }
+      }
+      const paragraphs = doc.querySelectorAll("p");
+      let totalTextLength = 0;
+      const paragraphArray = Array.from(paragraphs).slice(0, 10);
+      for (const p of paragraphArray) {
+        totalTextLength += (p.textContent || "").trim().length;
+      }
+      if (totalTextLength >= MIN_CONTENT_LENGTH) {
+        return true;
+      }
+      return false;
+    }
+    let pendingLayout = false;
+    function readyToRead() {
+      const main = doc.querySelector('main, [role="main"]');
+      const articles = (main || doc).querySelectorAll(ARTICLE_OWNER);
+      const article = articles.length === 1 ? articles[0] : null;
+      pendingLayout = hasPendingReadingLayout(main) || hasPendingReadingLayout(article);
+      if (pendingLayout) return false;
+      if (layoutOnly) return true;
+      if ([doc.body, main, article].some((owner) => owner?.closest(BUSY_REGION))) return false;
+      return hasContent() || hasCompleteStaticArticle(doc, article);
+    }
+    if (readyToRead()) {
+      return true;
+    }
+    const startTime = Date.now();
+    while (Date.now() - startTime < MAX_WAIT_TIME) {
+      await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL));
+      if (readyToRead()) {
+        await new Promise((resolve) => setTimeout(resolve, SETTLE_DELAY));
+        if (readyToRead()) return true;
+      }
+    }
+    return !pendingLayout;
+  }
+  function isSpaPage(doc) {
+    const spaIndicators = [
+      "#root",
+      // React
+      "#__next",
+      // Next.js
+      "#app",
+      // Vue
+      "[ng-app]",
+      // Angular
+      "[data-reactroot]",
+      // React
+      "[data-vue-app]",
+      // Vue
+      ".notion-app-inner"
+      // Notion
+    ];
+    for (const selector of spaIndicators) {
+      try {
+        if (doc.querySelector(selector)) {
+          return true;
+        }
+      } catch (e) {
+      }
+    }
+    return false;
+  }
+
+  // scripts/utils/html/tokenizer.js
+  var ENTITIES = {
+    amp: "&",
+    AMP: "&",
+    lt: "<",
+    LT: "<",
+    gt: ">",
+    GT: ">",
+    quot: '"',
+    QUOT: '"',
+    apos: "'",
+    nbsp: " ",
+    mdash: "—",
+    ndash: "–",
+    hellip: "…",
+    laquo: "«",
+    raquo: "»",
+    copy: "©",
+    reg: "®",
+    trade: "™",
+    colon: ":",
+    semi: ";",
+    Tab: "	",
+    NewLine: "\n"
+  };
+  function decodeEntities(value) {
+    return String(value ?? "").replace(/&#(\d+);?|&#x([a-f\d]+);?|&([a-z][a-z\d]+);/gi, (entity, decimal, hex, named) => {
+      if (named !== void 0) return ENTITIES[named] ?? entity;
+      const point = decimal !== void 0 ? Number(decimal) : parseInt(hex, 16);
+      return point > 0 && point <= 1114111 && !(point >= 55296 && point <= 57343) ? String.fromCodePoint(point) : "�";
+    });
+  }
+  var INLINE = new Set("a strong b em i u s del ins code br sub sup mark small span abbr bdi cite q time dfn kbd var samp".split(" "));
+  var BLOCK = /* @__PURE__ */ new Set([...INLINE, ..."h1 h2 h3 h4 h5 h6 p hr pre blockquote ul ol li table thead tbody tfoot tr th td".split(" ")]);
+  var BLOCK_BOUNDARIES = new Set("p div li tr h1 h2 h3 h4 h5 h6 blockquote ul ol pre table section article".split(" "));
+  var DROP = new Set("script style iframe object embed form input button textarea select template".split(" "));
+
+  // scripts/extraction/extractor/metadata.js
+  function isValidArticleTitle(h1Element) {
+    if (!h1Element || !h1Element.textContent) return false;
+    const text = readArticleMetadataText(h1Element);
+    if (text.length < 5) return false;
+    const siteNamePatterns = ["home", "about", "contact", "blog", "news", "archive"];
+    const lowerText = text.toLowerCase();
+    if (siteNamePatterns.some((pattern) => lowerText === pattern)) return false;
+    return true;
+  }
+  function extractAuthorFromUrl(url) {
+    if (!url) return null;
+    try {
+      const profileMatch = url.match(/\/(?:profile|author)\/([^\/\?]+)/i);
+      if (profileMatch) {
+        const slug = profileMatch[1];
+        const parts = slug.split(/[-_]/);
+        if (parts.length > 1) {
+          const name2 = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()).join(" ");
+          if (name2.length > 2 && name2.length < 100) return name2;
+        }
+        const camelCaseMatch = slug.match(/^([a-z]+)([A-Z][a-z]*)$/);
+        if (camelCaseMatch) {
+          const name2 = [
+            camelCaseMatch[1].charAt(0).toUpperCase() + camelCaseMatch[1].slice(1).toLowerCase(),
+            camelCaseMatch[2].charAt(0).toUpperCase() + camelCaseMatch[2].slice(1).toLowerCase()
+          ].join(" ");
+          if (name2.length > 2 && name2.length < 100) return name2;
+        }
+        const name = slug.charAt(0).toUpperCase() + slug.slice(1).toLowerCase();
+        if (name.length > 2 && name.length < 100) return name;
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+  function getMonthNumber(monthName) {
+    const months = {
+      "january": "01",
+      "jan": "01",
+      "february": "02",
+      "feb": "02",
+      "march": "03",
+      "mar": "03",
+      "april": "04",
+      "apr": "04",
+      "may": "05",
+      "june": "06",
+      "jun": "06",
+      "july": "07",
+      "jul": "07",
+      "august": "08",
+      "aug": "08",
+      "september": "09",
+      "sep": "09",
+      "sept": "09",
+      "october": "10",
+      "oct": "10",
+      "november": "11",
+      "nov": "11",
+      "december": "12",
+      "dec": "12"
+    };
+    const name = monthName.toLowerCase();
+    return Object.hasOwn(months, name) ? months[name] : null;
+  }
+  function validatedCalendarDate(date) {
+    const value = /* @__PURE__ */ new Date(`${date}T00:00:00Z`);
+    return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date ? date : null;
+  }
+  function parseDateToISO(dateStr) {
+    const input = dateStr?.trim();
+    if (!input) return null;
+    const isoMatch = input.match(/^\d{4}-\d{2}-\d{2}(?=$|[Tt\s])/);
+    if (isoMatch) return validatedCalendarDate(isoMatch[0]);
+    if (/^\d{4}(?:-\d{2})?$/.test(input)) {
+      return /^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/.test(input) ? input : null;
+    }
+    const namedDate = input.match(/\b(?<day>\d{1,2})(?:st|nd|rd|th)?\s+(?<name>[a-z]+)\s+(?<year>\d{4})\b/i) || input.match(/\b(?<name>[a-z]+)\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?<year>\d{4})\b/i);
+    if (namedDate?.groups) {
+      const { day: day2, name, year: year2 } = namedDate.groups;
+      const month2 = getMonthNumber(name);
+      if (month2) return validatedCalendarDate(`${year2}-${month2}-${day2.padStart(2, "0")}`);
+    }
+    const monthYear = input.match(/^(?:published\s+(?:in\s+)?)?([a-z]+)\s+(\d{4})$/i);
+    if (monthYear) {
+      const month2 = getMonthNumber(monthYear[1]);
+      if (month2) return `${monthYear[2]}-${month2}`;
+    }
+    const date = new Date(input);
+    if (!Number.isFinite(date.getTime())) return null;
+    const year = String(date.getFullYear()).padStart(4, "0");
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return validatedCalendarDate(`${year}-${month}-${day}`);
+  }
+  function readPublicationDate(root, selectors) {
+    for (const selector of selectors) {
+      for (const element of root.querySelectorAll(selector)) {
+        const parsed = readDateElement(element);
+        if (parsed) return parsed;
+      }
+    }
+    return "";
+  }
+  function readDateElement(element) {
+    return parseDateToISO(element.getAttribute("content") || element.getAttribute("datetime") || element.textContent);
+  }
+  function readStructuredArticleMetadata(doc, baseUrl) {
+    const records = [];
+    for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+      try {
+        const data = JSON.parse(script.textContent || "");
+        const pending = [data];
+        while (pending.length) {
+          const record = pending.shift();
+          if (!record || typeof record !== "object") continue;
+          if (Array.isArray(record)) {
+            pending.push(...record);
+            continue;
+          }
+          records.push(record);
+          pending.push(...Object.values(record).filter((value) => value && typeof value === "object"));
+        }
+      } catch (_) {
+      }
+    }
+    const absoluteId = (value) => {
+      try {
+        return typeof value === "string" && value.trim() ? new URL(value, baseUrl).href : "";
+      } catch (_) {
+        return "";
+      }
+    };
+    const pageIdentity = (value) => {
+      try {
+        const url = new URL(value, baseUrl);
+        if (!["http:", "https:"].includes(url.protocol)) return "";
+        url.hash = "";
+        return url.href;
+      } catch (_) {
+        return "";
+      }
+    };
+    const pages = new Set([baseUrl, doc.URL, doc.querySelector('link[rel="canonical"]')?.getAttribute("href")].filter(Boolean).map(pageIdentity).filter(Boolean));
+    const byId = /* @__PURE__ */ new Map();
+    const conflictingIds = /* @__PURE__ */ new Set();
+    const comparable = (value) => {
+      if (Array.isArray(value)) return value.map(comparable);
+      if (!value || typeof value !== "object") return value;
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, key === "@id" ? absoluteId(value[key]) : comparable(value[key])]));
+    };
+    for (const record of records) {
+      const id = absoluteId(record["@id"]);
+      if (!id) continue;
+      byId.set(id, { ...byId.get(id), ...record });
+    }
+    const resolve = (value) => value && typeof value === "object" && value["@id"] ? { ...byId.get(absoluteId(value["@id"])), ...value } : value;
+    const values = (value) => Array.isArray(value) ? value : [value];
+    const identities = (value) => values(value).flatMap((item) => {
+      const resolved = resolve(item);
+      return typeof resolved === "string" ? [resolved] : resolved?.url ? values(resolved.url).filter((url) => typeof url === "string") : typeof resolved?.["@id"] === "string" ? [resolved["@id"]] : [];
+    });
+    const matchesPage = (value) => identities(value).some((identity) => pages.has(pageIdentity(identity)));
+    const metadataValue = (field, value) => {
+      if (field === "url" || field === "mainEntityOfPage") return identities(value).map((identity) => pageIdentity(identity) || absoluteId(identity));
+      if (field === "datePublished" && typeof value === "string") return parseDateToISO(value);
+      if (field === "author") return values(value).map((author) => {
+        if (typeof author === "string") return byId.get(absoluteId(author))?.name || author;
+        return resolve(author)?.name || absoluteId(author?.["@id"]);
+      });
+      return comparable(value);
+    };
+    const assertions = /* @__PURE__ */ new Map();
+    for (const record of records) {
+      const id = absoluteId(record["@id"]);
+      if (!id) continue;
+      const previous = assertions.get(id) || {};
+      for (const field of ["author", "datePublished", "url", "mainEntityOfPage", "name", "headline"]) {
+        if (record[field] === void 0) continue;
+        const value = JSON.stringify(metadataValue(field, record[field]));
+        if (previous[field] !== void 0 && previous[field] !== value) conflictingIds.add(id);
+        previous[field] = value;
+      }
+      assertions.set(id, previous);
+    }
+    const hasType = (record, pattern) => values(record?.["@type"]).some((type) => typeof type === "string" && pattern.test(type));
+    const currentPageSubjects = /* @__PURE__ */ new Set();
+    const inlineSubjects = /* @__PURE__ */ new Set();
+    for (const record of records) {
+      if (!hasType(record, /WebPage$/) || !matchesPage(record.url || record["@id"])) continue;
+      for (const subject of values(record.mainEntity)) {
+        const id = absoluteId(typeof subject === "string" ? subject : subject?.["@id"]);
+        if (id) currentPageSubjects.add(id);
+        if (subject && typeof subject === "object") inlineSubjects.add(subject);
+      }
+    }
+    const title = (readArticleMetadataText(doc.querySelector("article h1,main h1,h1")) || doc.title || "").replace(/\s+/g, " ").trim();
+    const candidates = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const source of records) {
+      const record = resolve(source);
+      const articleType = hasType(record, /(?:Article|BlogPosting)$/);
+      const pageTitleMatches = [record.headline, record.name].some((name) => typeof name === "string" && [name, decodeEntities(name)].some((text) => text.replace(/\s+/g, " ").trim() === title));
+      const currentEditorialPage = !articleType && hasType(record, /WebPage$/) && pageTitleMatches && matchesPage(record.url || record["@id"]) && (record.author || record.datePublished);
+      if (!articleType && !currentEditorialPage) continue;
+      const id = absoluteId(record["@id"]);
+      if (id && conflictingIds.has(id)) continue;
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+      let rank;
+      if (currentEditorialPage) {
+        rank = 1;
+      } else if (identities(record.mainEntityOfPage).length) {
+        if (!matchesPage(record.mainEntityOfPage)) continue;
+        rank = 4;
+      } else if (id && currentPageSubjects.has(id) || inlineSubjects.has(source)) {
+        rank = 4;
+      } else if (identities(record.url).length) {
+        if (!matchesPage(record.url)) continue;
+        rank = 3;
+      } else if (id && pageIdentity(id)) {
+        if (!pages.has(pageIdentity(id))) continue;
+        rank = 2;
+      } else if (id) continue;
+      else rank = 0;
+      candidates.push({ record, rank, headlineMatches: pageTitleMatches });
+    }
+    candidates.sort((a, b) => b.rank - a.rank || Number(b.headlineMatches) - Number(a.headlineMatches));
+    const chosen = candidates[0];
+    const empty = { author: "", publishDate: "" };
+    if (!chosen || candidates.some((candidate, index) => index > 0 && candidate.rank === chosen.rank && candidate.headlineMatches === chosen.headlineMatches && JSON.stringify(comparable([candidate.record.author, candidate.record.datePublished])) !== JSON.stringify(comparable([chosen.record.author, chosen.record.datePublished])))) return empty;
+    const article = chosen.record;
+    const names = values(article.author).map((author) => {
+      if (typeof author === "string") {
+        if (conflictingIds.has(absoluteId(author))) return "";
+        const referenced = byId.get(absoluteId(author));
+        return referenced?.name || (/^(?:https?:|urn:|#)/i.test(author) ? "" : author);
+      }
+      if (conflictingIds.has(absoluteId(author?.["@id"]))) return "";
+      return resolve(author)?.name;
+    }).filter((name) => typeof name === "string").map((name) => name.trim()).filter(Boolean);
+    return { author: names.join(", "), publishDate: typeof article.datePublished === "string" ? parseDateToISO(article.datePublished) || "" : "" };
+  }
+  function isAuthorCandidateDisplayed(element) {
+    for (let node = element; node; node = node.parentElement) {
+      const style = safeGetComputedStyle(element.ownerDocument.defaultView, node);
+      if (style?.display === "none" || !style && node.hasAttribute("hidden")) return false;
+    }
+    return true;
+  }
+  function isArticleAuthorCandidate(element) {
+    if (!isAuthorCandidateDisplayed(element) || element.closest("figure, figcaption")) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const types = (node.getAttribute("itemtype") || "").split(/\s+/);
+      if (types.some((type) => /^https?:\/\/schema\.org\/(ImageObject|VideoObject|AudioObject)\/?$/.test(type))) return false;
+    }
+    return true;
+  }
+  function ownsArticleByline(element, title) {
+    if (!isArticleAuthorCandidate(element)) return false;
+    const article = element.closest('article,[role~="article"]');
+    const headlineArticle = title?.closest('article,[role~="article"]');
+    if (article && headlineArticle && article !== headlineArticle) return false;
+    if (!element.closest('aside,[role~="complementary"]')) return true;
+    return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
+  }
+  function readAuthorProfileName(element, baseUrl) {
+    const readLabel = (node) => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, "").trim();
+    const label = readLabel(element);
+    const anchor = element.closest("a[href]");
+    const initials = label.replace(/[\s.\u00b7-]/g, "");
+    if (!anchor || !new RegExp("^\\p{Lu}{1,4}$", "u").test(initials)) return label;
+    let identity;
+    try {
+      identity = new URL(anchor.getAttribute("href"), baseUrl).href;
+    } catch (_) {
+      return label;
+    }
+    for (const candidate of Array.from(element.ownerDocument.querySelectorAll("a[href]"))) {
+      if (!isArticleAuthorCandidate(candidate)) continue;
+      try {
+        if (new URL(candidate.getAttribute("href"), baseUrl).href !== identity) continue;
+      } catch (_) {
+        continue;
+      }
+      const name = readLabel(candidate);
+      const words = name.match(/[\p{L}\p{M}]+/gu) || [];
+      if (words.length < 2 || name.length >= 100) continue;
+      const letters = words.map((word) => Array.from(word)[0].toUpperCase());
+      if (letters.join("") === initials || letters[0] + letters[letters.length - 1] === initials || initials.length === 1 && letters[0] === initials) return name;
+    }
+    return label;
+  }
+  function readResponsiveAuthorName(link) {
+    if (link.closest('[hidden],[inert],[aria-hidden="true"],template')) return "";
+    for (let node = link; node; node = node.parentElement) {
+      if (
+        /** @type {HTMLElement} */
+        node.style?.display === "none"
+      ) return "";
+    }
+    const profile = (
+      /** @type {HTMLAnchorElement} */
+      link.href
+    );
+    const name = (link.textContent || "").trim().replace(/\s+/g, " ");
+    if (!profile || !name) return "";
+    const confirmed = Array.from(link.ownerDocument.querySelectorAll("a[href]")).some((candidate) => {
+      if (candidate === link || /** @type {HTMLAnchorElement} */
+      candidate.href !== profile || !isArticleAuthorCandidate(candidate)) return false;
+      const label = readArticleMetadataText(candidate).replace(/^by\s+/i, "");
+      return label === name || label.startsWith(name + " ");
+    });
+    return confirmed ? name : "";
+  }
+  function readAuthorLabel(element, baseUrl) {
+    const label = element.tagName === "META" ? element.getAttribute("content") || "" : readAuthorProfileName(element, baseUrl);
+    const name = label.replace(/^by\s+/i, "").trim();
+    if (name && !/^https?:/i.test(name) && name.length < 100) return name;
+    return element.tagName === "A" ? extractAuthorFromUrl(element.getAttribute("href") || "") || "" : "";
+  }
+  function readHeadlineByline(title, baseUrl) {
+    if (!isDocumentHeadline(title)) return "";
+    for (let scope = title.parentElement, depth = 0; scope && depth < 4; scope = scope.parentElement, depth++) {
+      if (scope.matches('body,main,article,[role~="main"],[role~="article"]')) break;
+      if (scope.querySelectorAll("h1").length > 1) break;
+      const candidates = Array.from(scope.querySelectorAll('[class*="author-date"],[class*="author_date"],[class~="byline"]')).filter((group2) => !group2.contains(title) && group2.querySelector("a[href]"));
+      const visible = candidates.filter(isArticleAuthorCandidate);
+      const groups = visible.length ? visible : candidates;
+      const [group] = groups;
+      if (!group || !groups.every((candidate) => group.contains(candidate))) continue;
+      const names = Array.from(group.querySelectorAll("a[href]")).filter((link) => !link.closest('time,[itemprop~="datePublished"]')).map((link) => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
+      if (names.length) return [...new Set(names)].join(", ");
+    }
+    return "";
+  }
+  function extractMetadata(doc, baseUrl, titleElement = findArticleTitleElement(doc)) {
+    const metadata = {
+      title: titleElement ? cleanHeadingText(readArticleMetadataText(titleElement)) : doc.title || "",
+      author: "",
+      publishDate: ""
+    };
+    const structured = readStructuredArticleMetadata(doc, baseUrl);
+    metadata.author = readHeadlineByline(titleElement, baseUrl);
+    const authorSelectors = [
+      'meta[name="author"]',
+      'meta[name="citation_author"]',
+      'meta[property="article:author"]',
+      'a[rel~="author"]',
+      ".author",
+      ".byline",
+      ".meta-author",
+      '[itemprop~="author"]'
+    ];
+    for (const selector of authorSelectors) {
+      if (metadata.author) break;
+      try {
+        if (!selector.startsWith("meta[") && structured.author) break;
+        const elements = Array.from(doc.querySelectorAll(selector));
+        if (selector === 'meta[name="citation_author"]') {
+          const names = elements.map((element) => (element.getAttribute("content") || "").normalize("NFC").replace(/\s+/g, " ").trim()).filter((name) => name && !/^https?:/i.test(name) && name.length < 100);
+          if (names.length) {
+            metadata.author = [...new Set(names)].join(", ");
+            break;
+          }
+        }
+        if (selector === 'a[rel~="author"]') {
+          const names = elements.filter((element) => ownsArticleByline(element, titleElement)).map((element) => readAuthorLabel(element, baseUrl)).filter(Boolean);
+          if (names.length) metadata.author = [...new Set(names)].join(", ");
+          continue;
+        }
+        for (const element of elements) {
+          if (element.tagName !== "META" && !ownsArticleByline(element, titleElement)) continue;
+          const author = readAuthorLabel(element, baseUrl);
+          if (author) {
+            metadata.author = author;
+            break;
+          }
+        }
+        if (metadata.author) break;
+      } catch (e) {
+      }
+    }
+    if (!metadata.author) metadata.author = structured.author;
+    if (!metadata.author) {
+      for (const element of Array.from(doc.querySelectorAll('a[href*="/author/"], a[href*="/profile/"]'))) {
+        try {
+          if (new URL(element.getAttribute("href"), baseUrl).origin !== new URL(baseUrl).origin) continue;
+          if (!ownsArticleByline(element, titleElement)) continue;
+          const text = readAuthorProfileName(element, baseUrl);
+          if (text && !text.startsWith("http") && text.length < 100) {
+            metadata.author = text;
+            break;
+          }
+        } catch (_) {
+        }
+      }
+    }
+    metadata.publishDate = readPublicationDate(doc, [
+      'meta[property="article:published_time"]',
+      'meta[name="datePublished"]',
+      'meta[name="citation_date"]',
+      '[itemprop="datePublished"]',
+      "time[pubdate]"
+    ]) || structured.publishDate || readPublicationDate(doc, ['meta[name="date"]']);
+    if (!metadata.publishDate) {
+      const article = titleElement?.closest("article, main");
+      const titleHeader = titleElement?.closest("header");
+      const header = article?.contains(titleHeader) ? titleHeader : article?.querySelector(":scope > header");
+      if (header) metadata.publishDate = readPublicationDate(header, ["time[datetime]", ".published", ".date", ".meta-date"]);
+      if (!metadata.publishDate && article) {
+        const next = titleElement?.nextElementSibling;
+        metadata.publishDate = next?.matches("time[datetime],.published,.meta-date") && readDateElement(next) || readPublicationDate(article, [":scope > .published", ":scope > .meta-date"]);
+      }
+    }
+    return metadata;
+  }
+  function findArticleTitleElement(doc) {
+    for (const selector of ["article h1", "main h1", "h1"]) {
+      const heading = doc.querySelector(selector);
+      if (heading && isValidArticleTitle(heading)) return heading;
+    }
+    return null;
   }
 
   // scripts/extraction/constants/content-thresholds.js
@@ -6861,14 +7420,15 @@ var clipaibleArticleExtractor = (() => {
       if (graphic || originalLayers) {
         const caption = Array.from(element.querySelectorAll("figcaption")).find((node) => node.closest("figure") === element);
         const captionHtml = caption ? serializeReadingHtml(caption, state.selectionExclusions, state.referenceRoots) : "";
+        const isFeatured = state.featuredMediaRoots?.some((root) => root === element || root.contains(element));
         if (graphic && graphic.type !== "image") {
-          content.push(graphic);
+          content.push({ ...graphic, ...element.id ? { id: element.id } : {}, ...isFeatured ? { isFeatured: true } : {} });
         } else if (graphic) {
           content.push({
             ...graphic,
             ...element.id ? { id: element.id } : {},
             ...caption ? { caption: captionHtml, captionFormat: "html" } : {},
-            ...state.featuredMediaRoots?.some((root) => root === element || root.contains(element)) ? { isFeatured: true } : {}
+            ...isFeatured ? { isFeatured: true } : {}
           });
         } else {
           const html = originalFigureContent(element, baseUrl, originalLayers, captionHtml);
@@ -7337,6 +7897,7 @@ var clipaibleArticleExtractor = (() => {
         const sourceCell = sourceCells.get(cell) || cell;
         const id2 = visible && sourceCell.id && sourceCell.ownerDocument.getElementById(sourceCell.id) === sourceCell ? sourceCell.id : "";
         const headers = sourceCell.getAttribute("headers");
+        const direction2 = sourceCell.closest("td[dir],th[dir],tr[dir],thead[dir],tbody[dir],tfoot[dir]")?.getAttribute("dir")?.toLowerCase();
         const scope = cell.tagName === "TH" ? cell.scope : "";
         physicalRows[rowIndex].push({
           column,
@@ -7344,6 +7905,7 @@ var clipaibleArticleExtractor = (() => {
           colSpan: width,
           header: cell.tagName === "TH",
           ...muted(cell) ? { muted: true } : {},
+          ...["ltr", "rtl", "auto"].includes(direction2) ? { direction: direction2 } : {},
           ...["row", "col", "rowgroup", "colgroup"].includes(scope) ? { scope } : {},
           ...id2 ? { id: id2 } : {},
           ...headers !== null ? { headerIds: headers.split(/[\t\n\f\r ]+/).filter(Boolean) } : {}
@@ -7404,12 +7966,15 @@ var clipaibleArticleExtractor = (() => {
     }
     const sourceTable = sourceCells.get(table) || table;
     const id = sourceTable.id && sourceTable.ownerDocument.getElementById(sourceTable.id) === sourceTable ? sourceTable.id : "";
+    const directionOwner = sourceTable.closest('[dir="ltr" i],[dir="rtl" i],[dir="auto" i]');
+    const direction = directionOwner && !directionOwner.matches("html,body") ? directionOwner.getAttribute("dir").toLowerCase() : null;
     return {
       type: "table",
       cellFormat: "html",
       hasHeaders,
       layoutRows,
       ...id ? { id } : {},
+      ...direction ? { direction } : {},
       ...columnGroups.length ? { columnGroups } : {},
       ...hasHeaders ? { headers: rows[0] } : {},
       rows: hasHeaders ? rows.slice(1) : rows
@@ -7612,27 +8177,45 @@ var clipaibleArticleExtractor = (() => {
     return roots;
   }
 
+  // scripts/extraction/page-address.js
+  function isSameReadingPage(first, second) {
+    const normalize = (value) => {
+      const url = new URL(value);
+      if (!/^#!?\//.test(url.hash)) url.hash = "";
+      return url.href;
+    };
+    return normalize(first) === normalize(second);
+  }
+
   // scripts/extraction/extractor/index.js
   async function runExtraction(baseUrl, enableDebugInfo = false, selectors = null) {
     const extractionDeadline = Date.now() + CONFIG.EXTRACTION_AUTOMATIC_TIMEOUT;
     const win = window;
     const doc = document;
-    const requestedUrl = new URL(baseUrl || win.location.href);
-    requestedUrl.hash = "";
+    const requestedUrl = baseUrl || win.location.href;
     const requireRequestedPage = (message = "The page changed during extraction.") => {
-      const currentUrl = new URL(win.location.href);
-      currentUrl.hash = "";
-      if (currentUrl.href !== requestedUrl.href) throw new Error(message);
+      if (!isSameReadingPage(requestedUrl, win.location.href)) throw new Error(message);
     };
     requireRequestedPage("The page changed before extraction started.");
     const debugInfo = enableDebugInfo ? createDebugInfo() : null;
     try {
+      let ready = true;
       try {
-        if (!selectors) await waitForContentLoad(doc);
+        ready = await waitForContentLoad(doc, { layoutOnly: !!selectors });
       } catch {
         if (debugInfo) debugInfo.waitForContentFailed = true;
       }
       requireRequestedPage();
+      if (ready === false) {
+        return {
+          title: doc.title || "",
+          author: "",
+          publishDate: "",
+          content: [],
+          ...selectors ? { selectorMatched: false } : {},
+          debugInfo
+        };
+      }
       const constants = {
         EXCLUDED_CLASSES: CONSTANTS.EXCLUDED_CLASSES,
         PAYWALL_CLASSES: CONSTANTS.PAYWALL_CLASSES,
@@ -7663,11 +8246,9 @@ var clipaibleArticleExtractor = (() => {
           selectedTitleElement = titleElement;
         }
       }
-      const language = (doc.documentElement.lang || "").trim().toLowerCase().split(/[-_]/)[0];
-      const detectedLanguage = /^[a-z]{2,3}$/.test(language) ? language === "ua" ? "uk" : language : void 0;
       const mainTitleText = normalizeHeadingForDedup(metadata.title);
       const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
-      const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) => isExcluded(win, el, constants, isSemanticReadingScope(el) ? [el] : []));
+      const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) => isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
       const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
       const extractReadingRoots = async (bodyRoots) => {
         const mainContent = bodyRoots[0];
@@ -7680,7 +8261,15 @@ var clipaibleArticleExtractor = (() => {
         const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
         const sourceContents = bodyRoots.flatMap(findSourceContents);
         const publisherIgnores = bodyRoots.flatMap((root) => Array.from(root.querySelectorAll(".instapaper_body .instapaper_ignore")));
-        const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions).concat(bodyRoots.flatMap(findPublisherAccessoryRegions), recommendationRegions, sourceContents, publisherIgnores);
+        const fragmentControls = bodyRoots.flatMap((root) => Array.from(root.querySelectorAll('a[href*="#"]')).filter(isPublisherLinkAction));
+        const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions).concat(
+          bodyRoots.flatMap(findPublisherAccessoryRegions),
+          bodyRoots.flatMap(findReplicatedCarouselSlides),
+          recommendationRegions,
+          sourceContents,
+          publisherIgnores,
+          fragmentControls
+        );
         const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : void 0;
         const state = {
           processedImages: /* @__PURE__ */ new Set(),
@@ -7711,17 +8300,22 @@ var clipaibleArticleExtractor = (() => {
           debugInfo.foundElements = allElements.length;
           debugInfo.filteredElements = filteredElements.length;
         }
-        state.readingGraphics = await captureReadingGraphics(win, sortedElements, state, constants);
+        const { graphics, loadingOverlays } = await captureReadingGraphics(win, sortedElements, state, constants);
+        state.readingGraphics = graphics;
         requireRequestedPage();
         for (const [figure, image] of await recoverDeferredFigureImages(sortedElements)) state.readingGraphics.set(figure, image);
         requireRequestedPage();
-        const content2 = parseElements(win, sortedElements, state, constants, baseUrl);
+        const overlayRegions = [...loadingOverlays];
+        state.selectionExclusions.push(...overlayRegions);
+        const readingElements = overlayRegions.length ? sortedElements.filter((element) => !isSourceExcluded(element, overlayRegions)) : sortedElements;
+        const content2 = parseElements(win, readingElements, state, constants, baseUrl);
         const hasReadingContent2 = content2.some((item) => !["heading", "separator"].includes(item.type));
         if (hasReadingContent2 && !selection && !content2.some((item) => item.type === "image") && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
           const image = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
           if (image) content2.unshift({ type: "image", ...image, isFeatured: true });
         }
-        return { content: content2, hasReadingContent: hasReadingContent2, bodyTitle };
+        const language = getDocumentLanguageTag(mainContent.closest("[lang]")?.getAttribute("lang"));
+        return { content: content2, hasReadingContent: hasReadingContent2, bodyTitle, language };
       };
       let attempt = primaryRoot ? await extractReadingRoots(selection?.matched ? selection.roots : [primaryRoot]) : null;
       if (selectorRecovered && !attempt?.content.some(hasArticleBodyContent)) attempt = null;
@@ -7761,7 +8355,7 @@ var clipaibleArticleExtractor = (() => {
         ...titleFragmentIds.length ? { titleFragmentIds } : {},
         author: metadata.author,
         publishDate: metadata.publishDate,
-        detectedLanguage,
+        detectedLanguage: attempt?.language === "und" ? void 0 : attempt?.language,
         ...selection ? { selectorMatched: content.length > 0 } : {},
         ...selectorRecovered && content.length ? { selectorRecovered: true } : {},
         content,

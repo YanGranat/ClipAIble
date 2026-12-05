@@ -33,7 +33,7 @@ describe('PDF structure conservation with the packaged parser', () => {
       type: 'image', pageNum, pdfPageImageRef: `operation:${pageNum}:${index + 1}`
     })));
     const result = await extractPdfContent('https://example.test/formulas.pdf', input.buffer, { preserveEquations });
-    expect(preserveEquations).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1, [expect.any(Object), expect.any(Object)]);
+    expect(preserveEquations).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1, [expect.any(Object), expect.any(Object)], 0);
     expect(preserveEquations.mock.calls[0][2][0].right).toBeGreaterThan(247);
     const readingOrder = result.content.map(item => item.type === 'image' ? item.pdfPageImageRef : item.text).join('\n');
     const checkpoints = [equationOracle.first, 'operation:1:1', equationOracle.middle, 'operation:1:2', equationOracle.last, equationOracle.right];
@@ -70,7 +70,7 @@ describe('PDF structure conservation with the packaged parser', () => {
 
     const crowded = createDisplayEquationPdf({ withTextLine: true });
     const mixed = await extractPdfContent('https://example.test/mixed-formulas.pdf', crowded.buffer, { preserveEquations });
-    expect(preserveEquations).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1, [expect.any(Object)]);
+    expect(preserveEquations).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1, [expect.any(Object)], 0);
     const text = mixed.content.map(element => element.text).join(' ');
     expect(text).toContain('Additional counts are logged.');
     expect(text).toContain('9.84');

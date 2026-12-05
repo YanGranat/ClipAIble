@@ -60,13 +60,13 @@ function cropCanvas(canvas, x, y, width, height) {
   return cropped;
 }
 
-export async function renderPdfPage(page, pageNum, scale, operation, trimBlankMargins = false, selectRegion, mimeType = 'image/jpeg') {
-  const result = await renderPdfPageImpl(page, pageNum, scale, operation, trimBlankMargins, selectRegion, undefined, mimeType);
+export async function renderPdfPage(page, pageNum, scale, operation, options = {}) {
+  const result = await renderPdfPageImpl(page, pageNum, scale, operation, options);
   return result && 'blob' in result ? result : null;
 }
 
-export async function renderPdfEquationRegions(page, pageNum, operation, equationRegions) {
-  const result = await renderPdfPageImpl(page, pageNum, 2, operation, false, undefined, equationRegions);
+export async function renderPdfEquationRegions(page, pageNum, operation, equationRegions, rotation = undefined) {
+  const result = await renderPdfPageImpl(page, pageNum, 2, operation, { equationRegions, rotation });
   return result?.regions || [];
 }
 
@@ -76,13 +76,18 @@ export async function renderPdfEquationRegions(page, pageNum, operation, equatio
  * @param {number} pageNum
  * @param {number} scale
  * @param {ReturnType<typeof import('./render-operations.js').startPdfRender>} operation
- * @param {boolean} [trimBlankMargins]
- * @param {(viewport: any, width: number, height: number) => Promise<any>} [selectRegion]
- * @param {Array<{left: number, right: number, top: number, bottom: number}>} [equationRegions] - known regions at page scale 1
+ * @param {Object} options
+ * @param {boolean} [options.trimBlankMargins]
+ * @param {(viewport: any, width: number, height: number) => Promise<any>} [options.selectRegion]
+ * @param {Array<{left: number, right: number, top: number, bottom: number}>} [options.equationRegions] - known regions at page scale 1
+ * @param {string} [options.mimeType]
+ * @param {number} [options.rotation] - coordinate frame used to measure the region
  */
-async function renderPdfPageImpl(page, pageNum, scale, operation, trimBlankMargins = false, selectRegion, equationRegions = undefined, mimeType = 'image/jpeg') {
+async function renderPdfPageImpl(page, pageNum, scale, operation, {
+  trimBlankMargins = false, selectRegion, equationRegions, mimeType = 'image/jpeg', rotation
+}) {
   operation.check();
-  const { viewport, width, height } = getPdfRenderViewport(page, scale);
+  const { viewport, width, height } = getPdfRenderViewport(page, scale, rotation);
   const canvas = document.createElement('canvas');
   let cropped;
   let renderTask;

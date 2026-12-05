@@ -43,6 +43,20 @@ it('does not restore old fragments after the current paragraph text is cleared',
   expect(output).not.toContain('Original reading');
 });
 
+it.each(['paragraph', 'heading'])('exports right-to-left %s in logical order', async type => {
+  const text = '\u0631\u0642\u0645 12.34 \u0645\u0631\u0629';
+  const items = [
+    { str: '\u0629', dir: 'rtl', x: 30, width: 5, isBold: true },
+    { str: '\u0631', dir: 'rtl', x: 35, width: 5, isBold: true },
+    { str: '\u0645', dir: 'rtl', x: 40, width: 5, isBold: true },
+    { str: '12.34', dir: 'ltr', x: 50, width: 25 },
+    { str: '\u0631\u0642\u0645', dir: 'rtl', x: 80, width: 18, isBold: true }
+  ];
+  const output = await generateMarkdown({ title: 'Observations', language: 'ar',
+    content: [{ type, text, lines: [{ text, items }] }] });
+  expect(output).toContain(type === 'heading' ? '## ' + text : '\n' + text);
+});
+
 it('emits the title once when an initial body H1 matches after a hero image', async () => {
   const content = [
     { type: 'image', src: 'https://example.com/figure.png', alt: 'Diagram' },

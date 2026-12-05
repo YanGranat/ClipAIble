@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callClaudeAPI, callClaudeAPIWithImage, callClaudeAPIWithImageAndHistory, getClaudeRequestConfig } from '../../scripts/api/claude.js';
 import { callGeminiAPI, callGeminiAPIWithImage, callGeminiAPIWithImageAndHistory, translateImageWithGemini } from '../../scripts/api/gemini.js';
 import { callDeepSeekAPI, callDeepSeekAPIWithImage, callDeepSeekAPIWithImageAndHistory } from '../../scripts/api/deepseek.js';
-import { GEMINI_IMAGE_MODEL, resolveSavedModel } from '../../scripts/utils/model-catalog.js';
+import { GEMINI_IMAGE_MODEL, getModelCatalog, resolveHiddenModel, resolveSavedModel, resolveStoredModelSelection } from '../../scripts/utils/model-catalog.js';
 import { translateImages } from '../../scripts/translation/images.js';
 import { createImageTranslationPrompt } from '../../scripts/api/image-data.js';
 
@@ -86,6 +86,21 @@ describe('current first-party model requests', () => {
     expect(secondBody.contents[0].parts).toEqual(firstBody.contents[0].parts);
     expect(secondBody.contents[1]).toEqual({ role: 'model', parts });
     expect(history[1].content).toEqual(parts);
+  });
+
+  it('runs a saved Gemini Argon preset as Carbon and leaves explicit overrides intact', async () => {
+    const argon = 'gemini-4-argon';
+    const settings = { api_provider: 'gemini', model_by_provider: { gemini: argon } };
+    const selection = { provider: 'gemini', model: 'gemini-4-carbon' };
+    expect(resolveStoredModelSelection(settings)).toEqual(selection);
+    expect(resolveStoredModelSelection({ api_provider: 'gemini', openai_model: argon })).toEqual(selection);
+    expect(resolveSavedModel('gemini', argon, [argon])).toBe(argon);
+    expect(resolveHiddenModel('gemini', argon)).toBe(argon);
+    expect(getModelCatalog('gemini').some(entry => entry.id === argon)).toBe(false);
+    const fetchMock = vi.fn(async () => jsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"title":"Translated"}' }] } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await callGeminiAPI('System', 'Article', key, selection.model)).toEqual({ title: 'Translated' });
+    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-4-carbon:generateContent');
   });
 
   it('uses the stable Pro image editor and selects the final image', async () => {

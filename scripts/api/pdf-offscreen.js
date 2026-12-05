@@ -7,23 +7,13 @@ import { CONFIG } from '../utils/config.js';
 import { savePdfData, removePdfData, validatePdfData } from './pdf-storage.js';
 import { isCancelled } from '../state/processing.js';
 import { fetchPdfFile } from '../offscreen/pdf/utils/pdf-fetcher.js';
-import { withOffscreenDocumentLock, setupOffscreenDocumentUnlocked } from './offscreen-document.js';
+import { requestOffscreenPdf } from './pdf-operation-port.js';
 import { createPdfError, localizePdfError } from '../utils/pdf-errors.js';
 import { beginPdfOperation, takePdfOperationBlob, removePdfOperation } from './pdf-operation-storage.js';
-import { isTrustedExtensionSender } from '../utils/security/message-sender.js';
 
 function responseError(response) {
   return Object.assign(new Error(response?.error || ''), {
     translationKey: response?.translationKey, translationParams: response?.translationParams
-  });
-}
-
-function sendOffscreenMessage(message, callback, admission) {
-  return withOffscreenDocumentLock(async () => {
-    await setupOffscreenDocumentUnlocked();
-    await admission?.check();
-    admission?.admit();
-    chrome.runtime.sendMessage(message, callback);
   });
 }
 
@@ -138,7 +128,7 @@ async function requestPdfOperation(type, pdfUrl, pdfData, fields, cancellationOp
     return cleanup;
   };
   let settled = false;
-  let sent = false;
+  let closeTransport;
   let cancellationError;
   let rejectCancellation;
   let pollTimer;
@@ -146,12 +136,8 @@ async function requestPdfOperation(type, pdfUrl, pdfData, fields, cancellationOp
   const cancel = error => {
     if (settled || cancellationError) return;
     cancellationError = error;
-    if (sent) {
-      try {
-        chrome.runtime.sendMessage({ target: 'offscreen', type: 'CANCEL_PDF_RENDER', data: { operationId } }, () => { void chrome.runtime.lastError; });
-      } catch {}
-    }
     rejectCancellation(error);
+    closeTransport?.(error);
   };
   const checkAdmission = async () => {
     if (cancellationError) throw cancellationError;
@@ -175,21 +161,16 @@ async function requestPdfOperation(type, pdfUrl, pdfData, fields, cancellationOp
   };
   refreshDeadline();
   let lastProgress = 0;
-  const receiveProgress = (message, sender) => {
-    const progress = message?.data;
-    if (settled || message?.target !== 'pdf-progress' || message.type !== 'PDF_PROGRESS' ||
-        !isTrustedExtensionSender(sender) || sender.url !== chrome.runtime.getURL('offscreen.html') ||
-        progress?.operationId !== operationId || !Number.isInteger(progress.current) ||
-        !Number.isInteger(progress.total) || progress.total < 1 || progress.current <= lastProgress ||
-        progress.current > progress.total) return;
-    lastProgress = progress.current;
+  const receiveProgress = (current, total) => {
+    if (settled || cancellationError || !Number.isInteger(current) || !Number.isInteger(total) ||
+        total < 1 || current <= lastProgress || current > total) return;
+    lastProgress = current;
     void checkAdmission().then(() => {
       if (settled) return;
       refreshDeadline();
-      cancellationOptions.onProgress?.(progress.current, progress.total);
+      cancellationOptions.onProgress?.(current, total);
     }).catch(cancel);
   };
-  chrome.runtime.onMessage.addListener(receiveProgress);
   const work = (async () => {
     let workFailure;
     try {
@@ -202,18 +183,20 @@ async function requestPdfOperation(type, pdfUrl, pdfData, fields, cancellationOp
         saved = true;
       }
       await checkAdmission();
-      return await new Promise((resolve, reject) => {
-        sendOffscreenMessage({ target: 'offscreen', type, data: { ...fields, pdfUrl, pdfDataRef, operationId, processingRunId: cancellationOptions.processingRunId } }, response => {
-          sent = false;
-          if (chrome.runtime.lastError) reject(createPdfError(chrome.runtime.lastError.message, 'errorPdfJsLoadFailed'));
-          else if (!response) reject(createPdfError('No response from PDF renderer', 'errorPdfRenderFailed'));
-          else if (!response.success) reject(responseError(response));
-          else resolve(response);
-        }, { check: checkAdmission, admit: () => {
-          if (cancellationError) throw cancellationError;
-          sent = true;
-        } }).catch(reject);
-      });
+      let response;
+      try {
+        response = await requestOffscreenPdf({ type, data: { ...fields, pdfUrl, pdfDataRef, operationId, processingRunId: cancellationOptions.processingRunId } }, {
+          check: checkAdmission,
+          admit: close => {
+            if (cancellationError) throw cancellationError;
+            closeTransport = close;
+          },
+          onProgress: receiveProgress
+        });
+      } finally { closeTransport = undefined; }
+      if (!response) throw createPdfError('No response from PDF renderer', 'errorPdfRenderFailed');
+      if (!response.success) throw responseError(response);
+      return response;
     } catch (error) {
       workFailure = error;
       if (resultCreated) await removePdfOperation(operationId).catch(cleanupError => logWarn('PDF result cleanup failed', { error: cleanupError.message }));
@@ -239,7 +222,6 @@ async function requestPdfOperation(type, pdfUrl, pdfData, fields, cancellationOp
     settled = true;
     clearTimeout(pollTimer);
     clearTimeout(deadlineTimer);
-    chrome.runtime.onMessage.removeListener(receiveProgress);
   }
   if (failed) {
     if (resultCreated) await removePdfOperation(operationId).catch(cleanupError => logWarn('PDF result cleanup failed', { error: cleanupError.message }));

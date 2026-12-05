@@ -4,6 +4,7 @@
 
 import { log, logWarn } from '../../../utils/logging.js';
 import { clusterObjects } from '../core/clustering.js';
+import { isRightToLeftText } from '../core/text-collation.js';
 import { CLUSTERING, DEFAULT_METRICS } from '../constants.js';
 import { analyzeGaps } from './gap-analyzer.js';
 import { analyzeVisualStructure, isColumnGap } from './visual-structure-analyzer.js';
@@ -578,6 +579,15 @@ export function processLinesByColumns(lines, viewport, metrics, processFunction,
     columns = proseRegions;
   }
 
+  if (columns.length > 1 && isRightToLeftText(lines.flatMap(line => line.items || []))) {
+    if (proseRegions.length) {
+      const lanes = columns.filter(column => column.role === 'lane').reverse();
+      columns = columns.map(column => column.role === 'lane' ? lanes.shift() : column);
+    } else {
+      columns = [...columns].reverse();
+    }
+  }
+
   // If no columns detected, process all lines together as single column
   if (columns.length === 0) {
     log(`[PDF v3] processLinesByColumns: Single-column layout detected - processing all ${lines.length} lines together`);
@@ -703,9 +713,8 @@ export function processLinesByColumns(lines, viewport, metrics, processFunction,
     allElements.push(...columnElements);
   }
   
-  // For multi-column layout, maintain column order (left to right)
+  // Maintain reading order across columns.
   // Elements are already sorted within each column by Y-coordinate
-  // Columns are processed in left-to-right order, so no cross-column sorting needed
   
     // Detailed final summary
     log(`[PDF v3] processLinesByColumns: Multi-column processing complete - totalElements=${allElements.length}, columnsProcessed=${columns.length}`);

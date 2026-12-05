@@ -279,8 +279,8 @@ function inspectSourcePage(expectedUrl) {
       document.querySelector('article, [role="article"], [itemprop="articleBody"]')) return false;
 
   const heading = document.querySelector('h1')?.innerText?.trim() || '';
-  const challengeWidget = document.querySelector('script[src*="/cdn-cgi/challenge-platform/"], iframe[src*="/challenge-platform/"], iframe[src*="/turnstile/"], iframe[src*="/recaptcha/"], form[action*="/challenge-platform/"]');
-  const challengeHeading = /^(?:just a moment[.…]*|verify to continue|security verification|checking your browser[.…]*)$/i;
+  const challengeWidget = document.querySelector('script[src*="/cdn-cgi/challenge-platform/"], script[src*="/_fs-ch-"], iframe[src*="/challenge-platform/"], iframe[src*="/turnstile/"], iframe[src*="/recaptcha/"], form[action*="/challenge-platform/"]');
+  const challengeHeading = /^(?:client challenge|just a moment[.…]*|verify to continue|security verification|checking your browser[.…]*)$/i;
   if (challengeWidget && [document.title, heading].some(text => challengeHeading.test(text.trim()))) return true;
 
   const isSignIn = /^(?:log\s*in|sign\s*in|sign\s*in to continue|log\s*in to continue)$/i.test(heading);

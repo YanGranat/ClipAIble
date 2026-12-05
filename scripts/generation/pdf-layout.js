@@ -165,6 +165,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
     return { columns, headingsFor, rows: body.length ? body : projected, headCells, tableHeading, headersOnly: body.length === 0 };
   }
 
+  const minimumCellScale = 0.84;
   for (const table of Array.from(article.querySelectorAll('table'))) {
     const projection = projectTable(table);
     const parent = table.parentElement;
@@ -179,7 +180,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
     if (naturalWidth > available && available > 0) {
       scale = available / naturalWidth;
       // Keep table type within the document's existing small-text scale.
-      if (scale >= 0.84) {
+      if (scale >= minimumCellScale) {
         cells.forEach((cell, index) => cell.style.setProperty('font-size', `${fonts[index] * scale}px`, 'important'));
         const fittedWidth = table.getBoundingClientRect().width;
         if (fittedWidth > available) {
@@ -189,19 +190,32 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
         }
       }
     }
-    if (table.getBoundingClientRect().width <= available + 0.1 && scale >= 0.84) {
+    if (table.getBoundingClientRect().width <= available + 0.1 && scale >= minimumCellScale) {
       tableLayouts.push({ mode: 'grid', columns: projection.columns, scale });
       continue;
+    }
+
+    if (available > 0) {
+      // Dense grids can fit after tightening cell padding and wrapping their headings.
+      table.classList.add('pdf-table-compact');
+      cells.forEach((cell, index) => cell.style.setProperty('font-size', `${fonts[index] * minimumCellScale}px`, 'important'));
+      if (table.getBoundingClientRect().width <= available + 0.1) {
+        tableLayouts.push({ mode: 'grid', columns: projection.columns, scale: minimumCellScale });
+        continue;
+      }
+      table.classList.remove('pdf-table-compact');
     }
 
     const records = document.createElement('div');
     records.className = 'pdf-table-records';
     if (table.id) records.id = table.id;
+    if (table.dir) records.dir = table.dir;
     const emittedIds = new Set();
     const usedHeadings = new Set();
     function appendCell(target, cell) {
       const copy = document.createElement('span');
       if (cell.classList.contains('table-muted')) copy.className = 'table-muted';
+      if (cell.dir) copy.dir = cell.dir;
       copy.append(...Array.from(cell.childNodes).map(node => node.cloneNode(true)));
       if (target.tagName === 'DT') {
         for (const lineBreak of copy.querySelectorAll('br')) lineBreak.replaceWith(' ');
@@ -215,7 +229,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
           else emittedIds.add(id);
         }
       }
-      target.append(...(copy.id || copy.className ? [copy] : Array.from(copy.childNodes)));
+      target.append(...(copy.id || copy.className || copy.dir ? [copy] : Array.from(copy.childNodes)));
     }
     if (projection.tableHeading) {
       const caption = document.createElement('header');
@@ -279,7 +293,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
     if (contentHeight > maxHeight) {
       // Leave room for line layout and rounding differences in the print engine.
       sizeScale = maxHeight / contentHeight * 0.99;
-      contentHeight = maxHeight;
+      contentHeight = Math.ceil(contentHeight * sizeScale);
     }
   }
   const printScale = Math.max(sizeScale, 0.1);

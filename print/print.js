@@ -10,6 +10,7 @@ import { getErrorTranslation } from '../scripts/utils/error-handler.js';
 import { waitForPrintImages } from '../scripts/generation/print-images.js';
 
 function showPrintError(title, message) {
+  document.title = title;
   document.body.innerHTML = `<div role="alert" style="padding:40px;color:#ffb4ab;background:#303030;font-family:sans-serif;">
     <h2>${escapeHtml(title)}</h2>
     <p>${escapeHtml(message)}</p>

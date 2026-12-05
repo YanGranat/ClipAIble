@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { portEvent } from '../helpers/pdf-port.js';
 
 const handlers = vi.hoisted(() => ({
   cleanupTTSResources: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('../../scripts/offscreen/worker/api.js', () => ({
 
 describe('Offscreen message routing', () => {
   let listener;
+  let connectPdf;
   const trustedSender = { id: 'test-extension-id', url: 'chrome-extension://test-extension-id/scripts/background.js' };
   let finish;
   function start(processingRunId = 'current') {
@@ -41,14 +43,23 @@ describe('Offscreen message routing', () => {
     return request;
   }
 
+  function pdfPort(sender = trustedSender) {
+    const port = { name: 'clipaible-pdf-operation', sender, onMessage: portEvent(), onDisconnect: portEvent(),
+      postMessage: vi.fn(), disconnect: vi.fn() };
+    connectPdf(port);
+    return port;
+  }
+
   beforeAll(async () => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), location: { href: 'chrome-extension://test-extension-id/offscreen.html' } });
     vi.stubGlobal('document', { title: 'Offscreen Document', readyState: 'complete', addEventListener: vi.fn() });
     vi.stubGlobal('navigator', { userAgent: 'Chrome/130' });
     chrome.runtime.onMessage.addListener.mockClear();
+    chrome.runtime.onConnect = portEvent();
     await import('../../offscreen.js');
     expect(handlers.handlePiperTTS).not.toHaveBeenCalled();
     listener = chrome.runtime.onMessage.addListener.mock.calls[0]?.[0];
+    connectPdf = chrome.runtime.onConnect.addListener.mock.calls[0]?.[0];
     expect(listener).toBeTypeOf('function');
   });
 
@@ -124,12 +135,15 @@ describe('Offscreen message routing', () => {
   });
 
   it('continues to route PDF render requests', async () => {
-    const reply = vi.fn();
-    const data = { pdfUrl: 'https://example.com/document.pdf', pageNum: 1 };
-    listener({ target: 'offscreen', type: 'RENDER_ALL_PDF_PAGES', data }, trustedSender, reply);
+    const port = pdfPort();
+    const data = { operationId: crypto.randomUUID(), pdfUrl: 'https://example.com/document.pdf', pageNum: 1 };
+    port.onMessage.emit({ type: 'RENDER_ALL_PDF_PAGES', data });
     await Promise.resolve();
-    expect(handlers.handleRenderAllPdfPages).toHaveBeenCalledWith(expect.any(String), data, expect.any(Function));
-    expect(reply).toHaveBeenCalledWith({ success: true, images: [{ pageNum: 1, ref: 'sample-operation:1', width: 600, height: 800 }] });
+    expect(handlers.handleRenderAllPdfPages).toHaveBeenCalledWith(data.operationId, data, expect.any(Function), expect.any(Object), expect.any(Function));
+    expect(port.postMessage).toHaveBeenCalledWith({ kind: 'result', value: { success: true, images: [{ pageNum: 1, ref: 'sample-operation:1', width: 600, height: 800 }] } });
+    const operation = handlers.handleRenderAllPdfPages.mock.calls[0][3];
+    port.onDisconnect.emit();
+    expect(operation.signal.aborted).toBe(false);
     expect(handlers.cleanupTTSResources).not.toHaveBeenCalled();
     expect(handlers.handlePiperTTS).not.toHaveBeenCalled();
   });
@@ -139,18 +153,58 @@ describe('Offscreen message routing', () => {
       reply({ success: true });
       throw new Error('Synthetic operation details');
     });
-    const reply = vi.fn();
-    listener({ target: 'offscreen', type: 'RENDER_ALL_PDF_PAGES', data: {} }, trustedSender, reply);
+    const port = pdfPort();
+    port.onMessage.emit({ type: 'RENDER_ALL_PDF_PAGES', data: { operationId: crypto.randomUUID() } });
     await Promise.resolve();
     await Promise.resolve();
-    expect(reply).toHaveBeenCalledExactlyOnceWith({ success: true });
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'result', value: { success: true } });
   });
 
   it('does not include diagnostic text or stack in an offscreen failure', async () => {
     handlers.handleRenderAllPdfPages.mockRejectedValueOnce(new Error('Synthetic operation details'));
-    const reply = vi.fn();
-    listener({ target: 'offscreen', type: 'RENDER_ALL_PDF_PAGES', data: {} }, trustedSender, reply);
-    await vi.waitFor(() => expect(reply).toHaveBeenCalledExactlyOnceWith({ success: false, error: 'Offscreen operation failed' }));
+    const port = pdfPort();
+    port.onMessage.emit({ type: 'RENDER_ALL_PDF_PAGES', data: { operationId: crypto.randomUUID() } });
+    await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'result', value: {
+      success: false, error: 'PDF operation failed', translationKey: 'errorPdfRenderFailed', translationParams: {}
+    } }));
+  });
+
+  it('cancels the PDF operation on the disconnected port and suppresses its late result', () => {
+    const take = [];
+    handlers.handleRenderAllPdfPages.mockImplementation(async (_id, _data, reply, operation, progress) => {
+      take.push({ operation, reply });
+      progress(1, 2);
+    });
+    const first = pdfPort(), second = pdfPort();
+    const request = { type: 'RENDER_ALL_PDF_PAGES', data: { operationId: crypto.randomUUID() } };
+    first.onMessage.emit(request);
+    first.onMessage.emit(request);
+    second.onMessage.emit({ ...request, data: { operationId: crypto.randomUUID() } });
+    expect(take).toHaveLength(2);
+    first.onDisconnect.emit();
+    expect(take[0].operation.signal.reason).toMatchObject({ name: 'AbortError', translationKey: 'statusCancelled' });
+    expect(take[1].operation.signal.aborted).toBe(false);
+    take[0].reply({ success: true });
+    take[1].reply({ success: true });
+    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'progress', current: 1, total: 2 });
+    expect(second.postMessage.mock.calls[1]).toEqual([{ kind: 'result', value: { success: true } }]);
+    second.onDisconnect.emit();
+    expect(take[1].operation.signal.aborted).toBe(false);
+  });
+
+  it('rejects malformed operation payloads with an error distinct from a closed channel', () => {
+    const port = pdfPort();
+    port.onMessage.emit({ type: 'RENDER_ALL_PDF_PAGES', data: { operationId: 'not-an-operation' } });
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'result', value: {
+      success: false, error: 'Invalid PDF request', translationKey: 'errorPdfInvalid', translationParams: {}
+    } });
+    expect(handlers.handleRenderAllPdfPages).not.toHaveBeenCalled();
+  });
+
+  it('accepts PDF ports from its background worker', () => {
+    const otherDocument = pdfPort({ ...trustedSender, url: 'chrome-extension://test-extension-id/options.html' });
+    expect(otherDocument.disconnect).toHaveBeenCalledOnce();
+    expect(otherDocument.onMessage.addListener).not.toHaveBeenCalled();
   });
 
   it('ignores messages for other extension contexts', () => {

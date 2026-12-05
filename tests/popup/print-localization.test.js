@@ -20,6 +20,7 @@ it('localizes a missing print document and forwards its identity in the owned fa
   const packets = chrome.runtime.sendMessage.mock.calls.map(([value]) => value).filter(value => value.action === 'printJobFailed');
   expect(packets).toEqual([{ action: 'printJobFailed', data: { printJobId: job, processingRunId: run, error: 'No content in storage', translationKey: 'errorPrintContentUnavailable', translationParams: {} } }]);
   expect(document.documentElement.lang).toBe('ru');
+  expect(document.title).toBe(tSync('errorPrintPage', 'ru'));
   expect(document.body.textContent).not.toContain('No content in storage');
   expect(takePrintJob).toHaveBeenCalledWith(job);
   expect(removePrintJob).toHaveBeenCalledWith(job);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockPdfConnect } from '../helpers/pdf-port.js';
 
 const state = vi.hoisted(() => ({ current: 'a', entries: new Map(), save: null, handler: null, localize: null }));
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn() }));
@@ -20,12 +21,14 @@ import { beginPdfOperation, removePdfOperation, takePdfOperationBlob } from '../
 import { savePdfData, removePdfData } from '../../scripts/api/pdf-storage.js';
 const bytes = () => new TextEncoder().encode('%PDF-1.7\nSynthetic bytes').buffer;
 const image = { imageData: 'data:image/jpeg;base64,AQ==', width: 600, height: 800 };
-const messages = () => chrome.runtime.sendMessage.mock.calls.map(([message]) => message);
+const ports = [];
+const messages = () => ports.flatMap(port => port.postMessage.mock.calls.map(([message]) => message));
 const renders = () => messages().filter(message => message.type.startsWith('RENDER_'));
 const tick = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks();
+  ports.length = 0;
   state.current = 'a'; state.entries.clear(); state.save = null; state.handler = null; state.localize = null;
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network fetch'); }));
   vi.stubGlobal('chrome', {
@@ -33,12 +36,12 @@ beforeEach(() => {
       onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
       getURL: path => `chrome-extension://test-extension-id/${path}`,
       getContexts: vi.fn(async () => [{}]),
-      sendMessage: vi.fn((message, callback) => {
+      connect: mockPdfConnect((message, callback) => {
         if (state.handler?.(message, callback)) return;
         callback(message.type === 'RENDER_ALL_PDF_PAGES'
           ? { success: true, images: Array.from({ length: message.data.totalPages }, (_, i) => ({ pageNum: i + 1, ref: `${message.data.operationId}:${i + 1}`, width: 600, height: 800 })) }
           : { success: true, ...image });
-      })
+      }, ports)
     },
     offscreen: { createDocument: vi.fn(), closeDocument: vi.fn() },
     tabs: { create: vi.fn(), update: vi.fn(), remove: vi.fn() },
@@ -178,7 +181,7 @@ describe('PDF page rendering transport', () => {
     state.current = 'b'; await vi.advanceTimersByTimeAsync(50); await rejected;
     release(); await tick();
     expect(state.entries.size).toBe(0); expect(renders()).toHaveLength(0);
-    expect(messages().some(message => message.type === 'CANCEL_PDF_RENDER')).toBe(false);
+    expect(ports).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -197,7 +200,6 @@ describe('PDF page rendering transport', () => {
     state.entries.set('file:///document.pdf', bytes());
     state.handler = (message, callback) => {
       if (message.type.startsWith('RENDER_')) { callbacks.set(message.data.operationId, callback); return true; }
-      if (message.type === 'CANCEL_PDF_RENDER') { callback({ success: true }); return true; }
       return false;
     };
     const a = renderAllPdfPages('file:///document.pdf', 1, 1, bytes(), { checkCancelled: () => { if (cancelled) throw new Error('A cancelled'); } });
@@ -207,7 +209,8 @@ describe('PDF page rendering transport', () => {
     const [first, second] = renders();
     expect(first.data.pdfDataRef).not.toBe(second.data.pdfDataRef);
     cancelled = true; await vi.advanceTimersByTimeAsync(50); await rejected;
-    expect(messages().filter(message => message.type === 'CANCEL_PDF_RENDER')).toEqual([{ target: 'offscreen', type: 'CANCEL_PDF_RENDER', data: { operationId: first.data.operationId } }]);
+    expect(ports[0].disconnect).toHaveBeenCalledOnce();
+    expect(ports[1].disconnect).not.toHaveBeenCalled();
     callbacks.get(second.data.operationId)({ success: true, images: Array.from({ length: second.data.totalPages }, (_, index) => ({ pageNum: index + 1, ref: `${second.data.operationId}:${index + 1}`, width: 600, height: 800 })) }); await expect(b).resolves.toMatchObject({ pages: expect.arrayContaining([expect.objectContaining({ width: 600, height: 800 })]) });
     expect(state.entries.has(first.data.pdfDataRef)).toBe(false);
     callbacks.get(first.data.operationId)({ success: false, error: 'Cancelled', translationKey: 'statusCancelled' }); await tick();
@@ -223,7 +226,8 @@ describe('PDF page rendering transport', () => {
     const pending = renderAllPdfPages('file:///document.pdf', 1, 1, bytes());
     const rejected = expect(pending).rejects.toMatchObject({ translationKey: 'errorTimeout' });
     await vi.advanceTimersByTimeAsync(400); await rejected;
-    expect(messages().at(-1)).toMatchObject({ type: 'CANCEL_PDF_RENDER', data: { operationId: renders()[0].data.operationId } });
+    expect(ports).toHaveLength(1);
+    expect(ports[0].disconnect).toHaveBeenCalledOnce();
     expect(state.entries.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
     reply({ success: false, error: 'Cancelled' }); await tick();
     expect(state.entries.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
@@ -239,5 +243,35 @@ describe('PDF page rendering transport', () => {
     await tick(); expect(release).toBeTypeOf('function');
     expect(state.entries.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
     release(); await rejected;
+  });
+
+  it('reports renderer loss and releases the admitted input', async () => {
+    state.handler = () => true;
+    const pending = renderAllPdfPages('file:///document.pdf', 1, 1, bytes());
+    const rejected = expect(pending).rejects.toMatchObject({ translationKey: 'errorPdfJsLoadFailed' });
+    await tick();
+    ports[0].onDisconnect.emit();
+    await rejected;
+    expect(ports[0].disconnect).toHaveBeenCalledOnce();
+    expect(state.entries.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('accepts monotone progress on the admitted port only', async () => {
+    let finish;
+    state.handler = (_message, reply) => { finish = reply; return true; };
+    const onProgress = vi.fn();
+    const pending = getPdfMetadata('file:///document.pdf', bytes(), { onProgress });
+    await tick();
+    const progress = (current, total) => ports[0].onMessage.emit({ kind: 'progress', current, total });
+    progress(1, 2);
+    progress(1, 2);
+    progress(3, 2);
+    progress(2, 2);
+    await tick();
+    finish({ success: true, numPages: 2 });
+    await pending;
+    expect(onProgress.mock.calls).toEqual([[1, 2], [2, 2]]);
+    expect(ports[0].disconnect).toHaveBeenCalledOnce();
   });
 });

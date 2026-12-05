@@ -79,11 +79,13 @@ describe('PDF pipeline integrity', () => {
     [{ outputFormat: 'audio' }, false, false],
     [{ outputFormat: 'pdf', language: 'ja' }, true, false],
     [{ outputFormat: 'markdown', extractionOnly: true }, false, false],
-  ])('uses text-layer extraction with the appropriate visual-page policy for %o', async (options, preserveImagePages, preserveOriginalEquations) => {
+  ])('uses text-layer extraction with the appropriate artwork policy for %o', async (options, preserveImagePages, preserveOriginalArtwork) => {
     extractPdfContent.mockResolvedValue({ title: 'Document', content: [{ type: 'paragraph', text: 'Native text.' }] });
     await processPdfDocument({ ...input, mode: 'automatic', ...options }, 'https://example.org/document.pdf');
     expect(extractPdfContent).toHaveBeenCalledWith('https://example.org/document.pdf', pdfBytes,
-      expect.objectContaining({ preserveImagePages, preserveOriginalEquations }));
+      expect.objectContaining({
+        preserveImagePages, preserveOriginalFigures: preserveOriginalArtwork, preserveOriginalEquations: preserveOriginalArtwork
+      }));
     expect(callAIWithImageAndHistory).not.toHaveBeenCalled();
   });
   it('reads an allowed local PDF directly without requesting a picker or viewer extraction', async () => {

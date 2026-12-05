@@ -25,7 +25,8 @@ export const ELEMENT_IDS = {
   PDF_FILE_SELECTION_MODAL_MESSAGE: 'pdfFileSelectionModalMessage',
   PDF_FILE_SELECTION_MODAL_OK: 'pdfFileSelectionModalOk',
   TIMER_DISPLAY: 'timerDisplay',
-  PDF_SETTINGS_DIVIDER: 'pdfSettingsDivider'
+  PDF_SETTINGS_DIVIDER: 'pdfSettingsDivider',
+  PDF_RESET_STYLES_DIVIDER: 'pdfResetStylesDivider'
 };
 
 // Storage keys for chrome.storage.local

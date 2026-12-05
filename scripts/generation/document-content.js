@@ -149,6 +149,8 @@ export function renderTableHtml(item, sourceUrl = '', { xhtml = false, assumeFir
   };
   const escapeAttribute = xhtml ? escapeXml : escapeHtml;
   const id = item.id ? ` id="${escapeAttribute(item.id)}"` : '';
+  const directionAttribute = value => ['ltr', 'rtl', 'auto'].includes(value) ? ` dir="${value}"` : '';
+  const tableAttributes = id + directionAttribute(item.direction);
   const layout = verifiedTableLayout(item);
   if (!layout) {
     const hasHeaders = item.hasHeaders !== false && (assumeFirstRowHeader || item.hasHeaders === true ||
@@ -156,9 +158,9 @@ export function renderTableHtml(item, sourceUrl = '', { xhtml = false, assumeFir
     const headers = hasHeaders ? `<thead><tr>${(values[0] || []).map(value => `<th>${render(value)}</th>`).join('')}</tr></thead>` : '';
     const body = values.slice(hasHeaders ? 1 : 0).filter(Array.isArray)
       .map(row => `<tr>${row.map(value => `<td>${render(value)}</td>`).join('')}</tr>`).join('');
-    return `<table${id}>${headers}<tbody>${body}</tbody></table>`;
+    return `<table${tableAttributes}>${headers}<tbody>${body}</tbody></table>`;
   }
-  let html = `<table${id}>`, previousGroup = '';
+  let html = `<table${tableAttributes}>`, previousGroup = '';
   const groups = Array.isArray(item.columnGroups) ? item.columnGroups : [];
   if (groups.every(span => Number.isInteger(span) && span > 0) && groups.reduce((width, span) => width + span, 0) <= layout.columns) {
     html += groups.map(span => `<colgroup span="${span}"></colgroup>`).join('');
@@ -181,7 +183,7 @@ export function renderTableHtml(item, sourceUrl = '', { xhtml = false, assumeFir
         (cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : '') + (cell.scope ? ` scope="${cell.scope}"` : '') +
         (typeof cell.id === 'string' && cell.id ? ` id="${escapeAttribute(cell.id)}"` : '') +
         (Array.isArray(cell.headerIds) ? ` headers="${escapeAttribute(cell.headerIds.filter(id => headingIds.has(id) && id !== cell.id).join(' '))}"` : '') +
-        (cell.muted === true ? ' class="table-muted"' : '');
+        (cell.muted === true ? ' class="table-muted"' : '') + directionAttribute(cell.direction);
       html += `<${tag}${attributes}>${render(layout.values[rowIndex][column])}</${tag}>`;
       column += cell.colSpan;
     }

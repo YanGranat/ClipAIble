@@ -3,6 +3,7 @@
 
 import { log, logWarn } from '../../../utils/logging.js';
 import { processPageItemsToLines } from '../utils/item-transformer.js';
+import { getPdfTextViewport } from '../utils/text-viewport.js';
 
 /**
  * Collect all lines from all pages for global gap analysis
@@ -19,11 +20,11 @@ export async function collectAllLinesForGapAnalysis(pdf, numPages, requestOption
   for (let pageNum = 1; pageNum <= numPages; pageNum++) {
     await requestOptions.checkCancelled?.();
     const page = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1.0 });
     
     try {
       const textContent = await page.getTextContent();
       const textItems = textContent.items || [];
+      const viewport = getPdfTextViewport(page, textContent);
       
       // Process items: transform, apply formatting, group into lines
       // For gap analysis, we don't need graphics data, but we need empty metrics object

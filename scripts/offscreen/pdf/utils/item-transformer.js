@@ -33,7 +33,7 @@ export function transformTextItems(textItems, viewport, pageNum) {
       
       const [viewportX, viewportY] = transformCoordinates(pdfX, pdfY, viewport);
       
-      const itemHeight = Math.abs(transform[3]) || Math.abs(item.height) || FONT_SIZE_THRESHOLDS.DEFAULT_FONT_SIZE;
+      const itemHeight = Math.hypot(transform[2], transform[3]) || Math.abs(item.height) || FONT_SIZE_THRESHOLDS.DEFAULT_FONT_SIZE;
       const itemWidth = item.width || 0;
       const widthHeightRatio = itemHeight > 0 ? itemWidth / itemHeight : 0;
       

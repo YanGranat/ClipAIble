@@ -20,6 +20,22 @@ const visibleText = elements => elements.map(element => element.type === 'table'
   ? element.rows.flat().join(' ') : element.text || '').join(' ');
 
 describe('PDF table residual content', () => {
+  it.each(['ltr', 'rtl'])('retains short %s paragraphs printed on parallel baselines', dir => {
+    const parts = dir === 'rtl'
+      ? ['\u05D4\u05E6\u05D5\u05D5\u05EA \u05D1\u05D3\u05E7 \u05D0\u05EA \u05D4\u05DE\u05D3\u05D9\u05D3\u05D5\u05EA.', '\u05D4\u05D7\u05D5\u05E7\u05E8\u05D9\u05DD \u05D7\u05D6\u05E8\u05D5 \u05E2\u05DC \u05D4\u05D1\u05D3\u05D9\u05E7\u05D4 \u05D9\u05D7\u05D3 \u05E2\u05DD', '\u05DB\u05DC \u05D4\u05DE\u05EA\u05E0\u05D3\u05D1\u05D9\u05DD.']
+      : ['The team recorded the first readings.', 'The research group checked the measurements with', 'the parking attendants.'];
+    const elements = Array.from({ length: 2 }, (_, index) => {
+      const x = 30 + index * 220;
+      const lines = parts.map((text, row) => {
+        const shift = dir === 'rtl' && row === 2 ? 120 : 0;
+        const item = { x: x + shift, width: 180 - shift, str: text, dir };
+        return { ...line(text, item.x, 75 + row * 17, false), items: [item] };
+      });
+      return column(lines, index, 'paragraph');
+    });
+    expect(mergeColumnElementsIntoTables(elements, { baseFontSize: 11 })).toEqual(elements);
+  });
+
   it('preserves a heading line outside the table when its column block also contains table cells', () => {
     const section = line('Section overview', 60, 83, true);
     const grouped = groupLinesIntoElements([section, ...left], { ...metrics, columnIndex: 0 });

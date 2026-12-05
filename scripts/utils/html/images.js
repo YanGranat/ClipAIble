@@ -4,7 +4,7 @@
 import { log, logWarn, logError } from '../logging.js';
 import { getUILanguage, formatStatusUpdate } from '../../locales.js';
 import { isValidExternalUrl } from '../security.js';
-import { MAX_IMAGE_BYTES, assertImageResultsUsable, detectImageMime, imageDataError, imageDataUrlBytes, readImageBytes } from './image-bytes.js';
+import { MAX_IMAGE_BYTES, detectImageMime, imageDataError, imageDataUrlBytes, readImageBytes } from './image-bytes.js';
 import { normalizeImageBlob } from '../../api/image-rasterization.js';
 import { getProcessingSignal } from '../../state/processing.js';
 import { CONFIG } from '../config.js';
@@ -169,7 +169,7 @@ export async function processImagesInBatches(images, concurrency, updateState, p
             progress: 82 + Math.floor((processed / total) * 13) 
           });
         }
-        return { img, base64: null, index: globalIndex, error: e.message, errorCode: e.code };
+        return { img, base64: null, index: globalIndex, error: e.message };
       }
     });
     
@@ -264,7 +264,6 @@ export async function embedImages(html, content, updateState, escapeAttr, option
   if (options.processingRunId && getProcessingSignal(options.processingRunId).aborted) {
     throw getProcessingSignal(options.processingRunId).reason;
   }
-  assertImageResultsUsable(results);
 
   const bySource = new Map();
   for (const { img, base64 } of results) {
@@ -279,7 +278,7 @@ export async function embedImages(html, content, updateState, escapeAttr, option
     if (!source || !bySource.has(source[1])) return tag;
     const { img, base64 } = bySource.get(source[1]);
     if (base64) return tag.replace(source[0], () => ' src="' + escapeAttr(base64) + '"');
-    if (!isValidExternalUrl(img.src)) return '';
+    if (!isValidExternalUrl(img.src)) return escapeAttr(img.alt || '');
     const alt = /\salt="([^"]*)"/i.exec(tag)?.[1] || escapeAttr(img.alt || img.src);
     return '<a href="' + source[1] + '">' + alt + '</a>';
   });

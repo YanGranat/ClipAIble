@@ -161,13 +161,13 @@ export function sanitizeFilename(name) {
   
   // Remove path traversal attempts (../, ..\, etc.)
   let sanitized = name
-    .replace(/[\x00-\x1F\x7F]/g, '') // Remove controls before empty-name checks
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Noncharacter_Code_Point}]/gu, '') // Disallowed in Chrome download paths
     .replace(/\.\./g, '')           // Remove .. sequences
     .replace(/[<>:"/\\|?*]/g, '')   // Remove invalid characters for Windows/Unix
     .replace(/\s+/g, '_')            // Replace spaces with underscores
     .replace(/_+/g, '_')             // Collapse multiple underscores
     .replace(/^_|_$/g, '')          // Remove leading/trailing underscores
-    .replace(/^\.+|[. ]+$/g, '')
+    .replace(/^[.~]+|[. ]+$/g, '')
     .substring(0, 200)
     .replace(/[\uD800-\uDBFF]$/, '')
     .replace(/[. ]+$/g, '');
@@ -178,6 +178,8 @@ export function sanitizeFilename(name) {
   }
   
   if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(sanitized)) sanitized = '_' + sanitized;
+  // A short basename with a tilde can be interpreted as a Windows 8.3 alias.
+  if (sanitized.length <= 8 && !sanitized.includes('.')) sanitized = sanitized.replace(/~/g, '-');
   
   return sanitized;
 }

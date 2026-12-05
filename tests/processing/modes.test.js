@@ -10,6 +10,8 @@ import {
   extractContentWithSelectors
 } from '../../scripts/processing/modes.js';
 
+const extractionProgress = vi.hoisted(() => vi.fn(async () => {}));
+
 // Mock dependencies
 vi.mock('../../scripts/utils/logging.js', () => ({
   log: vi.fn(),
@@ -138,7 +140,7 @@ vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
   updateProgress: vi.fn(async () => {}),
   getProcessingCallbacks: () => ({
     updateState: vi.fn(),
-    updateProgress: vi.fn(async () => {}),
+    updateProgress: extractionProgress,
     checkCancellation: vi.fn(async () => {})
   })
 }));
@@ -539,6 +541,12 @@ describe('processing/modes', () => {
       expect(result.title).toBe('Test Title');
       expect(callAI).toHaveBeenCalledTimes(2);
       expect(result.content.map(item => item.text)).toEqual(['Chunk 1 content', 'Chunk 2 content']);
+      expect(extractionProgress.mock.calls).toEqual([
+        [expect.objectContaining({ id: 'analyzing' }), 'statusAnalyzingPage', 5],
+        [expect.objectContaining({ id: 'extracting' }), 'statusExtractingContent', 10],
+        [expect.objectContaining({ id: 'extracting' }), 'statusProcessingChunk', 10, { params: { current: 1, total: 2 } }],
+        [expect.objectContaining({ id: 'extracting' }), 'statusProcessingChunk', 12, { params: { current: 2, total: 2 } }],
+      ]);
     });
 
     it('should throw error if HTML is missing', async () => {
@@ -613,7 +621,7 @@ describe('processing/modes', () => {
 
       expect(result.title).toBe('Test Title');
       expect(result.content).toHaveLength(2);
-      expect(global.chrome.scripting.executeScript).toHaveBeenCalled();
+      expect(global.chrome.scripting.executeScript).toHaveBeenCalledWith(expect.objectContaining({ world: 'ISOLATED' }));
     });
 
     it('should throw error if tabId is missing', async () => {
@@ -759,7 +767,9 @@ describe('processing/modes', () => {
 
       expect(result.title).toBe('Test Title');
       expect(result.content).toHaveLength(2);
-      expect(global.chrome.scripting.executeScript).toHaveBeenCalled();
+      expect(global.chrome.scripting.executeScript).toHaveBeenCalledWith(
+        expect.objectContaining({ func: extractFromPageInlined, world: 'ISOLATED' })
+      );
     });
 
     it('should throw error if tabId is missing', async () => {
@@ -886,6 +896,17 @@ describe('processing/modes', () => {
         1,
         { articleContainer: '.article' },
         'https://example.com',
+        vi.fn()
+      )).rejects.toThrow('page changed');
+      expect(global.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    });
+
+    it('rejects navigation before injecting selectors into another hash route', async () => {
+      global.chrome.tabs.get.mockResolvedValueOnce({ url: 'https://example.com/#/new-report', id: 1 });
+      await expect(extractContentWithSelectors(
+        1,
+        { articleContainer: '.article' },
+        'https://example.com/#/original-report',
         vi.fn()
       )).rejects.toThrow('page changed');
       expect(global.chrome.scripting.executeScript).not.toHaveBeenCalled();

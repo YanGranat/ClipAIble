@@ -17,6 +17,7 @@ import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filt
 import { cleanTitleFromServiceTokens, stripHtml } from '../utils/html.js';
 import { detectLocalLanguage } from '../translation/index.js';
 import { extractAutomaticallyInlined } from '../extraction/automatic.js';
+import { isSameReadingPage } from '../extraction/page-address.js';
 import { getUILanguage, tSync } from '../locales.js';
 import { getProcessingCallbacks, getAIRequestOptions } from '../utils/pipeline-helpers.js';
 import { getUILanguageCached } from '../utils/ui-language.js';
@@ -93,9 +94,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     if (cachedEntry) await updateProgress(PROCESSING_STAGES.ANALYZING, 'statusUsingCachedSelectors', 3);
   }
 
-  const uiLangExtracting = await getUILanguage();
-  const extractingStatus = tSync('statusExtractingContent', uiLangExtracting);
-  updateState({ stage: PROCESSING_STAGES.EXTRACTING.id, status: extractingStatus, progress: 5 });
+  await updateProgress(PROCESSING_STAGES.EXTRACTING, 'statusExtractingContent', 5);
 
   let results;
   let extractedContent = null;
@@ -139,9 +138,10 @@ export async function processWithoutAI(data, extractFromPageInlined) {
         }, extractionTimeout);
       });
       
+      // The DOM is shared, but page scripts can replace JavaScript primitives in their own world.
       const scriptPromise = chrome.scripting.executeScript({
         target: { tabId: tabId },
-        world: 'MAIN',
+        world: 'ISOLATED',
         func: extractAutomaticallyInlined,
         args: [url, enableDebugInfo] // Pass enableDebugInfo flag
       });
@@ -261,7 +261,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     }
     
     if (text.trim()) {
-      detectedLanguage = await detectLocalLanguage(text, getAIRequestOptions(data));
+      detectedLanguage = await detectLocalLanguage(text, { ...getAIRequestOptions(data), declaredLanguage: result.detectedLanguage });
     } else {
       log('⚠️ LANGUAGE DETECTION: No text found for detection, using default', {
         defaultLanguage: 'en',
@@ -322,7 +322,7 @@ function normalizeHtmlExtractionResponse(result) {
  * @returns {Promise<Object>} {title, author, content, publishDate}
  */
 export async function processWithExtractMode(data) {
-  const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
+  const { updateProgress, checkCancellation } = getProcessingCallbacks(data);
   const { html, url, title, apiKey, model } = data;
 
   log('Starting AI Extract', { htmlLength: html?.length, model });
@@ -353,9 +353,7 @@ export async function processWithExtractMode(data) {
   });
   
 
-  const uiLangExtracting = await getUILanguage();
-  const extractingContentStatus = tSync('statusExtractingContent', uiLangExtracting);
-  updateState({ stage: PROCESSING_STAGES.EXTRACTING.id, status: extractingContentStatus, progress: 10 });
+  await updateProgress(PROCESSING_STAGES.EXTRACTING, 'statusExtractingContent', 10);
   
   // Check if processing was cancelled before chunk processing
   await checkCancellation('chunk processing');
@@ -436,7 +434,7 @@ async function processSingleChunk(html, url, title, apiKey, model, data) {
  * @returns {Promise<Object>} {title, content, publishDate}
  */
 async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
-  const { updateState, updateProgress, checkCancellation } = getProcessingCallbacks(data);
+  const { updateProgress, checkCancellation } = getProcessingCallbacks(data);
   const chunksStartTime = Date.now();
   const totalChunks = chunks.length;
   const totalSize = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
@@ -464,11 +462,10 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
     
     const isFirst = i === 0;
     
-    const progressBase = 5 + Math.floor((i / chunks.length) * 10);
-    const chunkStatus = tSync('statusProcessingChunk', await getUILanguageCached())
-      .replace('{current}', String(i + 1))
-      .replace('{total}', String(chunks.length));
-    updateState({ stage: PROCESSING_STAGES.EXTRACTING.id, status: chunkStatus, progress: progressBase });
+    const progress = 10 + Math.floor((i / totalChunks) * 5);
+    await updateProgress(PROCESSING_STAGES.EXTRACTING, 'statusProcessingChunk', progress, {
+      params: { current: i + 1, total: totalChunks }
+    });
 
     const systemPrompt = buildChunkSystemPrompt(i, chunks.length, getAIRequestOptions(data));
     const userPrompt = buildChunkUserPrompt(chunks[i], url, title, i, chunks.length);
@@ -591,23 +588,17 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
   let tab;
   try { tab = await chrome.tabs.get(tabId); }
   catch { throw new Error(tSync('errorTabClosedDuringProcessing', uiLang)); }
-  const expectedUrl = new URL(baseUrl);
-  const currentUrl = new URL(tab.url);
-  expectedUrl.hash = '';
-  currentUrl.hash = '';
-  if (expectedUrl.href !== currentUrl.href) {
+  if (!isSameReadingPage(baseUrl, tab.url)) {
     throw new Error('The page changed during processing. Open the intended page and try again.');
   }
 
   const enableDebugInfo = CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING;
   let results;
   try {
-    // Execute extraction function directly in the page context
-    // Using world: 'MAIN' to access page's DOM properly
-    // SECURITY: baseUrl and selectors are validated above
+    // Read the same DOM with the same JavaScript isolation as automatic extraction.
     results = await chrome.scripting.executeScript({
       target: { tabId: tabId },
-      world: 'MAIN',
+      world: 'ISOLATED',
       func: extractFromPageInlined,
       args: [baseUrl, enableDebugInfo, selectors]
     });

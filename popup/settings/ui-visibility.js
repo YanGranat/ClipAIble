@@ -210,16 +210,13 @@ export function initUIVisibility(deps) {
     ];
     setDisplayForIds(pdfStyleIds, showStyleSettings ? 'block' : 'none');
     
-    // PDF settings divider (special handling - it's a .settings-divider, not .setting-item)
-    const pdfSettingsDivider = document.getElementById(ELEMENT_IDS.PDF_SETTINGS_DIVIDER);
-    if (pdfSettingsDivider) {
-      if (showStyleSettings) {
-        pdfSettingsDivider.classList.remove('hidden');
-        pdfSettingsDivider.style.display = '';
-      } else {
-        pdfSettingsDivider.classList.add('hidden');
-        pdfSettingsDivider.style.display = 'none';
-      }
+    const pdfStyleActions = [
+      getElement(ELEMENT_IDS.PDF_SETTINGS_DIVIDER),
+      getElement(ELEMENT_IDS.PDF_RESET_STYLES_DIVIDER),
+      elements.resetStylesBtn
+    ];
+    for (const control of pdfStyleActions) {
+      control?.classList.toggle('hidden', !showStyleSettings);
     }
 
     // ============================================

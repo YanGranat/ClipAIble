@@ -137,10 +137,21 @@ export function shouldIgnoreMetadataTitle(title) {
   return ignoredTitles.includes(lower);
 }
 
+/** Use the file's name without copying its address or query into the document. */
+export function getPdfFilenameTitle(url) {
+  let filename;
+  try { filename = new URL(url).pathname.split('/').at(-1) || ''; }
+  catch { return ''; }
+  try { filename = decodeURIComponent(filename); }
+  catch { /* Retain the original filename when it cannot be decoded. */ }
+  return filename.replace(/\.pdf$/i, '').trim();
+}
+
 /** Consume a rendered title only while still in the first page's front matter. */
 function removeMetadataTitleHeading(elements, title) {
   if (elements.length < 2) return; // Keep a title-only page exportable.
-  const normalize = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  // Embedded Arabic fonts may map a yeh glyph to its Persian code point.
+  const normalize = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').replace(/\u06cc/g, '\u064a').toLowerCase();
   const target = normalize(title);
   for (const [index, element] of elements.entries()) {
     if (element.pageNum !== 1) break;
@@ -325,10 +336,8 @@ export function extractTitle({ metadataTitle, elements, url }) {
   
   // Priority 5: Filename fallback
   if (!title) {
-    const urlParts = url.split('/');
-    const filename = urlParts[urlParts.length - 1].split('?')[0];
-    title = filename.replace('.pdf', '').replace(/%20/g, ' ') || 'Untitled PDF';
-    log('[PDF v3] Using filename as title fallback', { title, filename });
+    title = getPdfFilenameTitle(url) || 'Untitled PDF';
+    log('[PDF v3] Using filename as title fallback', { title });
   }
   
   return { title, elements: finalElements };

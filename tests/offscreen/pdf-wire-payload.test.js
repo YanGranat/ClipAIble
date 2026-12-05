@@ -10,10 +10,9 @@ it('sends document content and real progress without copying analysis metrics in
     options.onProgress(1, 2); options.onProgress(2, 2);
     return { title: 'Sample document', content, metrics };
   });
-  chrome.runtime.sendMessage.mockImplementation(async () => ({}));
   const reply = vi.fn();
-  await handleExtractPdf('request', { operationId: 'sample-operation', pdfUrl: 'https://example.org/file.pdf' }, reply);
+  const progress = vi.fn();
+  await handleExtractPdf('request', { operationId: 'sample-operation', pdfUrl: 'https://example.org/file.pdf' }, reply, undefined, progress);
   expect(reply).toHaveBeenCalledExactlyOnceWith({ success: true, result: { title: 'Sample document', content } });
-  expect(chrome.runtime.sendMessage.mock.calls.map(([message]) => [message.data.current, message.data.total]))
-    .toEqual([[1, 2], [2, 2]]);
+  expect(progress.mock.calls).toEqual([[1, 2], [2, 2]]);
 });

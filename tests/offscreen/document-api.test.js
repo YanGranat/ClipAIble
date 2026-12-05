@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { pcmToWav } from '../../scripts/api/audio-format.js';
+import { mockPdfConnect } from '../helpers/pdf-port.js';
 
 const dependencies = vi.hoisted(() => ({ currentRun: 'current', worker: null, controllers: new Map(), downloads: new Map() }));
 const audio = () => pcmToWav(new Uint8Array([1, 2]).buffer, 22050);
@@ -63,10 +64,10 @@ describe('Shared offscreen document API', () => {
         getURL: path => `chrome-extension://test-extension-id/${path}`,
         getManifest: () => ({ permissions: [] }),
         getContexts: vi.fn(async () => exists ? [{ documentId: 'offscreen' }] : []),
+        connect: mockPdfConnect((_message, reply) => reply({ success: true, numPages: 1, metadata: {} })),
         sendMessage: vi.fn((message, callback) => {
           if (onMessage && onMessage(message, callback)) return;
           if (message.type === 'PIPER_TTS') storeAudio(message, callback);
-          else if (message.type === 'GET_PDF_METADATA') callback({ success: true, numPages: 1, metadata: {} });
           else callback({ success: true, voices: [] });
         })
       },

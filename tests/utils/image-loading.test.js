@@ -31,8 +31,14 @@ it('embeds normalized SVG bytes instead of bypassing the decoder for data URLs',
   expect(normalizeImageBlob).toHaveBeenCalledOnce();
 });
 
-it('rejects typed image validation failures without retaining unsafe input markup', async () => {
-  await expect(embedImages('<img src="data:text/html,example">', [{ type: 'image', src: 'data:text/html,example' }], null, escapeAttr)).rejects.toMatchObject({ code: 'IMAGE_UNSUPPORTED_TYPE' });
+it('keeps the article and valid images when another image contains unsupported data', async () => {
+  const source = 'data:text/html,example';
+  const html = `<p>First observation.</p><figure><img src="${source}"><figcaption>Sample plot</figcaption></figure><img src="${png}"><p>Last observation.</p>`;
+  const content = [{ type: 'image', src: source, alt: 'Plot unavailable' }, { type: 'image', src: png }];
+  expect(await embedImages(html, content, null, escapeAttr)).toBe(
+    `<p>First observation.</p><figure>Plot unavailable<figcaption>Sample plot</figcaption></figure><img src="${png}"><p>Last observation.</p>`
+  );
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('keeps an ordinary unavailable image as a link without retrying it in the print document', async () => {

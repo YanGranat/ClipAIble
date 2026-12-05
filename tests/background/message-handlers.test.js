@@ -154,10 +154,8 @@ describe('background.js message handlers', () => {
       expect(respond).not.toHaveBeenCalled();
     });
 
-    it.each([
-      { target: 'pdf-progress', type: 'PDF_PROGRESS' },
-      { action: 'youtubeSubtitlesResult', requestId: 'sample-request', result: {} }
-    ])('leaves operation replies to their scoped listeners', request => {
+    it('leaves YouTube subtitle replies to their scoped listener', () => {
+      const request = { action: 'youtubeSubtitlesResult', requestId: 'sample-request', result: {} };
       const respond = vi.fn(), ensureInitialization = vi.fn();
       expect(routeMessage(request, mockSender, respond, { ...mockDeps, ensureInitialization })).toBe(false);
       expect(respond).not.toHaveBeenCalled();

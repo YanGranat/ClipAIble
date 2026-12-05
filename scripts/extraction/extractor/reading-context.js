@@ -5,9 +5,9 @@ import { RELATED_ARTICLES_PATTERNS } from '../patterns/exclusion-patterns.js';
 
 const DECLARED_BODY = '[itemprop~="articleBody"],.instapaper_body';
 export const EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY;
-export const DOCUMENT_CONTENTS = '[role~="doc-toc"],nav.toc,nav#toc,nav[data-toc],ol.toc,ul.toc';
+export const DOCUMENT_CONTENTS = '[role~="doc-toc"],[id="toc" i],nav[data-toc],:is(nav,ol,ul,p)[class~="toc" i]';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
-const RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|also in .+)$/i;
+const RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|also in .+)$/i;
 const ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
 const FLAT_RECOMMENDATION_LABELS = 'p,h2,h3,h4,h5,h6,b,strong,span';
 const normalizedLabel = value => (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -44,6 +44,24 @@ export function isEditorialOwner(element) {
       doc.querySelector('meta[property="og:type"]')?.getAttribute('content')?.toLowerCase() !== 'article') return false;
   return !Array.from(doc.querySelectorAll('article,[role~="article"]')).some(other =>
     other !== element && ownHeadings(other).some(heading => normalizedLabel(heading.textContent)));
+}
+
+/** Identify a published edition with its own headline context and distinct reading sections. */
+export function isNewsletterEdition(element) {
+  if (!element?.matches('.newsletter:is(.main,main,article,[role~="main"],[role~="article"])') ||
+      element.closest(INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[hidden],[inert]')) return false;
+  const previous = element.previousElementSibling;
+  const masthead = previous?.matches('a[href]') && !previous.textContent.trim() ? previous.previousElementSibling : previous;
+  const headline = masthead?.matches('h1') ? masthead : masthead?.querySelector('h1');
+  if (!isDocumentHeadline(headline) && !Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline)) return false;
+  let readingSections = 0;
+  for (const section of element.children) {
+    if (!section.matches('section,div') || !section.querySelector('h2,h3,h4,h5,h6') || section.querySelector('form,input[type="email"]')) continue;
+    const prose = Array.from(section.querySelectorAll('p,li')).filter(node =>
+      !node.closest(INTERFACE_REGIONS + ',aside,form,a[href],[hidden],[inert]') && normalizedLabel(node.textContent).length >= 50);
+    if (prose.length >= 2 && ++readingSections >= 2) return true;
+  }
+  return false;
 }
 
 /** Resolve a direct image destination without treating a linked page as an image. */
@@ -97,6 +115,7 @@ export function findImagePreviewCaption(link) {
 
 /** Compound layout labels can enclose the editorial owner without owning a panel. */
 export function isEditorialLayoutLabel(region, source, role) {
+  if (role === 'newsletter' && isNewsletterEdition(region)) return true;
   if (role === 'header' && region.matches('table') && !region.closest(INTERFACE_REGIONS + ',header') &&
       Array.from(region.querySelectorAll('th')).some(cell => cell.closest('table') === region)) {
     const labels = [region.id, ...region.classList].filter(name => /(?:^|[-_])header(?:$|[-_])/i.test(name));
@@ -124,6 +143,14 @@ export function isEditorialLayoutLabel(region, source, role) {
       labels.every(name => /^(?:(?:has|with|without)[-_]comments?|comments?[-_](?:enabled|disabled|available))$/i.test(name)) &&
       !region.closest(INTERFACE_REGIONS + ',aside,[role~="complementary"]') &&
       Array.from(region.querySelectorAll('h1')).some(isDocumentHeadline);
+  }
+  if (role === 'toc') {
+    // A layout with a contents panel still owns its reading flow.
+    const labels = [region.id, ...region.classList].filter(name => /(?:^|[-_])toc(?:$|[-_])/i.test(name));
+    return isSemanticReadingScope(region) && !region.closest(INTERFACE_REGIONS) &&
+      !region.matches(DOCUMENT_CONTENTS) && Boolean(region.querySelector('p,pre,blockquote,table')) &&
+      labels.length > 0 && labels.every(name =>
+        /^(?:[a-z0-9]+[-_])*(?:has|with|without)[-_]toc(?:[-_]layout)?$/i.test(name));
   }
   if (role === 'modal') {
     if (!isSemanticReadingScope(region) || region.closest(INTERFACE_REGIONS)) return false;
@@ -170,10 +197,10 @@ export function isReadingOwned(element, roots = []) {
 
 /** A contents list identifies its own document section headings, including nested anchors. */
 function readDeclaredContents(root) {
-  const candidates = DOCUMENT_CONTENTS + ',div#toc,section#toc,div.contents,section.contents';
+  const candidates = DOCUMENT_CONTENTS + ',div.contents,section.contents';
   const groups = [];
   for (const contents of root.querySelectorAll(candidates)) {
-    if (!contents.matches(DOCUMENT_CONTENTS + ',#toc') &&
+    if (!contents.matches(DOCUMENT_CONTENTS) &&
         !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || '')) continue;
     const links = Array.from(contents.querySelectorAll('a[href]'));
     const headings = links.map(link => {
@@ -267,6 +294,138 @@ function findLinkedArticleCards(root, linkedPage, containsLinkedTarget) {
   return regions;
 }
 
+const ACCESSORY_EXCLUSIONS = 'figure,pre,blockquote,table,math,[role~="doc-bibliography"],[role~="doc-endnotes"],[role~="doc-toc"]';
+const CARD_CLASS = /(?:^|[-_/])(?:cards?|teaser|preview)(?:$|[-_/])/i;
+const ACTION_PANEL_CLASS = /(?:^|[-_])(?:cta|call[-_]to[-_]action|next[-_]steps)(?:$|[-_])/i;
+const BUTTON_CLASS = /(?:^|[-_])(?:btn|button)(?:$|[-_])/i;
+const hasClass = (element, pattern) => Array.from(element.classList).some(name => pattern.test(name));
+
+/** Exclude repeated carousel copies while retaining distinct and independently referenced slides. */
+export function findReplicatedCarouselSlides(root) {
+  const carouselSelector = '[aria-roledescription="carousel" i],[class*="carousel" i]';
+  const originalSelector = '[role~="tabpanel"][id]:not([id=""])';
+  const groups = new Set(Array.from(root.querySelectorAll(originalSelector), slide => slide.parentElement));
+  const copies = [];
+  const sourceAttributes = ['src', 'srcset', 'data-src', 'data-srcset', 'data-lazy', 'data-lazy-src', 'data-original', 'data-full-src'];
+  const signature = slide => {
+    const media = Array.from(slide.querySelectorAll('picture source,img'));
+    const sources = media.map(element => sourceAttributes.map(name => element.getAttribute(name)));
+    const caption = normalizedLabel(slide.textContent);
+    if (!caption || !sources.some(values => values.some(Boolean))) return null;
+    const presentation = media.map(element => [element.localName, element.getAttribute('alt'),
+      element.getAttribute('media'), element.getAttribute('type'), element.getAttribute('sizes')]);
+    const links = Array.from(slide.querySelectorAll('a[href]'), link => link.getAttribute('href'));
+    return JSON.stringify([sources, presentation, caption, links]);
+  };
+  for (const group of groups) {
+    const carousel = group?.closest(carouselSelector);
+    if (!carousel || !root.contains(carousel) ||
+        !(carousel.matches('[aria-roledescription="carousel" i]') || hasClass(carousel, /(?:^|[-_])carousel(?:$|[-_])/i))) continue;
+    const slides = Array.from(group.children);
+    const originals = slides.filter(slide => slide.matches(originalSelector));
+    if (originals.length < 2) continue;
+    const originalSignatures = new Set(originals.map(signature).filter(Boolean));
+    for (const slide of slides) {
+      if (slide.matches('[id]:not([id=""])') ||
+          slide.querySelector('[id]:not([id=""]),a[name]:not([name=""])')) continue;
+      if (slide.getAttribute('aria-hidden') !== 'true' && !hasClass(slide, /(?:^|[-_])(?:cloned?|duplicate)(?:$|[-_])/i)) continue;
+      if (originalSignatures.has(signature(slide))) copies.push(slide);
+    }
+  }
+  return copies;
+}
+
+/** A ranked rail links to other stories and sits beside the reading flow. */
+function findRankedStoryLists(root, linkedPage, containsLinkedTarget) {
+  return Array.from(root.querySelectorAll(':is(aside,[role~="complementary"]) ol[class]')).filter(list => {
+    if (!hasClass(list, /(?:^|[-_])(?:rank(?:ed|ing)?(?:[-_]?list)?|most[-_]read|trending|popular)(?:$|[-_])/i) ||
+        list.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(list)) return false;
+    const aside = list.closest('aside,[role~="complementary"]');
+    if (!Array.from(aside.parentElement.children).some(sibling => sibling !== aside &&
+        !sibling.matches(INTERFACE_REGIONS) && sibling.querySelectorAll('p').length >= 2)) return false;
+    const rows = Array.from(list.children);
+    if (rows.length < 3) return false;
+    const destinations = new Set();
+    for (const row of rows) {
+      const link = row.firstElementChild;
+      if (!row.matches('li') || row.children.length !== 1 || !link.matches('a[href]') ||
+          !link.querySelector('img,picture') || !normalizedLabel(link.textContent) || !containsOnlyCardText(row, null, [link])) return false;
+      const destination = linkedPage(link);
+      if (!destination || imageAssetDestination(link) || getDocumentFragmentTarget(link)) return false;
+      destinations.add(destination);
+    }
+    return destinations.size === rows.length;
+  });
+}
+
+/** Repeated illustrated links can form an independent card container without ARTICLE markup. */
+function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
+  const groups = new Set();
+  const cardsByParent = new Map();
+  const splitLinkCards = new Set();
+  for (const link of root.querySelectorAll('a[href]:has(img,picture)')) {
+    if (link.closest(ACCESSORY_EXCLUSIONS) || link.matches('[rel~="next"],[rel~="prev"]') ||
+        imageAssetDestination(link) || !linkedPage(link)) continue;
+    let card = link;
+    if (!normalizedLabel(link.textContent) || !link.querySelector('p,h2,h3,h4,h5,h6')) {
+      const owner = link.parentElement;
+      if (!hasClass(owner, CARD_CLASS)) continue;
+      const actions = Array.from(owner.querySelectorAll('a[href]'));
+      if (actions.length !== 2 || !actions.some(action => action !== link && normalizedLabel(action.textContent) &&
+          linkedPage(action) === linkedPage(link))) continue;
+      card = owner;
+      splitLinkCards.add(card);
+    }
+    const wrapper = card.parentElement;
+    const parent = wrapper.children.length === 1 && hasClass(wrapper, CARD_CLASS) ? wrapper.parentElement : wrapper;
+    if (!parent || parent === root || !root.contains(parent)) continue;
+    const cards = cardsByParent.get(parent) || [];
+    cards.push(card);
+    cardsByParent.set(parent, cards);
+  }
+  for (const [parent, cards] of cardsByParent) {
+    if (cards.length < 2 || containsLinkedTarget(parent) || parent.querySelector(ACCESSORY_EXCLUSIONS) ||
+        new Set(cards.map(linkedPage)).size < 2) continue;
+    const container = parent.parentElement;
+    const header = parent.previousElementSibling;
+    const outsideHeading = container !== root && container.children.length === 2 && container.firstElementChild === header &&
+      !header?.querySelector('h1,p,img,article,' + ACCESSORY_EXCLUSIONS) &&
+      header?.querySelectorAll('a[href]').length <= 1 && !containsLinkedTarget(container)
+      ? header.querySelector(HEADINGS) : null;
+    if (cards.some(card => splitLinkCards.has(card))) {
+      const headings = Array.from(parent.querySelectorAll(HEADINGS)).filter(heading => !cards.some(card => card.contains(heading)));
+      const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
+      if (heading && RELATED_HEADING.test(normalizedLabel(heading.textContent)) && containsOnlyCardText(parent, heading, cards)) {
+        groups.add(heading === outsideHeading ? container : parent);
+      }
+      continue;
+    }
+    if (!containsOnlyCardText(parent, null, cards)) continue;
+    if (!hasClass(parent, CARD_CLASS) && !cards.every(card =>
+      hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) ||
+      Array.from(card.children).some(child => hasClass(child, CARD_CLASS)))) continue;
+    if (outsideHeading) groups.add(container);
+    else groups.add(parent);
+  }
+  return [...groups];
+}
+
+/** Exclude compact publisher action panels while preserving areas with independent reading content. */
+function findActionPanels(root, linkedPage, containsLinkedTarget) {
+  return Array.from(root.querySelectorAll('div[class*="cta"],section[class*="cta"],div[class*="next-steps"],section[class*="next-steps"],[class*="call-to-action"]')).filter(panel => {
+    if (!hasClass(panel, ACTION_PANEL_CLASS) || panel.closest(ACCESSORY_EXCLUSIONS) ||
+        panel.querySelector('article,main,h1,img,picture,video,' + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return false;
+    const links = Array.from(panel.querySelectorAll('a[href]'));
+    if (links.length < 1 || links.length > 3 || !links.every(link => !link.closest('p') && linkedPage(link) &&
+        (link.matches('[role~="button"]') || hasClass(link, BUTTON_CLASS)))) return false;
+    const headings = panel.querySelectorAll(HEADINGS);
+    const descriptions = Array.from(panel.querySelectorAll('p'));
+    return headings.length === 1 && descriptions.length <= 2 &&
+      descriptions.every(paragraph => normalizedLabel(paragraph.textContent).length <= 260) &&
+      normalizedLabel(panel.textContent).length <= 650;
+  });
+}
+
 /** Find independent navigation collections by their heading and linked card structure. */
 export function findRecommendationRegions(root) {
   const linkedTargets = new Set(Array.from(root.querySelectorAll('a[href*="#"]'), getDocumentFragmentTarget));
@@ -283,7 +442,12 @@ export function findRecommendationRegions(root) {
       return /^https?:$/.test(url.protocol) && url.href !== page.href ? url.href : null;
     } catch { return null; }
   }
-  const regions = findLinkedArticleCards(root, linkedPage, containsLinkedTarget);
+  const regions = [
+    ...findLinkedArticleCards(root, linkedPage, containsLinkedTarget),
+    ...findIllustratedCardGroups(root, linkedPage, containsLinkedTarget),
+    ...findRankedStoryLists(root, linkedPage, containsLinkedTarget),
+    ...findActionPanels(root, linkedPage, containsLinkedTarget)
+  ];
   for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
     if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') ||
         Array.from(linkedTargets).some(target => target && panel.contains(target))) continue;
@@ -365,6 +529,7 @@ export function findRecommendationRegions(root) {
  * @returns {Element[]}
  */
 export function findPublisherAccessoryRegions(root) {
+  if (root === root.ownerDocument.body) return findRepeatedAlphabeticalNavigation(root);
   if (!root.matches('article,[role~="article"]') || !isEditorialOwner(root)) return [];
   const bodySelector = DECLARED_BODY + ',.entry-content,.post-content,.article-content,.article-body,.post-body,.wp-block-post-content';
   const bodies = Array.from(root.querySelectorAll(bodySelector)).filter(body =>
@@ -396,6 +561,39 @@ export function findPublisherAccessoryRegions(root) {
     }
   }
   return panels;
+}
+
+/** Older sites duplicate a directory's letter shortcuts around a standalone document. */
+function findRepeatedAlphabeticalNavigation(body) {
+  const children = Array.from(body.children);
+  const headline = children.findIndex(child => child.matches('h1'));
+  let lastParagraph = children.length - 1;
+  while (lastParagraph > headline) {
+    const child = children[lastParagraph];
+    if (child.matches('p') && normalizedLabel(child.textContent).length >= 80 && !child.querySelector('a[href*="#"]')) break;
+    lastParagraph--;
+  }
+  if (headline < 1 || lastParagraph <= headline) return [];
+
+  const pageUrl = body.ownerDocument.URL.split('#')[0];
+  const indexLinks = region => {
+    const hrefs = new Set();
+    for (const link of region.querySelectorAll('a[href*="#"]')) {
+      const label = normalizedLabel(link.textContent);
+      if (!/^\p{L}$/u.test(label)) continue;
+      const href = /** @type {HTMLAnchorElement} */ (link).href;
+      const [page, fragment] = href.split('#');
+      if (page !== pageUrl && fragment?.toLowerCase() === label) hrefs.add(href);
+    }
+    if (hrefs.size < 8 || new Set(Array.from(hrefs, href => href.split('#')[0])).size !== 1) return '';
+    return [...hrefs].sort().join('\n');
+  };
+  const candidates = regions => regions.filter(region => region.matches('table,div,p'))
+    .map(region => ({ region, links: indexLinks(region) })).filter(entry => entry.links);
+  const before = candidates(children.slice(0, headline));
+  const after = candidates(children.slice(lastParagraph + 1));
+  return [...before.filter(entry => after.some(other => entry.links === other.links)),
+    ...after.filter(entry => before.some(other => entry.links === other.links))].map(entry => entry.region);
 }
 
 function isWhitespaceNode(node) {

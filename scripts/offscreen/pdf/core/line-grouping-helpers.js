@@ -4,7 +4,7 @@
 import { log } from '../../../utils/logging.js';
 import { calculateGapStatistics } from '../utils/statistics.js';
 import { findColumnForItem } from '../utils/column-helpers.js';
-import { collateLine } from './text-collation.js';
+import { collateLine, isRightToLeftText } from './text-collation.js';
 
 /**
  * Calculate statistics for a Y-cluster to determine column gap threshold
@@ -82,7 +82,7 @@ export function calculateClusterStatistics(xSorted, preliminaryColumns = []) {
 /**
  * Split a Y-cluster into sub-clusters based on X-gaps
  * 
- * @param {Array<{x: number, [key: string]: any}>} xSorted - Items sorted by X coordinate
+ * @param {Array<{x: number, str?: string, dir?: string, [key: string]: any}>} xSorted - Items sorted by X coordinate
  * @param {{threshold: number, avgFontSize: number, avgItemWidth: number, [key: string]: any}} stats - Statistics from calculateClusterStatistics
  * @param {Array<{start: number, end: number}>} [preliminaryColumns] - Optional preliminary column boundaries
  * @param {number} clusterIdx - Cluster index for logging
@@ -90,6 +90,7 @@ export function calculateClusterStatistics(xSorted, preliminaryColumns = []) {
  */
 export function splitClusterByXGaps(xSorted, stats, preliminaryColumns = [], clusterIdx = 0) {
   const { avgGap, medianGap, percentile75, percentile90, avgItemWidth, avgFontSize, columnGapThreshold, usePreliminaryColumns } = stats;
+  const rightToLeft = isRightToLeftText(xSorted);
   
   if (usePreliminaryColumns) {
     log(`[PDF v3] iterItemsToLines: Cluster [${clusterIdx}] - Using preliminary columns, lowered threshold to ${columnGapThreshold.toFixed(2)}`);
@@ -132,7 +133,10 @@ export function splitClusterByXGaps(xSorted, stats, preliminaryColumns = [], clu
     const isPdfplumberStyleGap = xGap > Math.max(3, avgFontSize * 0.25);
     
     // Split if gap is significant
-    if (isDifferentPreliminaryColumn || isLargeGap || isStatisticalOutlier || isVeryLargeGap || isSignificantGap || isRelativeGap || isAboveAverage || isAboveMedian || isPdfplumberStyleGap) {
+    const separatesRuns = rightToLeft
+      ? xGap > Math.max(10, avgFontSize * 0.85)
+      : isDifferentPreliminaryColumn || isLargeGap || isStatisticalOutlier || isVeryLargeGap || isSignificantGap || isRelativeGap || isAboveAverage || isAboveMedian || isPdfplumberStyleGap;
+    if (separatesRuns) {
       if (currentSubCluster.length > 0) {
         xSubClusters.push(currentSubCluster);
         const reason = isDifferentPreliminaryColumn ? 'different preliminary columns' : 

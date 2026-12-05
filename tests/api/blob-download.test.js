@@ -39,6 +39,23 @@ it('observes an already completed download when its terminal event preceded the 
   expect(listeners.size).toBe(0);
 });
 
+it('identifies a rejected save and cleans up its data', async () => {
+  chrome.downloads.download.mockRejectedValueOnce(new Error('Invalid filename'));
+  await expect(downloadBlob(new Blob(['sample']), 'example.wav', 'owner-a')).rejects.toMatchObject({
+    message: 'Invalid filename', translationKey: 'errorSaveFileFailed'
+  });
+  expect(removeDownload).toHaveBeenCalledOnce();
+  expect(listeners.size).toBe(0);
+});
+
+it('identifies a save interrupted after admission', async () => {
+  chrome.downloads.search.mockResolvedValueOnce([{ id: 7, state: 'interrupted' }]);
+  await expect(downloadBlob(new Blob(['sample']), 'example.wav', 'owner-a')).rejects.toMatchObject({
+    code: 'DOWNLOAD_INTERRUPTED', translationKey: 'errorSaveFileFailed'
+  });
+  expect(removeDownload).toHaveBeenCalledOnce();
+});
+
 it('cancels only its captured download and ignores a late start response', async () => {
   let start;
   chrome.downloads.download.mockImplementation(() => new Promise(resolve => { start = resolve; }));

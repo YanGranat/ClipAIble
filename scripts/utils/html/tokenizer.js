@@ -104,7 +104,7 @@ export function safeLink(value, sourceUrl = '', allowFileProtocol = false) {
   }
 }
 
-const INLINE = new Set('a strong b em i u s del ins code br sub sup mark small span abbr cite q time dfn kbd var samp'.split(' '));
+const INLINE = new Set('a strong b em i u s del ins code br sub sup mark small span abbr bdi cite q time dfn kbd var samp'.split(' '));
 const BLOCK = new Set([...INLINE, ...'h1 h2 h3 h4 h5 h6 p hr pre blockquote ul ol li table thead tbody tfoot tr th td'.split(' ')]);
 const VOID = new Set(['br', 'hr']);
 const BLOCK_BOUNDARIES = new Set('p div li tr h1 h2 h3 h4 h5 h6 blockquote ul ol pre table section article'.split(' '));
@@ -167,6 +167,8 @@ export function renderRich(value, sourceUrl = '', options = {}, block = false) {
         attrs.push(`${name}="${escapeText(value)}"`);
       } else if ((name === 'title' && ['a', 'abbr'].includes(tag)) || (name === 'datetime' && tag === 'time')) {
         attrs.push(`${name}="${escapeText(value)}"`);
+      } else if (name === 'dir' && /^(?:ltr|rtl|auto)$/i.test(value)) {
+        attrs.push(`dir="${value.toLowerCase()}"`);
       } else if (name === 'role' && tag === 'a' && !literal.length && value.trim() === 'doc-backlink') {
         attrs.push('role="doc-backlink"');
       } else if (name === 'cite' && tag === 'q') {

@@ -4,8 +4,9 @@
 
 import { compareDomOrder, getDocumentFragmentTarget, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
-import { DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
+import { DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
+import { findWrappedImageCaption } from './images.js';
 import { getAnnotationTarget } from './annotations.js';
 
 const LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="listbox"],[role="tablist"],[role="menu"])[aria-labelledby]';
@@ -15,23 +16,15 @@ export function semanticClassNames(element) {
   return Array.from(element.classList).filter(name => !name.includes('[') && !/^(?:group|peer)\//.test(name)).join(' ').toLowerCase();
 }
 
-/** Publisher access labels may remain on prose already visible in the reader. */
-function isVisibleArticleProse(win, element, readingRoots, batch) {
-  if (!element.matches('p.paywall') || !readingRoots.some(root => root.contains(element)) ||
-      !element.closest('article,[itemprop~="articleBody"],[role~="article"]') ||
-      element.closest('aside,form,dialog,[hidden],[inert],[aria-hidden="true"]') ||
-      element.querySelector('button,input,[role~="button"]')) return false;
-  const bounds = element.getBoundingClientRect();
-  if (bounds.width <= 1 || bounds.height <= 1) return false;
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    const style = safeGetComputedStyle(win, parent);
-    if (style?.opacity === '0' || style?.contentVisibility === 'hidden') return false;
-    if (/^(?:hidden|clip)$/.test(style?.overflowY || '')) {
-      const outer = parent.getBoundingClientRect();
-      if (bounds.top < outer.top || bounds.bottom > outer.bottom + 1) return false;
-    }
-  }
-  const hasBarrier = () => Array.from(win.document.querySelectorAll(
+const PROSE_LAYOUT_ROLES = new Set(['share', 'social', 'related', 'toolbar', 'toc', 'byline', 'sidebar', 'subscribe']);
+const PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|promotion|widget|banner|rail|box|cta|panel|prompt|signup)(?:$|[-_])/;
+const PROSE_INTERFACE_REGIONS = INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[role~="banner"]';
+const PROSE_BOUNDARY = PROSE_INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"]';
+const READING_LANDMARK = 'article,[role~="article"],[itemprop~="articleBody"],main,[role~="main"]';
+
+function hasVisibleReadingBarrier(win, batch) {
+  if (batch?.hasReadingBarrier !== undefined) return batch.hasReadingBarrier;
+  const blocked = Array.from(win.document.querySelectorAll(
     '[aria-modal="true"],[class*="paywall-modal" i],[data-testid*="paywall" i],[class*="payment-wall" i]'
   )).some(node => {
     const rect = node.getBoundingClientRect();
@@ -39,8 +32,99 @@ function isVisibleArticleProse(win, element, readingRoots, batch) {
     return rect.height > 1 && rect.width > 1 && style?.visibility !== 'hidden' && style?.display !== 'none' &&
       (node.getAttribute('aria-modal') === 'true' || !!node.querySelector('a[href],button,form'));
   });
-  if (batch && batch.hasReadingBarrier === undefined) batch.hasReadingBarrier = hasBarrier();
-  return !(batch ? batch.hasReadingBarrier : hasBarrier());
+  if (batch) batch.hasReadingBarrier = blocked;
+  return blocked;
+}
+
+/** @param {Window} win @param {Element} element */
+export function isReadingBoxVisible(win, element) {
+  if (element.closest(PROSE_BOUNDARY)) return false;
+  const bounds = element.getBoundingClientRect();
+  if (bounds.width <= 1 || bounds.height <= 1) return false;
+  for (let node = element; node; node = node.parentElement) {
+    const style = safeGetComputedStyle(win, node);
+    if (style?.display === 'none' || style?.visibility === 'hidden' ||
+        style?.opacity === '0' || style?.contentVisibility === 'hidden') return false;
+    if (node !== element && /^(?:hidden|clip)$/.test(style?.overflowY || '')) {
+      const outer = node.getBoundingClientRect();
+      if (bounds.top < outer.top || bounds.bottom > outer.bottom + 1) return false;
+    }
+  }
+  return true;
+}
+
+/** Publisher access labels may remain on prose already visible in the reader. */
+function isVisibleArticleProse(win, element, readingRoots, batch) {
+  return element.matches('p.paywall') && readingRoots.some(root => root.contains(element)) &&
+    !!element.closest('article,[itemprop~="articleBody"],[role~="article"]') &&
+    !element.querySelector('button,input,[role~="button"]') &&
+    isReadingBoxVisible(win, element) && !hasVisibleReadingBarrier(win, batch);
+}
+
+/** @param {Element} scope */
+function substantialProse(scope) {
+  return Array.from(scope.querySelectorAll('p')).filter(paragraph => {
+    const length = (paragraph.textContent || '').trim().length;
+    if (length < 60 || paragraph.closest(PROSE_INTERFACE_REGIONS)) return false;
+    const linked = Array.from(paragraph.querySelectorAll('a[href]')).reduce((sum, link) =>
+      sum + (link.textContent || '').trim().length, 0);
+    return length - linked >= length * 0.7;
+  });
+}
+
+/** Compound labels on the principal reading flow do not define independent interface panels. */
+/**
+ * @param {Element} region
+ * @param {Element[]} readingRoots
+ */
+function ownsPublicationFlow(region, readingRoots, batch) {
+  const cache = batch ? batch.publicationFlowOwners ??= new WeakMap() : null;
+  if (cache?.has(region)) return cache.get(region);
+  const selected = readingRoots.find(root => root.contains(region) || region.contains(root));
+  const scope = selected?.closest(READING_LANDMARK);
+  const landmark = scope?.closest('main,[role~="main"]') || scope;
+  const confirmed = isEditorialOwner(scope) ? scope :
+    landmark && Array.from(landmark.querySelectorAll('h1')).some(isDocumentHeadline) ? landmark : null;
+  const paragraphs = confirmed ? substantialProse(confirmed) : [];
+  const owned = paragraphs.filter(paragraph => region.contains(paragraph));
+  const result = owned.length >= 3 && owned.length >= paragraphs.length * 0.7 ? owned : null;
+  cache?.set(region, result);
+  return result;
+}
+
+function isPublicationLayoutRole(win, region, role, readingRoots, batch) {
+  if (!PROSE_LAYOUT_ROLES.has(role) || !region.matches('article,main,section,div,[role~="article"],[role~="main"]') ||
+      region.closest(PROSE_BOUNDARY) || region.matches(DOCUMENT_CONTENTS) ||
+      (role === 'byline' && !region.matches('article,[role~="article"]'))) return false;
+  const roleToken = new RegExp('(?:^|[-_])' + role + '(?:$|[-_])');
+  const labels = [region.id.toLowerCase(), ...semanticClassNames(region).split(/\s+/)].filter(label => roleToken.test(label));
+  if (!labels.length || labels.some(label => label === role || PROSE_PANEL_LABEL.test(label))) return false;
+  const owned = ownsPublicationFlow(region, readingRoots, batch);
+  if (!owned) return false;
+  if (role !== 'subscribe') return true;
+  const cache = batch ? batch.publicPublicationContent ??= new WeakMap() : null;
+  if (cache?.has(region)) return cache.get(region);
+  const visible = !hasVisibleReadingBarrier(win, batch) &&
+    !region.querySelector('form,button,input,[role~="button"]') &&
+    owned.every(paragraph => isReadingBoxVisible(win, paragraph));
+  cache?.set(region, visible);
+  return visible;
+}
+
+/** Recognize a visible image-and-caption pair inside the article's reading flow. */
+function isCaptionedReadingWidget(win, region, readingRoots, batch) {
+  const cache = batch ? batch.captionedReadingWidgets ??= new WeakMap() : null;
+  if (cache?.has(region)) return cache.get(region);
+  const root = readingRoots.find(node => node !== region && node.contains(region) &&
+    !node.matches('body,html') && node.querySelector('p'));
+  const image = root && !region.closest(PROSE_BOUNDARY + ',a[href]') &&
+    !region.querySelector('a[href],figure,article,form,button,input,[role~="button"],video,audio,iframe') &&
+    region.querySelector('img');
+  const caption = image && findWrappedImageCaption(image);
+  const result = !!(caption && region.contains(caption) && !hasVisibleReadingBarrier(win, batch) &&
+    isReadingBoxVisible(win, image) && isReadingBoxVisible(win, caption));
+  cache?.set(region, result);
+  return result;
 }
 
 /** Index the ARIA labels of controls once for a batch of reading candidates. */
@@ -314,7 +398,71 @@ export function findPublisherFormRegions(root) {
     }
   }
   for (const region of findPublisherWidgets(root, linkedTargets)) regions.add(region);
+  for (const region of findPublisherEngagement(root, linkedTargets)) regions.add(region);
   return [...regions];
+}
+
+/** Keep publishing controls attached to their action, not the surrounding reading block. */
+function findPublisherEngagement(root, linkedTargets) {
+  const regions = [];
+  const authoredContext = 'blockquote,pre,figure,figcaption,table,[role~="doc-appendix"]';
+  const ownsFragment = element => [...linkedTargets].some(target => target && element.contains(target));
+  const normalize = text => (text || '').trim().replace(/\s+/g, ' ');
+  const page = new URL(root.ownerDocument.URL);
+  const pagePath = page.pathname.replace(/\/$/, '');
+  for (const link of root.querySelectorAll('a[href]:is(.button,.btn,[role~="button"])')) {
+    if (!/^(?:leave a (?:comment|reply)|join the discussion)$/i.test(normalize(link.textContent)) ||
+        link.closest(authoredContext)) continue;
+    const row = link.parentElement;
+    if (row === root || !row?.matches('p,div') || row.childElementCount !== 1 ||
+        normalize(row.textContent) !== normalize(link.textContent) || ownsFragment(row)) continue;
+    const signup = row.previousElementSibling;
+    if (!signup || !Array.from(signup.classList).some(name =>
+      /^(?:subscribe|subscription|newsletter)[-_](?:widget|banner|panel|signup)$/i.test(name)) ||
+      !Array.from(signup.querySelectorAll('a,button,[role~="button"]')).some(control =>
+        SUBSCRIBE_PROMPT.test(normalize(control.textContent || control.getAttribute('aria-label'))))) continue;
+
+    try {
+      const target = new URL(link.getAttribute('href'), link.baseURI);
+      if (target.origin === page.origin && [`${pagePath}/comments`, `${pagePath}/discussion`]
+        .includes(target.pathname.replace(/\/$/, ''))) regions.push(row);
+    } catch { /* Ignore malformed actions. */ }
+  }
+
+  const actions = 'a,button,[role~="button"]';
+  const countLabel = /^\p{N}[\p{N}.,\s]*\s+(likes?|reactions?|shares?|reposts?|restacks?|comments?)$/iu;
+  const protectedRegion = `${PROTECTED_READING},${authoredContext},h2,h3,h4,h5,h6`;
+  for (const control of root.querySelectorAll('a:not([href]),button,[role~="button"]')) {
+    if (!countLabel.test(normalize(control.textContent)) || control.closest(`p,${authoredContext}`)) continue;
+    for (let panel = control.parentElement; panel && panel !== root; panel = panel.parentElement) {
+      if (panel.matches(protectedRegion) || panel.querySelector(protectedRegion + ',p,ul,ol,dl') || ownsFragment(panel)) break;
+      const controls = Array.from(panel.querySelectorAll(actions));
+      const labels = controls.map(node => normalize(node.textContent).match(countLabel)?.[1]?.toLowerCase().replace(/s$/, ''));
+      if (controls.length > 5 || labels.some(label => !label)) break;
+      if (new Set(labels).size < 2) continue;
+      if (!controls.some((node, index) => {
+        if (!node.hasAttribute('href')) return false;
+        try {
+          const parts = new URL(node.getAttribute('href'), node.baseURI).pathname.split('/').filter(Boolean);
+          return parts.at(-1)?.toLowerCase().replace(/s$/, '') === labels[index];
+        }
+        catch { return false; }
+      })) continue;
+      const textOnly = panel.cloneNode(true);
+      textOnly.querySelectorAll(actions).forEach(node => node.remove());
+      if (/[\p{L}\p{N}]/u.test(textOnly.textContent || '')) break;
+      for (let wrapper = panel; wrapper && wrapper !== root; wrapper = wrapper.parentElement) {
+        const preceding = wrapper.previousElementSibling;
+        if (preceding && Array.from(preceding.querySelectorAll('p')).filter(block => normalize(block.textContent).length >= 60).length >= 2) {
+          regions.push(panel);
+          break;
+        }
+        if (normalize(wrapper.parentElement?.textContent) !== normalize(wrapper.textContent)) break;
+      }
+      break;
+    }
+  }
+  return regions;
 }
 
 function findPublisherWidgets(root, linkedTargets) {
@@ -370,6 +518,7 @@ function findPublisherWidgets(root, linkedTargets) {
   regions.push(...findSearchPreviewLists(root, ownsFragment));
   regions.push(...findPublicationToolPanels(root));
   regions.push(...findPublisherFundingLinks(root, ownsFragment));
+  regions.push(...findPublisherFundingControls(root, ownsFragment));
 
   const headline = Array.from(root.querySelectorAll('h1')).find(isDocumentHeadline);
   if (!headline) return regions;
@@ -445,11 +594,67 @@ function findPublicationToolPanels(root) {
   return panels;
 }
 
+/** A donation action and payment amount controls identify publisher UI. */
+function findPublisherFundingControls(root, ownsFragment) {
+  const regions = new Set();
+  const controlLabels = control => [control.textContent, control.getAttribute('aria-label'), control.getAttribute('value')]
+    .map(label => (label || '').trim());
+  const fundingAction = /^(?:donate|make a donation|give now)(?:\s+(?:now|today|monthly|annually))?$/i;
+  const currencyAmount = /(?:\p{Sc}\s*\p{N}|\p{N}[\p{N}.,\s]*\p{Sc})/u;
+  for (const control of root.querySelectorAll(FORM_CONTROL)) {
+    if (!controlLabels(control).some(label => fundingAction.test(label)) ||
+        control.closest('pre,blockquote,figure,[role~="doc-appendix"]')) continue;
+    const panel = control.closest('form,section,aside,[role~="region"],.cta-panel');
+    if (!panel || panel === root || !root.contains(panel) || regions.has(panel) || ownsFragment(panel) ||
+        panel.querySelector(PROTECTED_READING) || panel.textContent.replace(/\s+/g, ' ').trim().length > 1200) continue;
+    const presetAmounts = Array.from(panel.querySelectorAll(FORM_CONTROL)).filter(option =>
+      controlLabels(option).some(label => currencyAmount.test(label)));
+    const amountInput = panel.querySelector('input[type="number"],input[name*="amount" i]');
+    if (presetAmounts.length >= 2 || (presetAmounts.length === 1 && amountInput)) regions.add(panel);
+  }
+  return [...regions];
+}
+
+/** Identify a self-contained donation appeal by its controls and destination. */
+function findCompactFundingPanel(root, link, ownsFragment) {
+  const label = link.textContent.trim().replace(/\s+/g, ' ');
+  if (!/^(?:donate(?: now)?|make a donation|give now|przekaż darowiznę|前往捐款|捐款支持)$/iu.test(label)) return null;
+  try {
+    const url = new URL(link.getAttribute('href'), link.baseURI);
+    const action = decodeURIComponent(url.pathname);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password ||
+        !/(?:\/(?:give|giving|donate|donations?|darowizna)(?:\/|$)|(?:^|[\/_-])darowizn[aeę](?:[\/_-]|$)|\/civicrm\/contribute\/transact\/?$)/iu.test(action)) return null;
+  } catch {
+    return null;
+  }
+
+  const compact = text => (text || '').replace(/\s+/g, '');
+  const rootSize = compact(root.textContent).length;
+  for (let panel = link.parentElement; panel && panel !== root; panel = panel.parentElement) {
+    if (panel.matches(PROTECTED_READING) || panel.querySelector(PROTECTED_READING + ',article,img,video,canvas,table,ul,ol,form,button,input') ||
+        ownsFragment(panel) || panel.querySelectorAll('a[href]').length !== 1) break;
+    const headings = Array.from(panel.querySelectorAll(PANEL_HEADING));
+    const descriptions = Array.from(panel.querySelectorAll('p'));
+    if (headings.length > 1 || descriptions.length > 2 || panel.querySelector('h1')) break;
+    const text = compact(panel.textContent);
+    if (text.length > 420 || rootSize - text.length < 420) break;
+    if (descriptions.length < (headings.length ? 1 : 2)) continue;
+    const parts = Array.from(panel.querySelectorAll(PANEL_HEADING + ',p,a[href]'));
+    if (text === compact(parts.map(part => part.textContent).join(''))) return panel;
+  }
+  return null;
+}
+
 /** A standalone appeal belongs to the publisher rather than the article. */
 function findPublisherFundingLinks(root, ownsFragment) {
   const regions = [];
   for (const link of root.querySelectorAll('a[href]')) {
     if (link.closest('p,blockquote,pre,figure,figcaption,li,table,[role~="doc-appendix"]') || ownsFragment(link)) continue;
+    const compactPanel = findCompactFundingPanel(root, link, ownsFragment);
+    if (compactPanel) {
+      regions.push(compactPanel);
+      continue;
+    }
     const wrapper = link.parentElement;
     if (!isSingleChildBlock(wrapper) || ownsFragment(wrapper) || link.querySelector('p,article,table,pre,blockquote')) continue;
     const message = link.textContent.trim().replace(/\s+/g, ' ');
@@ -528,6 +733,28 @@ function addPanelSkipControls(panel, label, regions) {
   }
 }
 
+/** Index groups link to reading sections, which can carry their own TOC class. */
+function findIndexDestinations(document, readingRoots) {
+  const groups = new Map();
+  for (const link of document.querySelectorAll('a[href*="#"]')) {
+    const group = link.closest('ul,ol,nav,[role~="navigation"],' + DOCUMENT_CONTENTS);
+    if (!group) continue;
+    const target = getDocumentFragmentTarget(link);
+    if (!target || group.contains(target) || !isReadingOwned(target, readingRoots)) continue;
+    if (!groups.has(group)) groups.set(group, new Set());
+    groups.get(group).add(target);
+  }
+  const owners = new Map();
+  for (const [group, targets] of groups) {
+    if (targets.size < 2) continue;
+    for (const target of targets) {
+      if (!owners.has(target)) owners.set(target, []);
+      owners.get(target).push(group);
+    }
+  }
+  return owners;
+}
+
 /**
  * Check if element should be excluded from extraction
  * This is the main filtering function with many exclusion conditions
@@ -552,8 +779,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const className = semanticClassNames(element);
   const id = (element.id || '').toLowerCase();
   
-  // Semantic containers (article, main) should be more lenient
-  const isSemanticContainer = tagName === 'article' || tagName === 'main';
+  const isSemanticContainer = tagName === 'article' || tagName === 'main' || isNewsletterEdition(element);
   const isImageOrFigure = tagName === 'img' || tagName === 'figure';
   const readingOwned = isReadingOwned(element, readingRoots);
   const authoredHeading = readingOwned && /^h[1-6]$/.test(tagName);
@@ -578,6 +804,32 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
       ? batch.contentsHeadings ??= new Set(readingRoots.flatMap(findContentsHeadings))
       : new Set(readingRoots.flatMap(findContentsHeadings));
     return headings.has(heading);
+  };
+  const ownsContentsDestination = node => {
+    if (node.matches(DOCUMENT_CONTENTS + ',nav,[role~="navigation"]') || !isReadingOwned(node, readingRoots) ||
+        !node.querySelector('p,pre,figure,table,blockquote,ol,ul')) return false;
+    const destinations = batch
+      ? batch.indexDestinations ??= findIndexDestinations(node.ownerDocument, readingRoots)
+      : findIndexDestinations(node.ownerDocument, readingRoots);
+    const indexes = section => [section, ...section.querySelectorAll('[id]')]
+      .flatMap(target => (destinations.get(target) || []).filter(index => !section.contains(index)));
+    if (indexes(node).length) return true;
+
+    // An index may omit the introduction or conclusion of an otherwise indexed section sequence.
+    const sectionRoles = Array.from(node.classList).filter(name => /^toc[-_]\w|[-_]toc$/i.test(name));
+    if (!node.id || !sectionRoles.length || !node.parentElement ||
+        node.querySelector('nav,[role~="navigation"],form,button') ||
+        [...node.children].filter(child => child.matches('p') && child.textContent.trim().length >= 70).length < 2) return false;
+    const indexCounts = new Map();
+    for (const sibling of node.parentElement.children) {
+      if (sibling === node || sibling.tagName !== node.tagName || !sectionRoles.some(role => sibling.classList.contains(role))) continue;
+      for (const index of new Set(indexes(sibling))) {
+        const count = (indexCounts.get(index) || 0) + 1;
+        if (count >= 2) return true;
+        indexCounts.set(index, count);
+      }
+    }
+    return false;
   };
   const hasExactRole = (node, role) => node.id.toLowerCase() === role ||
     Array.from(node.classList).some(name => name.toLowerCase() === role);
@@ -701,7 +953,8 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   
   // Paywall classes
   const hasPaywallLabel = PAYWALL_CLASSES.some(paywallClass => className.includes(paywallClass) || id.includes(paywallClass));
-  const publicProse = hasPaywallLabel && isVisibleArticleProse(win, element, readingRoots, batch);
+  const publicProse = hasPaywallLabel && (isVisibleArticleProse(win, element, readingRoots, batch) ||
+    isPublicationLayoutRole(win, element, 'subscribe', readingRoots, batch));
   if (hasPaywallLabel && !publicProse) {
     return true;
   }
@@ -746,7 +999,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   // Check excluded classes with word boundaries
   const exclusionRules = batch?.exclusionRules ?? compileClassExclusions(EXCLUDED_CLASSES);
   for (const { name: excluded, word: pattern } of exclusionRules) {
-    if (publicProse && excluded === 'paywall') continue;
+    if (publicProse && (excluded === 'paywall' || excluded === 'subscribe')) continue;
     if ((authoredHeading || selectedMedia || selectedInline) && ['header', 'article-section-title'].includes(excluded)) continue;
     if (selectedMedia && excluded === 'overlay') continue;
     if (excluded === 'ad' && !strongAdRole(element)) continue;
@@ -756,8 +1009,10 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
         className === excluded || className.startsWith(excluded + '-') || 
         className.endsWith('-' + excluded)) &&
         !isEditorialLayoutLabel(element, element, excluded) &&
+        !(excluded === 'toc' && ownsContentsDestination(element)) &&
         !(excluded.startsWith('related') && ownsContentsHeading(element)) &&
         !(excluded === 'sidebar' && isReferencedReadingAside(element, readingRoots, tocRoots))) {
+      if (excluded === 'widget' && isCaptionedReadingWidget(win, element, readingRoots, batch)) continue;
       return true;
     }
   }
@@ -787,8 +1042,13 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
         const matchingRole = role.test(parentClass) || parentId === excluded ||
           (role.test(parentId) && !hasAuthoredAnchor(parent));
         if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded) ||
+            (excluded === 'toc' && ownsContentsDestination(parent)) ||
             (excluded.startsWith('related') && ownsContentsHeading(parent)) ||
             (excluded === 'sidebar' && isReferencedReadingAside(parent, readingRoots, tocRoots))) return false;
+        if (excluded === 'widget' && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+        if (isPublicationLayoutRole(win, parent, excluded, readingRoots, batch)) {
+          return excluded === 'subscribe' && !isReadingBoxVisible(win, element);
+        }
         if (excluded === 'overlay' && !parent.matches('aside,dialog,[role~="dialog"],[aria-modal="true"],[inert]') &&
             selectedFlows.some(root => parent.contains(root)) &&
             Array.from(parent.querySelectorAll('h1,[itemprop~="headline"]')).some(isDocumentHeadline)) return false;

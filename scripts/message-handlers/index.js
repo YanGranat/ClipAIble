@@ -203,7 +203,7 @@ function dispatch(route, request, sender, respond, deps) {
 
 /** @param {MessageRequest} request @param {MessageSender} sender @param {SendResponse} sendResponse @param {MessageHandlerDeps} deps */
 export function routeMessage(request, sender, sendResponse, deps) {
-  if (request?.target === 'offscreen' || request?.target === 'pdf-progress' ||
+  if (request?.target === 'offscreen' ||
       request?.action === 'youtubeSubtitlesResult' || request?.type === 'ClipAIbleYouTubeSubtitles') return false;
 
   let responseSent = false;

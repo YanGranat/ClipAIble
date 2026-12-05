@@ -154,8 +154,40 @@ it('does not offer a multipage file when a single page was requested', async () 
   await expect(generatePdfWithDebugger(1, 'Research notes', 'single', complete, setError, runId, printJobId))
     .rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
   expect(getPdfMetadata).toHaveBeenCalledWith('generated.pdf', expect.any(ArrayBuffer), { processingRunId: runId });
+  expect(chrome.debugger.sendCommand.mock.calls.filter(([, method]) => method === 'Page.printToPDF')).toHaveLength(1);
   expect(downloadBlob).not.toHaveBeenCalled();
   expect(complete).not.toHaveBeenCalled();
+});
+
+it.each(['recovered', 'still fragmented', 'ownership lost'])('uses the remaining single-page height only for owned ceiling recovery (%s)', async outcome => {
+  const first = '%PDF-1.7\n% First print\n%%EOF\n';
+  const retried = '%PDF-1.7\n% Corrected print\n%%EOF\n';
+  const heights = [];
+  chrome.debugger.sendCommand.mockImplementation(async (_, method, options) => {
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 19005, paperWidth: 0.2228, printScale: 0.1 } } };
+    if (method !== 'Page.printToPDF') return {};
+    expect(options).toMatchObject({ paperWidth: 0.2228, scale: 0.1 });
+    heights.push(options.paperHeight);
+    return { data: btoa(heights.length === 1 ? first : retried) };
+  });
+  getPdfMetadata.mockImplementationOnce(async () => {
+    if (outcome === 'ownership lost') chrome.tabs.get.mockResolvedValue({ id: 1, url: nextPrintUrl });
+    expect(chrome.debugger.detach).not.toHaveBeenCalled();
+    return { numPages: 2 };
+  }).mockResolvedValueOnce({ numPages: outcome === 'recovered' ? 1 : 2 });
+  const complete = vi.fn();
+  const generation = generatePdfWithDebugger(1, 'Research notes', 'single', complete, vi.fn(), runId, printJobId);
+  if (outcome === 'recovered') {
+    await expect(generation).resolves.toMatchObject({ success: true });
+    expect(await downloadBlob.mock.calls[0][0].text()).toBe(retried);
+    expect(complete).toHaveBeenCalledOnce();
+  } else {
+    await expect(generation).rejects.toMatchObject({ translationKey: 'errorPdfGenerationFailed' });
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+  }
+  expect(heights).toEqual(outcome === 'ownership lost' ? [(19005 + 16) / 96] : [(19005 + 16) / 96, 200]);
+  expect(chrome.debugger.detach).toHaveBeenCalledOnce();
 });
 
 it('does not download or complete a run after Chromium returns no PDF payload', async () => {

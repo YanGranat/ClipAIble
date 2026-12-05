@@ -23,7 +23,7 @@ async function readSelectedPdf(file, expectedPdfUrl) {
       if (/[\\/]/.test(name)) throw new Error('Invalid PDF file URL');
     } catch { throw createPdfError('Invalid PDF file URL', 'errorPdfDataUnavailable'); }
     if (name && name.normalize('NFC').toLowerCase() !== file.name.normalize('NFC').toLowerCase()) {
-      throw createPdfError('Select the requested PDF file', 'errorPdfDataUnavailable');
+      throw createPdfError('Selected file does not match the open PDF', 'errorPdfFileMismatch');
     }
   }
   const bytes = await file.arrayBuffer();

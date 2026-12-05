@@ -7,8 +7,8 @@ vi.mock('../../scripts/offscreen/pdf/utils/pdf-loader.js', () => ({ loadPdfJs: (
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), criticalLog: vi.fn() }));
 vi.mock('../../scripts/utils/config.js', () => ({ CONFIG: { PDF_PARSE_TIMEOUT_MS: 500, PDF_FIRST_PAGE_RENDER_TIMEOUT_MS: 500, PDF_RENDER_TIMEOUT_MS: 500 } }));
 
-import { handleGetPdfMetadata, handleRenderAllPdfPages, handleCancelPdfRender } from '../../scripts/offscreen/message-handlers.js';
-import { startPdfRender, cancelPdfRender } from '../../scripts/offscreen/pdf/render-operations.js';
+import { handleGetPdfMetadata, handleRenderAllPdfPages } from '../../scripts/offscreen/message-handlers.js';
+import { startPdfRender } from '../../scripts/offscreen/pdf/render-operations.js';
 const data = operationId => ({ operationId, pdfData: btoa('%PDF-1.7\n'), pdfUrl: 'file:///document.pdf', pageNum: 1, totalPages: 1, scale: 1 });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const tick = () => vi.advanceTimersByTimeAsync(0);
@@ -71,18 +71,18 @@ describe('PDF rendering ownership', () => {
   });
 
   it('consumes cancellation arriving before admission without loading PDF.js', async () => {
-    const id = crypto.randomUUID();
-    handleCancelPdfRender('cancel', { operationId: id }, vi.fn());
-    const reply = vi.fn(); await handleRenderAllPdfPages('render', data(id), reply);
+    const operation = startPdfRender();
+    operation.cancel();
+    const reply = vi.fn(); await handleRenderAllPdfPages('render', data(crypto.randomUUID()), reply, operation);
     expect(reply).toHaveBeenCalledWith(expect.objectContaining({ success: false, translationKey: 'statusCancelled' }));
     expect(library.getDocument).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
   });
 
   it('aborts a stalled library wait without admitting a late loading task', async () => {
     const ready = deferred(); library.ready = ready.promise;
-    const id = crypto.randomUUID(), reply = vi.fn();
-    const pending = handleRenderAllPdfPages('render', data(id), reply); await tick();
-    cancelPdfRender(id); await pending;
+    const operation = startPdfRender(), reply = vi.fn();
+    const pending = handleRenderAllPdfPages('render', data(crypto.randomUUID()), reply, operation); await tick();
+    operation.cancel(); await pending;
     ready.resolve(library); await tick();
     expect(library.getDocument).not.toHaveBeenCalled();
     expect(reply).toHaveBeenCalledWith(expect.objectContaining({ translationKey: 'statusCancelled' }));
@@ -95,9 +95,9 @@ describe('PDF rendering ownership', () => {
     if (stage === 'metadata') a.pdf.getMetadata.mockReturnValue(stalled.promise);
     if (stage === 'outline') a.pdf.getOutline.mockReturnValue(stalled.promise);
     library.getDocument.mockReturnValueOnce(a.task).mockReturnValueOnce(b.task);
-    const id = crypto.randomUUID(), oldReply = vi.fn();
-    const old = handleRenderAllPdfPages('old', data(id), oldReply); await tick();
-    cancelPdfRender(id); await old;
+    const operation = startPdfRender(), oldReply = vi.fn();
+    const old = handleRenderAllPdfPages('old', data(crypto.randomUUID()), oldReply, operation); await tick();
+    operation.cancel(); await old;
     expect(a.task.destroy).toHaveBeenCalledOnce();
     expect(oldReply).toHaveBeenCalledWith(expect.objectContaining({ translationKey: 'statusCancelled' }));
     const nextReply = vi.fn(); await handleRenderAllPdfPages('new', data(crypto.randomUUID()), nextReply);
@@ -111,10 +111,10 @@ describe('PDF rendering ownership', () => {
     const renderTask = { promise: rendering.promise, cancel: vi.fn(() => rendering.reject(Object.assign(new Error('Cancelled'), { name: 'RenderingCancelledException' }))) };
     a.page.render.mockReturnValue(renderTask);
     library.getDocument.mockReturnValueOnce(a.task).mockReturnValueOnce(b.task);
-    const id = crypto.randomUUID(), reply = vi.fn();
-    const pending = handler('old', data(id), reply); await tick();
+    const operation = startPdfRender(), reply = vi.fn();
+    const pending = handler('old', data(crypto.randomUUID()), reply, operation); await tick();
     expect(a.page.render).toHaveBeenCalledOnce();
-    cancelPdfRender(id); await pending;
+    operation.cancel(); await pending;
     expect(renderTask.cancel).toHaveBeenCalled(); expect(a.task.destroy).toHaveBeenCalledOnce();
     expect(reply).toHaveBeenCalledWith(expect.objectContaining({ success: false, translationKey: 'statusCancelled' }));
     const replacement = vi.fn(); await handler('new', data(crypto.randomUUID()), replacement);
@@ -122,18 +122,10 @@ describe('PDF rendering ownership', () => {
     expect(b.task.destroy).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not replace an active owner when a duplicate identifier arrives', async () => {
-    const id = crypto.randomUUID(), first = startPdfRender(id), duplicate = startPdfRender(id);
-    expect(() => duplicate.check()).toThrow('already exists');
-    await duplicate.finish(); expect(() => first.check()).not.toThrow();
-    cancelPdfRender(id); expect(() => first.check()).toThrow('cancelled');
-    await first.finish(); expect(vi.getTimerCount()).toBe(0);
-  });
-
   it('cancels the tracked render before releasing its document', async () => {
-    const operationId = crypto.randomUUID(), operation = startPdfRender(operationId);
+    const operation = startPdfRender();
     const task = { promise: Promise.resolve(), cancel: vi.fn() };
-    operation.track(task); cancelPdfRender(operationId);
+    operation.track(task); operation.cancel();
     expect(task.cancel).toHaveBeenCalledOnce();
     expect(operation.signal.aborted).toBe(true);
     await operation.finish();

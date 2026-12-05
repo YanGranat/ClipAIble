@@ -1,4 +1,3 @@
-import { assertImageResultsUsable } from '../utils/html/image-bytes.js';
 import { fb2ListParagraphs } from './fb2-list.js';
 import { downloadBlob } from '../api/blob-download.js';
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection } from './document-content.js';
@@ -15,7 +14,7 @@ import { imageToBase64, processImagesInBatches } from '../utils/images.js';
 import { getDocumentLocalization, getDocumentLanguageTag, formatDateForDisplay, getLocaleFromLanguage, getExtensionVersion } from '../utils/config.js';
 import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { PROCESSING_STAGES, isCancelled } from '../state/processing.js';
-import { sanitizeFilename } from '../utils/security.js';
+import { isValidExternalUrl, sanitizeFilename } from '../utils/security.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
@@ -316,7 +315,6 @@ async function collectFb2Images(content, updateState, options) {
   );
   
   if (options?.processingRunId !== undefined && isCancelled(options.processingRunId)) throw new DOMException('Processing cancelled', 'AbortError');
-  assertImageResultsUsable(results);
 
   // Process results
   for (const { item, imageSource, index } of results) {
@@ -780,8 +778,9 @@ function contentItemToFb2(item, sourceUrl = '', indent = 1) {
     
     case 'image': {
       if (!item._fb2Id) {
-        const label = item.caption || item.alt || item.src || '';
-        const fallback = item.src ? convertInlineHtmlToFb2(`<a href="${escapeXml(item.src)}">${escapeXml(label)}</a>`, sourceUrl) : escapeXml(label);
+        const reference = isValidExternalUrl(item.src) ? item.src : '';
+        const label = documentPlainText(imageCaptionItem(item, item.alt || reference), sourceUrl);
+        const fallback = reference ? convertInlineHtmlToFb2(`<a href="${escapeXml(reference)}">${escapeXml(label)}</a>`, sourceUrl) : escapeXml(label);
         return fallback ? `\n${indentStr}  <p${anchor}>${fallback}</p>` : '';
       }
       const alt = escapeXml(item.alt || '');

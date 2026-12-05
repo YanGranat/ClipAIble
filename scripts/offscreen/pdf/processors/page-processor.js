@@ -15,6 +15,8 @@ import { extractPaintedTables } from '../utils/grid-cells.js';
 import { authoredFigureCaption } from '../figure-region.js';
 import { findEquationRegions } from '../equation-regions.js';
 import { findNumberedListRegions } from './numbered-list-regions.js';
+import { withoutRunningMarginLines } from '../analyzers/running-margins.js';
+import { getPdfTextViewport } from '../utils/text-viewport.js';
 
 /** Order the elements within one reading region, then let the page concatenate its regions. */
 function orderRegion(elements) {
@@ -115,8 +117,8 @@ function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery,
  * @param {number} pageNum - Page number
  * @param {{gapThreshold?: number, baseFontSize?: number, [key: string]: any}} metrics - PDF metrics
  * @param {(page: Object, pageNum: number) => Promise<Object|null>} [preserveImagePage] - Keep a visible page with no text layer
- * @param {(page: Object, pageNum: number, textItems: any[], caption: any, tables: any[], captionAscent?: number) => Promise<any>} [preserveFigure] - Retain a disjoint mixed-page figure
- * @param {(page: Object, pageNum: number, crops: any[]) => Promise<any[]>} [preserveEquations] - Retain disjoint display equations
+ * @param {(page: Object, pageNum: number, textItems: any[], caption: any, tables: any[], captionAscent?: number, rotation?: number) => Promise<any>} [preserveFigure] - Retain a disjoint mixed-page figure
+ * @param {(page: Object, pageNum: number, crops: any[], rotation?: number) => Promise<any[]>} [preserveEquations] - Retain disjoint display equations
  * @returns {Promise<Array<any>>} Array of extracted elements
  * @throws {Error} If text extraction fails
  * @throws {Error} If page processing fails
@@ -124,8 +126,6 @@ function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery,
 
 export async function processPage(page, pageNum, metrics, preserveImagePage, preserveFigure, preserveEquations) {
   try {
-    const viewport = page.getViewport({ scale: 1.0 });
-    
     let textContent;
     let textItems = [];
     
@@ -143,6 +143,7 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
       const image = await preserveImagePage?.(page, pageNum);
       return image ? [image] : [];
     }
+    const viewport = getPdfTextViewport(page, textContent);
   
   // Step 1.5: EXTRACT GRAPHICS (lines, rectangles) for table border detection and underline detection
   // This is optional but can improve table detection for PDFs with visible borders
@@ -208,7 +209,13 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
   //   using X-coordinate sub-clustering and preliminary columns
   // - Apply font formatting including underline detection using graphics data
   log(`[PDF v3] processPage: Page ${pageNum} - calling processPageItemsToLines with ${textItems.length} items`);
-  let lines = processPageItemsToLines(textItems, viewport, pageNum, metrics, graphicsData, textContent, page.commonObjs);
+  const pageMargins = metrics.runningMargins?.filter(line => line.pageNum === pageNum) || [];
+  const collectLines = items => {
+    const extracted = processPageItemsToLines(items, viewport, pageNum, metrics, graphicsData,
+      items === textItems ? textContent : { ...textContent, items }, page.commonObjs);
+    return pageMargins.length ? withoutRunningMarginLines(extracted, pageMargins) : extracted;
+  };
+  let lines = collectLines(textItems);
   log(`[PDF v3] processPage: Page ${pageNum} - got ${lines.length} lines from processPageItemsToLines`);
   
   if (lines.length === 0) {
@@ -221,11 +228,10 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
   let physical = extractPaintedTables(lines, metrics.graphicsData?.[pageNum], baseFontSize);
   const caption = preserveFigure ? authoredFigureCaption(textItems, viewport) : null;
   const captionAscent = caption && textContent.styles?.[caption.fontName]?.ascent;
-  const figure = caption ? await preserveFigure(page, pageNum, textItems, caption, physical.tables, captionAscent) : null;
+  const figure = caption ? await preserveFigure(page, pageNum, textItems, caption, physical.tables, captionAscent, viewport.rotation) : null;
   if (figure) {
     const remaining = textItems.filter(item => !figure.region.labelSet.has(item));
-    lines = processPageItemsToLines(remaining, viewport, pageNum, metrics, graphicsData,
-      { ...textContent, items: remaining }, page.commonObjs);
+    lines = collectLines(remaining);
     physical = extractPaintedTables(lines, metrics.graphicsData?.[pageNum], baseFontSize);
   }
   let equations = [];
@@ -238,7 +244,7 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
       catch (error) { logWarn('[PDF] Structure tree unavailable for equation preservation', { pageNum, error: error.message }); }
     }
     if (regions.length && !taggedOrUnknown) {
-      const images = await preserveEquations(page, pageNum, regions.map(region => region.crop));
+      const images = await preserveEquations(page, pageNum, regions.map(region => region.crop), viewport.rotation);
       equations = regions.flatMap((region, index) => images[index] ? [{ ...region, image: images[index] }] : []);
       const reserved = new Set(equations.flatMap(equation => [...equation.owned]));
       physical.remainingLines = physical.remainingLines.filter(line => !reserved.has(line)).concat(equations.map(equation => equation.marker))

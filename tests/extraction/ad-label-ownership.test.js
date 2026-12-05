@@ -105,3 +105,150 @@ describe('Advertising frame ownership', () => {
     expect(result.content.filter(item => item.type === 'paragraph').map(item => item.text)).toEqual([text]);
   });
 });
+const readingProse = [
+  'The morning survey recorded the first reading before the workshop opened. Two people independently checked the instrument calibration.',
+  'The afternoon measurement followed the same route under similar conditions. The team captured a second set of notes from the location.',
+  'The final inspection compared the readings and checked the paper records. A third person reviewed the recorded measurements.',
+  'The report includes a separate account of the sample preparation and the measures taken to keep the observations consistent.'
+];
+
+function publicationLayout(className, placement, extra = '') {
+  const dom = page('');
+  const { document, HTMLElement } = dom.window;
+  document.title = 'Field observations';
+  const article = document.querySelector('article');
+  const content = readingProse.map(text => '<p>' + text + '</p>').join('');
+  const main = document.createElement('main');
+  article.before(main);
+  main.append(article);
+  if (placement === 'article') {
+    article.className = className;
+    main.prepend(article.querySelector('h1'));
+    article.insertAdjacentHTML('beforeend', content + extra);
+  } else if (placement === 'landmark wrapper') {
+    const region = document.createElement('div');
+    region.className = className;
+    article.before(region);
+    region.append(article);
+    article.insertAdjacentHTML('beforeend', content + extra);
+  } else {
+    article.insertAdjacentHTML('beforeend', '<div class="' + className + '">' + content + '</div>' + extra);
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, top: 0, left: 0, right: 700, bottom: 500, width: 700, height: 500, toJSON() {}
+  });
+  dom.window.console.log = () => {};
+  return dom;
+}
+
+async function readPublicationBlocks(dom, selection = null) {
+  const extract = dom.window.eval(serialized.replace('export async function', 'async function') + '\nextractAutomaticallyInlined;');
+  const result = await extract(dom.window.location.href, false, selection);
+  return result.content;
+}
+
+async function readPublication(dom, selection = null) {
+  return (await readPublicationBlocks(dom, selection)).filter(block => block.type === 'paragraph').map(block => block.text);
+}
+
+describe('Publication body with compound interface labels', () => {
+  it.each([
+    ['content has-share-toolbar', 'body'],
+    ['report-content js-toc-content', 'body'],
+    ['publication byline-editor-jones', 'article'],
+    ['publication--with-sidebar', 'landmark wrapper'],
+    ['subscribe-article-content', 'body']
+  ])('reads dominant publication prose in %s (%s) while excluding independent panels', async (name, placement) => {
+    const controls = '<aside class="sidebar"><p>Secondary sidebar notes must stay out of the report.</p></aside>' +
+      '<nav id="toc"><a href="#section">Publisher navigation</a></nav>' +
+      '<div class="share-toolbar"><button>Share on the publisher website</button></div>' +
+      '<div class="newsletter"><form><label>Mailing list <input type="email"></label><button>Subscribe</button></form></div>';
+    const dom = publicationLayout(name, placement, controls);
+    expect(await readPublication(dom)).toEqual(readingProse);
+  });
+
+  it('preserves the same body when explicitly selected inside its landmark', async () => {
+    const dom = publicationLayout('report-content js-toc-content', 'body');
+    expect(await readPublication(dom, { content: '.report-content', title: 'h1' })).toEqual(readingProse);
+  });
+
+  it('keeps a small compound-named sharing panel outside article prose', () => {
+    const dom = publicationLayout('content', 'body', '<div class="related-share-content">' +
+      '<p>A public link to the sharing area is shown next to the reading material, outside the publication.</p></div>');
+    const region = dom.window.document.querySelector('.related-share-content');
+    const root = dom.window.document.querySelector('article');
+    expect(isExcluded(dom.window, region, constants, [root])).toBe(true);
+    expect(isExcluded(dom.window, region.firstElementChild, constants, [root])).toBe(true);
+  });
+
+  it.each(['modal', 'hidden subsection', 'clipped wrapper', 'interactive access panel'])('does not admit prose in an inaccessible %s', gate => {
+    const dom = publicationLayout('subscribe-article-content', 'body');
+    const { document } = dom.window;
+    const region = document.querySelector('.subscribe-article-content');
+    const article = region.closest('article');
+    if (gate === 'modal') {
+      article.insertAdjacentHTML('afterend', '<div class="paywall-modal"><button>Subscribe to continue</button></div>');
+    } else if (gate === 'hidden subsection') {
+      region.lastElementChild.setAttribute('hidden', '');
+    } else if (gate === 'clipped wrapper') {
+      region.style.overflowY = 'hidden';
+      Object.defineProperty(region, 'getBoundingClientRect', { value: () => ({ width: 700, height: 220, top: 0, bottom: 220 }) });
+    } else {
+      region.insertAdjacentHTML('beforeend', '<form><button>Buy access</button></form>');
+    }
+    expect(isExcluded(dom.window, region, constants, [article])).toBe(true);
+    expect(isExcluded(dom.window, region.firstElementChild, constants, [article])).toBe(true);
+  });
+});
+const localizedAppeals = [
+  '<section id="campaign"><h2>Support public reporting</h2><p>独立報道のため、 読者の協力をお願いします。</p>' +
+    '<div><a href="https://example.test/civicrm/contribute/transact?reset=1&amp;id=12">前往捐款</a></div></section>',
+  '<section id="campaign"><p>Warto wspierać badania.</p><p>Zachęcamy do wspierania naszej redakcji.</p>' +
+    '<div><a href="/wspieraj-darowizne/">Przekaż darowiznę</a></div></section>'
+];
+
+describe('Compact publisher donation panels', () => {
+  it.each(localizedAppeals)('omits a localized compact solicitation with a donation action', async appeal => {
+    const dom = publicationLayout('reading', 'body', appeal);
+    expect(await readPublication(dom)).toEqual(readingProse);
+  });
+
+  it('preserves a donation example explicitly referenced by the publication index', async () => {
+    const dom = publicationLayout('reading', 'body',
+      '<nav role="doc-toc"><a href="#campaign">Support public reporting</a></nav>' + localizedAppeals[0]);
+    const prose = await readPublication(dom);
+    expect(prose).toContain('独立報道のため、 読者の協力をお願いします。');
+    expect(prose.slice(0, readingProse.length)).toEqual(readingProse);
+  });
+
+  it('preserves the same reading-section labels when their link has a different purpose', async () => {
+    const dom = publicationLayout('reading', 'body',
+      localizedAppeals[0].replace('/civicrm/contribute/transact', '/references/reading'));
+    expect(await readPublication(dom)).toContain('独立報道のため、 読者の協力をお願いします。');
+  });
+});
+
+describe('Captioned photo widgets in article prose', () => {
+  const widget = (name, photo, caption) => '<div class="' + name + '">' + photo +
+    '<div class="media-caption"><p>' + caption + '</p></div></div>';
+  const photo = '<div><picture><source srcset="/report.webp"><img src="/report.jpg" width="780" height="500" alt="The field team"></picture></div>';
+  const caption = 'The field team checks the survey markers on the river bank.';
+  const readingImage = widget('media-widget', photo, caption);
+
+  it('keeps a photo and the associated caption inside a plain wrapper', async () => {
+    const blocks = await readPublicationBlocks(publicationLayout('reading', 'body', readingImage));
+    expect(blocks.filter(block => block.type === 'image')).toEqual([
+      expect.objectContaining({ src: expect.stringMatching(/\/report\.(?:webp|jpg)$/), caption: '<p>' + caption + '</p>' }),
+    ]);
+    expect(blocks.filter(block => block.type === 'paragraph').map(block => block.text)).toEqual(readingProse);
+  });
+
+  it('keeps identical media shapes out when they are ads, linked cards or hidden widgets', async () => {
+    const linkedCard = widget('media-widget', '<a href="/more-stories">' + photo + '</a>', 'Discover a related publication');
+    const advertisement = widget('advertisement media-widget', photo, 'Sponsored placement');
+    const hidden = widget('media-widget', photo, 'Image in an unavailable section').replace('<div class="media-widget">', '<div class="media-widget" hidden>');
+    const blocks = await readPublicationBlocks(publicationLayout('reading', 'body', linkedCard + advertisement + hidden));
+    expect(blocks.map(block => block.type)).not.toContain('image');
+    expect(blocks.filter(block => block.type === 'paragraph').map(block => block.text)).toEqual(readingProse);
+  });
+});

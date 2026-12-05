@@ -17,6 +17,17 @@ it('provides a neutral credential prompt and validation message in every UI loca
   }
 });
 
+it.each([
+  ['en', '500.5 MiB'],
+  ['fr', '500,5 Mio'],
+  ['de', '500,5 MiB'],
+  ['ru', '500,5 МиБ'],
+  ['uk-UA', '500,5 МіБ'],
+  ['unknown', '500.5 MiB'],
+])('formats the binary PDF size limit for %s from a stored decimal value', (locale, expected) => {
+  expect(tSync('errorPdfTooLarge', locale, { size: '500.5', max: '500' })).toContain(expected);
+});
+
 describe('localization fallback', () => {
   it('uses English when an existing locale has no translation', async () => {
     const key = 'errorOffscreenApiNotAvailable';

@@ -6,7 +6,7 @@ import { log, logWarn } from '../../../utils/logging.js';
 import { classifyTable } from '../classifiers/table.js';
 import { extractTableStructure } from './table-extractor.js';
 import { ELEMENT_DECISION, DEFAULT_METRICS, TABLE_DETECTION } from '../constants.js';
-import { normalizeYCoordinate, getColumnIndexForElement, detectTableColumns, detectTableHeaders } from '../utils/table-helpers.js';
+import { normalizeYCoordinate, getColumnIndexForElement, detectTableColumns, detectTableHeaders, looksLikeReadingParagraph } from '../utils/table-helpers.js';
 import { checkGraphicsInElementArea } from '../utils/graphics-extractor.js';
 import { getGraphicsDataForPage, isTableLine } from '../utils/graphics-helpers.js';
 import { recoverBorderedGrid } from '../utils/grid-cells.js';
@@ -220,30 +220,8 @@ export function mergeColumnElementsIntoTables(elements, metrics = {}) {
       // Bold table cells can be classified as headings before columns are reunited.
       if (element.type === 'heading' && !hasGraphicsInArea) continue;
 
-      if (element.type === 'paragraph') {
-        const textLength = (element.text || '').length;
-        const lineCount = element.lines ? element.lines.length : 1;
-        const avgLineLength = lineCount > 0 ? textLength / lineCount : textLength;
-        
-        // Skip only if it's clearly a paragraph (long text OR many lines with long average line length)
-        // Short elements (few lines, short text) might be table cells
-        // BUT: if graphics are present, don't skip - it's likely a table even if text is long
-        const isLongText = textLength > TABLE_DETECTION.PARAGRAPH_TEXT_LENGTH_THRESHOLD;
-        const hasManyLines = lineCount >= TABLE_DETECTION.PARAGRAPH_LINE_COUNT_THRESHOLD;
-        const hasLongLines = avgLineLength > TABLE_DETECTION.PARAGRAPH_AVG_LINE_LENGTH_THRESHOLD;
-        
-        // Only skip if it's clearly a paragraph AND no graphics are present
-        // Graphics are a strong indicator of a table, so we should process even long text
-        if ((isLongText || (hasManyLines && hasLongLines)) && !hasGraphicsInArea) {
-          log(`[PDF v3] mergeColumnElementsIntoTables: Page ${pageNum} - Skipping paragraph element (likely real paragraph, not a table cell) - textLength=${textLength}, lineCount=${lineCount}, avgLineLength=${avgLineLength.toFixed(1)}, hasGraphics=${hasGraphicsInArea}`);
-          continue;
-        }
-        // Otherwise, continue - it might be a table cell (especially if graphics are present)
-        if (hasGraphicsInArea) {
-          log(`[PDF v3] mergeColumnElementsIntoTables: Page ${pageNum} - Element has graphics in area - processing as potential table even though classified as paragraph`);
-        }
-      }
-      
+      if (element.type === 'paragraph' && !hasGraphicsInArea && looksLikeReadingParagraph(element, baseFontSize)) continue;
+
       // CRITICAL: For elements with multiple lines (like Column 0 which contains table headers + cells),
       // we need to check ALL lines, not just minY
       // This allows us to match "Parameter" (Y=248.20) from Column 0 with "Value" (Y=248.20) from Column 2

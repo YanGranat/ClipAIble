@@ -373,12 +373,13 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
     if (graphic || originalLayers) {
       const caption = Array.from(element.querySelectorAll('figcaption')).find(node => node.closest('figure') === element);
       const captionHtml = caption ? serializeReadingHtml(caption, state.selectionExclusions, state.referenceRoots) : '';
+      const isFeatured = state.featuredMediaRoots?.some(root => root === element || root.contains(element));
       if (graphic && graphic.type !== 'image') {
-        content.push(graphic);
+        content.push({ ...graphic, ...(element.id ? { id: element.id } : {}), ...(isFeatured ? { isFeatured: true } : {}) });
       } else if (graphic) {
         content.push({ ...graphic, ...(element.id ? { id: element.id } : {}),
           ...(caption ? { caption: captionHtml, captionFormat: 'html' } : {}),
-          ...(state.featuredMediaRoots?.some(root => root === element || root.contains(element)) ? { isFeatured: true } : {}) });
+          ...(isFeatured ? { isFeatured: true } : {}) });
       } else {
         const html = originalFigureContent(element, baseUrl, originalLayers, captionHtml);
         const leadsTitle = sourceTitle && !element.contains(sourceTitle) && compareDomOrder(element, sourceTitle) < 0;
@@ -970,9 +971,11 @@ export function handleTable(element, excludedSelectors = [], referenceRoots = nu
       const sourceCell = sourceCells.get(cell) || cell;
       const id = visible && sourceCell.id && sourceCell.ownerDocument.getElementById(sourceCell.id) === sourceCell ? sourceCell.id : '';
       const headers = sourceCell.getAttribute('headers');
+      const direction = sourceCell.closest('td[dir],th[dir],tr[dir],thead[dir],tbody[dir],tfoot[dir]')?.getAttribute('dir')?.toLowerCase();
       const scope = cell.tagName === 'TH' ? cell.scope : '';
       physicalRows[rowIndex].push({ column, rowSpan: height, colSpan: width, header: cell.tagName === 'TH',
         ...(muted(cell) ? { muted: true } : {}),
+        ...(['ltr', 'rtl', 'auto'].includes(direction) ? { direction } : {}),
         ...(['row', 'col', 'rowgroup', 'colgroup'].includes(scope) ? { scope } : {}),
         ...(id ? { id } : {}),
         ...(headers !== null ? { headerIds: headers.split(/[\t\n\f\r ]+/).filter(Boolean) } : {}) });
@@ -1025,8 +1028,12 @@ export function handleTable(element, excludedSelectors = [], referenceRoots = nu
   }
   const sourceTable = sourceCells.get(table) || table;
   const id = sourceTable.id && sourceTable.ownerDocument.getElementById(sourceTable.id) === sourceTable ? sourceTable.id : '';
+  const directionOwner = sourceTable.closest('[dir="ltr" i],[dir="rtl" i],[dir="auto" i]');
+  const direction = directionOwner && !directionOwner.matches('html,body')
+    ? directionOwner.getAttribute('dir').toLowerCase() : null;
   return { type: 'table', cellFormat: 'html', hasHeaders, layoutRows,
     ...(id ? { id } : {}),
+    ...(direction ? { direction } : {}),
     ...(columnGroups.length ? { columnGroups } : {}),
     ...(hasHeaders ? { headers: rows[0] } : {}), rows: hasHeaders ? rows.slice(1) : rows };
 }

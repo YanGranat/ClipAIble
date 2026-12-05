@@ -4,6 +4,7 @@
 
 // Text pattern detection
 export const SENTENCE_END_PATTERN = /[.!?]\s*$/;
+export const UNICODE_SENTENCE_END_PATTERN = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}]*$/u;
 export const CAPITAL_START_PATTERN = /^\p{Lu}/u;
 export const LOWERCASE_START_PATTERN = /^\p{Ll}/u;
 export const SECTION_NUMBER_PATTERN = /^(?:(\d+(?:\.\d+)+)[.)]?|(\d+)[.)])(?=\s+\S|$)/;

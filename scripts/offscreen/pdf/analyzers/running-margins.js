@@ -38,6 +38,15 @@ function dedupeAlternatingHeaders(groups, pageCount) {
   });
 }
 
+/** A changing digit can identify a stable folio only when it tracks the actual page. */
+function folioPattern(text, pageNum, pageCount) {
+  const numbers = [...text.matchAll(/\d+/g)];
+  if (numbers.length > 2 || Number(numbers[0]?.[0]) !== pageNum ||
+      (numbers.length === 2 && Number(numbers[1][0]) !== pageCount)) return null;
+  const first = numbers[0];
+  return text.slice(0, first.index) + '<page>' + text.slice(first.index + first[0].length);
+}
+
 /** Identify repeated running text and folios at page edges. */
 export function findRunningMargins(lines, pageCount, baseFontSize) {
   if (pageCount < 3) return [];
@@ -58,16 +67,16 @@ export function findRunningMargins(lines, pageCount, baseFontSize) {
       const font = line.fontSize || line.items?.[0]?.fontSize;
       const text = String(line.text || '').trim();
       if (!height || !font || !text) continue;
-      const number = /^\d+$/.test(text);
-      if (number ? Number(text) !== pageNum : font >= baseFontSize) continue;
+      const folio = folioPattern(text, pageNum, pageCount);
+      if (/^\d+$/.test(text) ? !folio : font >= baseFontSize) continue;
       // A baseline near the edge can belong to a folio in the same size as the body.
-      const edge = line.y < height * 0.05 ? 'top' : line.y + (number ? font / 2 : 0) > height * 0.95 ? 'bottom' : null;
+      const edge = line.y - font / 2 < height * 0.05 ? 'top' : line.y + (folio ? font / 2 : 0) > height * 0.95 ? 'bottom' : null;
       if (!edge) continue;
       const neighbor = edge === 'top' ? sorted[1] : sorted.at(-2);
       if (!neighbor || Math.abs(neighbor.y - line.y) < baseFontSize * 2) continue;
-      const key = `${edge}:${number ? '<page>' : text}`;
+      const key = `${edge}:${folio || text}`;
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ pageNum, text, y: line.y, fontSize: font });
+      groups.get(key).push({ pageNum, text, x: line.x, y: line.y, fontSize: font });
     }
   }
   const repeated = [...groups.values()].flatMap(group => {
@@ -76,6 +85,13 @@ export function findRunningMargins(lines, pageCount, baseFontSize) {
     return pages.size >= 3 && pages.size >= Math.ceil(pageCount / 2) && Math.max(...group.map(line => line.y)) - Math.min(...group.map(line => line.y)) <= tolerance ? group : [];
   });
   return repeated.concat(dedupeAlternatingHeaders(alternatingHeaders, pageCount));
+}
+
+/** Remove isolated folios and headers before they can enter a body paragraph. */
+export function withoutRunningMarginLines(lines, candidates) {
+  return lines.filter(line => !candidates.some(candidate => !candidate.side && candidate.text === line.text.trim() &&
+    Math.abs(candidate.y - line.y) < candidate.fontSize * 0.25 &&
+    Math.abs(candidate.x - line.x) < candidate.fontSize * 0.25));
 }
 
 export function isRunningMargin(element, candidates) {

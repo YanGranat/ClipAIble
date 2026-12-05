@@ -1,7 +1,7 @@
 // Tests for translation detection module (AI detection)
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { detectContentLanguage } from '../../scripts/translation/detection.js';
+import { detectContentLanguage, detectLocalLanguage, detectSourceLanguage } from '../../scripts/translation/detection.js';
 
 // Mock dependencies
 vi.mock('../../scripts/utils/logging.js', () => ({
@@ -26,6 +26,30 @@ describe('translation/detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     chrome.i18n = { ...chrome.i18n, detectLanguage: vi.fn() };
+  });
+
+  it.each(['fa-IR', 'ur'])('preserves a declared %s language when the fallback only identifies Arabic script', async declaredLanguage => {
+    const sample = 'برای اندازه‌گیری نتایج، داده‌ها را با جدول مقایسه کردیم. '.repeat(12);
+    chrome.i18n.detectLanguage.mockResolvedValue({ isReliable: false, languages: [{ language: 'ar', percentage: 100 }] });
+    await expect(detectLocalLanguage(sample, { declaredLanguage })).resolves.toBe(declaredLanguage);
+    await expect(detectLocalLanguage(sample, { declaredLanguage: 'he' })).resolves.toBe('ar');
+  });
+
+  it('keeps script information confirmed by the detected base language', async () => {
+    chrome.i18n.detectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'zh', percentage: 100 }] });
+    await expect(detectLocalLanguage('這是一篇介紹測量方法的文章。', { declaredLanguage: 'zh-Hant' })).resolves.toBe('zh-Hant');
+  });
+
+  it('recognizes Hebrew text without a browser classifier and keeps prose with a brief Hebrew citation', () => {
+    const text = '\u05D9\u05D5\u05DE\u05DF \u05D4\u05DE\u05D3\u05D9\u05D3\u05D5\u05EA \u05E0\u05E9\u05DE\u05E8 \u05D1\u05DE\u05E2\u05D1\u05D3\u05D4.';
+    expect(detectSourceLanguage([{ text }])).toBe('he');
+    expect(detectSourceLanguage([{ text: text.repeat(4) }])).toBe('he');
+    expect(detectSourceLanguage([{ text: 'The Hebrew title is printed after this note in the original edition. ' + text }])).toBe('en');
+  });
+
+  it('prefers reliably detected prose over another declared language', async () => {
+    chrome.i18n.detectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'he', percentage: 100 }] });
+    await expect(detectLocalLanguage('אפשר לבדוק את תוצאות הבדיקה.', { declaredLanguage: 'fa' })).resolves.toBe('he');
   });
 
   describe('detectContentLanguage', () => {
