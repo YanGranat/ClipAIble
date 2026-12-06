@@ -3,7 +3,7 @@
 import { getDocumentFragmentTarget, readArticleMetadataText, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { RELATED_ARTICLES_PATTERNS } from '../patterns/exclusion-patterns.js';
 
-const DECLARED_BODY = '[itemprop~="articleBody"],.instapaper_body';
+export const DECLARED_BODY = '[itemprop~="articleBody"],.instapaper_body';
 export const EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY;
 export const DOCUMENT_CONTENTS = '[role~="doc-toc"],[id="toc" i],nav[data-toc],:is(nav,ol,ul,p)[class~="toc" i]';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
@@ -153,6 +153,12 @@ export function isEditorialLayoutLabel(region, source, role) {
         /^(?:[a-z0-9]+[-_])*(?:has|with|without)[-_]toc(?:[-_]layout)?$/i.test(name));
   }
   if (role === 'modal') {
+    const scope = region.closest('main,[role~="main"],article,[role~="article"]');
+    const isTargetHook = region.classList.contains('modal__target') &&
+      [region.id, ...region.classList].filter(name => /(?:^|[_-])modal(?:$|[_-])/i.test(name))
+        .every(name => name === 'modal__target');
+    if (isTargetHook && scope && !region.closest(INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"],form,aside') &&
+        Array.from(scope.querySelectorAll('h1')).some(isDocumentHeadline) && region.querySelectorAll('p').length >= 2) return true;
     if (!isSemanticReadingScope(region) || region.closest(INTERFACE_REGIONS)) return false;
   } else if (role !== 'newsletter' && role !== 'sidebar' && role !== 'header') return false;
   if (region.matches('aside,[role~="complementary"],[role~="banner"]')) return false;
@@ -451,6 +457,14 @@ export function findRecommendationRegions(root) {
     ...findRankedStoryLists(root, linkedPage, containsLinkedTarget),
     ...findActionPanels(root, linkedPage, containsLinkedTarget)
   ];
+  for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
+    if (aside.children.length !== 2 || aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+    const [heading, list] = Array.from(aside.children);
+    if (!heading.matches(HEADINGS) || heading.tagName === 'H1' || !list.matches('ul,ol')) continue;
+    const label = normalizedLabel(heading.textContent).replace(/[:：]$/, '');
+    if (!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !/^(?:more information|más información)$/i.test(label)) continue;
+    if (isLinkCollection(aside, linkedPage, heading)) regions.push(aside);
+  }
   for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
     if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') ||
         Array.from(linkedTargets).some(target => target && panel.contains(target))) continue;

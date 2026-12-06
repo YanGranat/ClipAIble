@@ -535,6 +535,14 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
     } catch (e) { }
   }
   
+  // Some layouts use ARTICLE for the header while its sections are siblings in MAIN.
+  const chapterOwner = confirmedOwner?.parentElement;
+  if (confirmedOwner && chapterOwner && main?.contains(chapterOwner) &&
+      confirmedOwner.matches('article,[role~="article"]') &&
+      !confirmedOwner.querySelector('h2,h3,h4,h5,h6,pre,table,blockquote') &&
+      (confirmedOwner.textContent || '').trim().length <= 600 && !isExcluded(chapterOwner) &&
+      hasSiblingChapters(win, confirmedOwner, chapterOwner, isExcluded)) return chapterOwner;
+
   // Strategy 1: Semantic HTML5
   const article = confirmedOwner || Array.from(doc.querySelectorAll('article'))
     .filter(element => (element.textContent || '').trim().length > 500 &&

@@ -27,6 +27,113 @@ async function extract(body, selectors = {}, prepare = () => {}) {
   return { ...result, plain: node.textContent.replace(/\s+/g, ' ').trim() };
 }
 describe('Reading ownership', () => {
+  it('preserves a declared article body inside a publishing widget', async () => {
+    const result = await extract(
+      '<div class="widget"><div><h1>Field report</h1><div itemprop="articleBody">' +
+      '<p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>The second observation describes the change in level after the channel was opened for the trial.</p>' +
+      '<p>The concluding observation records the final reading after the channel was closed for the night.</p>' +
+      '<p>After recording the final reading, the team checked it against a second scale attached to the opposite bank. ' +
+      'The two instruments were calibrated against the same reference at the beginning of the study.</p>' +
+      '</div><div class="widget"><p>Browse unrelated products from the publisher.</p></div></div></div>',
+      null
+    );
+    expect(result.plain).toContain('The first observation establishes');
+    expect(result.plain).toContain('The two instruments were calibrated');
+    expect(result.plain).not.toContain('Browse unrelated products');
+  });
+
+  it('keeps a standalone reading flow containing a subscription invitation', async () => {
+    const result = await extract(
+      '<div id="content"><h1>Field report</h1><div id="article">' +
+      '<p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>The second observation describes the change in level after the channel was opened for the trial.</p>' +
+      '<p>Each reading was checked against a second scale mounted at the opposite end of the channel. The two readings agreed within a single division throughout the experiment.</p>' +
+      '<p>After the closing measurement, the inspectors marked the reference point and retained the calibration record so that the same conditions could be reproduced in the next trial.</p>' +
+      '<p><a href="/newsletter/register">Subscribe to the newsletter</a></p>' +
+      '<p>The concluding observation records the final reading after the channel was closed for the night.</p>' +
+      '</div><div id="staff"><p>The inspection team provides consultancy in a separate office.</p></div></div>',
+      null
+    );
+    expect(result.plain).toContain('The first observation establishes');
+    expect(result.plain).toContain('The concluding observation records');
+    expect(result.plain).not.toContain('Subscribe to the newsletter');
+  });
+
+  it('keeps chapters that follow an article used only for the heading and introduction', async () => {
+    const result = await extract(
+      '<main><div><article><h1>Field report</h1><p>A short overview introduces the observations.</p></article>' +
+      '<section><h2>Before opening</h2><p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>The second observation describes the change in level after the channel was opened for the trial.</p></section>' +
+      '<section><h2>After closing</h2><p>The concluding observation records the final reading after the channel was closed for the night.</p>' +
+      '<p>The rate of change was measured from the same datum and compared against earlier inspection records.</p></section></div></main>',
+      null
+    );
+    expect(result.plain).toContain('A short overview introduces');
+    expect(result.plain).toContain('Before opening');
+    expect(result.plain).toContain('The rate of change was measured');
+  });
+
+  it('preserves a complete article beside independent reading sections', async () => {
+    const result = await extract(
+      '<main><article><h1>Field report</h1><h2>Trial conditions</h2>' +
+      '<p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>The concluding observation records the final reading after the channel was closed for the night.</p></article>' +
+      '<section><h2>Other records</h2><p>Independent papers cover different methods and separate studies of the equipment.</p>' +
+      '<p>Records covering a different subject are available separately from the report.</p></section>' +
+      '<section><h2>Previous publications</h2><p>These are other independent activities outside the present trial.</p>' +
+      '<p>The archive is linked separately for readers who want to follow the earlier publications.</p></section></main>',
+      null
+    );
+    expect(result.plain).toContain('The concluding observation records');
+    expect(result.plain).not.toMatch(/Other records|Previous publications/);
+  });
+
+  it('removes a complementary navigation list and preserves an authored reference box', async () => {
+    const result = await extract(
+      '<article><h1>Field report</h1><p>Use the <a href="#method">Reference method</a> for the correction.</p>' +
+      '<aside id="method"><h2>Reference method</h2><ul><li><a href="/procedure">Calibration procedure</a></li>' +
+      '<li><a href="/standards">Reporting standard</a></li></ul></aside>' +
+      '<p>The observation records the final reading after the channel was closed for the night.</p>' +
+      '<aside><h2>More information</h2><ul><li><a href="/updates">Updates from another team</a></li>' +
+      '<li><a href="/reviews">Reviews of other equipment</a></li></ul></aside></article>',
+      null
+    );
+    expect(result.plain).toContain('Calibration procedure');
+    expect(result.plain).toContain('Reporting standard');
+    expect(result.plain).not.toMatch(/Updates from another team|Reviews of other equipment/);
+  });
+
+  it('keeps a post whose taxonomy includes a navigation term', async () => {
+    const result = await extract(
+      '<h1>Field report</h1><div id="content"><article class="hentry type-post category-breadcrumbs">' +
+      '<p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>The second observation describes the change in level after the channel was opened for the trial.</p>' +
+      '<p>The concluding observation records the final reading after the channel was closed for the night.</p></article>' +
+      '<div class="breadcrumbs"><a href="/index">Browse all publications</a></div></div>',
+      null
+    );
+    expect(result.plain).toContain('The first observation establishes');
+    expect(result.plain).toContain('The concluding observation records');
+    expect(result.plain).not.toContain('Browse all publications');
+  });
+
+  it('keeps a visible reading block used as a dialog target and excludes the dialog itself', async () => {
+    const result = await extract(
+      '<main><h1>Field report</h1><div class="reading-content modal__target">' +
+      '<p>The first observation establishes the initial water level and records the uncertainty of the scale.</p>' +
+      '<p>Each reading was checked against a second scale mounted at the opposite end of the channel. The two readings agreed within a single division throughout the experiment.</p>' +
+      '<p>After the closing measurement, the inspectors marked the reference point and retained the calibration record so that the same conditions could be reproduced in the next trial.</p>' +
+      '<p>The concluding observation records the final reading after the channel was closed for the night.</p></div>' +
+      '<div role="dialog" class="modal__target"><p>Join the publication to receive a printed copy of future issues.</p>' +
+      '<p>The offer is displayed in an independent overlay over the article.</p></div></main>',
+      null
+    );
+    expect(result.plain).toContain('The first observation establishes');
+    expect(result.plain).toContain('The concluding observation records');
+    expect(result.plain).not.toContain('Join the publication');
+  });
+
   it('omits an accessibility shortcut while its target is absent and preserves authored links', () => {
     const page = new JSDOM(`<a id="skip-to-main-content" href="#reading">Skip to main content</a>
       <article><a class="skip-link" href="#reading">Skip to main content</a></article>

@@ -4,7 +4,7 @@
 
 import { compareDomOrder, getDocumentFragmentTarget, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
-import { DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
+import { DECLARED_BODY, DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
 import { findWrappedImageCaption } from './images.js';
 import { getAnnotationTarget } from './annotations.js';
@@ -13,7 +13,10 @@ const LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="li
 
 /** Utility arguments are CSS values, not names for interface regions. */
 export function semanticClassNames(element) {
-  return Array.from(element.classList).filter(name => !name.includes('[') && !/^(?:group|peer)\//.test(name)).join(' ').toLowerCase();
+  // CMS taxonomy labels identify the topics of a post, not its layout components.
+  const hasTaxonomy = element.matches('article:is(.hentry,.type-post),[role~="article"]:is(.hentry,.type-post)');
+  return Array.from(element.classList).filter(name => !name.includes('[') && !/^(?:group|peer)\//.test(name) &&
+    !(hasTaxonomy && /^(?:category|tag)-/.test(name))).join(' ').toLowerCase();
 }
 
 const PROSE_LAYOUT_ROLES = new Set(['share', 'social', 'related', 'toolbar', 'toc', 'byline', 'sidebar', 'subscribe']);
@@ -785,6 +788,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const authoredHeading = readingOwned && /^h[1-6]$/.test(tagName);
   const selectedFlows = readingRoots.filter(root => root.contains(element) && root.querySelector('p,pre,table,blockquote'));
   const articleOwner = element.closest('article,[role~="article"]');
+  const declaredBody = selectedFlows.find(root => root.matches(DECLARED_BODY));
   const layoutRoles = ['nav', 'navigation', 'menu', 'sidebar', 'related', 'social', 'share', 'header', 'newsletter',
     'subscribe', 'comment', 'comments'];
   const panelLabel = /(?:^|[\s_-])(?:widget|banner|rail|box|cta|panel|prompt|promotion|signup)(?:$|[\s_-])/;
@@ -985,9 +989,13 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
     }
   }
   
-  // Newsletter blocks (skip for semantic containers)
-  if (!readingOwned && !isSemanticContainer && (textLower.includes('sign up to our newsletter') ||
-      (textLower.includes('newsletter') && textLower.includes('subscribe')))) {
+  // A subscription invitation can appear inside an otherwise independent reading flow.
+  const isSubscriptionCopy = text => text.includes('sign up to our newsletter') ||
+    (text.includes('newsletter') && text.includes('subscribe'));
+  if (!readingOwned && !isSemanticContainer && isSubscriptionCopy(textLower) &&
+      !Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline) &&
+      substantialProse(element).filter(paragraph =>
+        !isSubscriptionCopy((paragraph.textContent || '').toLowerCase())).length < 2) {
     return true;
   }
   
@@ -1046,6 +1054,12 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
             (excluded.startsWith('related') && ownsContentsHeading(parent)) ||
             (excluded === 'sidebar' && isReferencedReadingAside(parent, readingRoots, tocRoots))) return false;
         if (excluded === 'widget' && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+        if (excluded === 'widget' && declaredBody && parent !== declaredBody && parent.contains(declaredBody) &&
+            !parent.matches('aside,[role~="complementary"],form,[inert]')) {
+          const bodies = batch ? batch.declaredWidgetBodies ??= new WeakMap() : null;
+          if (!bodies?.has(parent)) bodies?.set(parent, parent.querySelectorAll(DECLARED_BODY).length);
+          if ((bodies?.get(parent) ?? parent.querySelectorAll(DECLARED_BODY).length) === 1) return false;
+        }
         if (isPublicationLayoutRole(win, parent, excluded, readingRoots, batch)) {
           return excluded === 'subscribe' && !isReadingBoxVisible(win, element);
         }

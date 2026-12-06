@@ -1450,6 +1450,9 @@ var clipaibleArticleExtractor = (() => {
       return isSemanticReadingScope(region) && !region.closest(INTERFACE_REGIONS) && !region.matches(DOCUMENT_CONTENTS) && Boolean(region.querySelector("p,pre,blockquote,table")) && labels.length > 0 && labels.every((name) => /^(?:[a-z0-9]+[-_])*(?:has|with|without)[-_]toc(?:[-_]layout)?$/i.test(name));
     }
     if (role === "modal") {
+      const scope = region.closest('main,[role~="main"],article,[role~="article"]');
+      const isTargetHook = region.classList.contains("modal__target") && [region.id, ...region.classList].filter((name) => /(?:^|[_-])modal(?:$|[_-])/i.test(name)).every((name) => name === "modal__target");
+      if (isTargetHook && scope && !region.closest(INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"],form,aside') && Array.from(scope.querySelectorAll("h1")).some(isDocumentHeadline) && region.querySelectorAll("p").length >= 2) return true;
       if (!isSemanticReadingScope(region) || region.closest(INTERFACE_REGIONS)) return false;
     } else if (role !== "newsletter" && role !== "sidebar" && role !== "header") return false;
     if (region.matches('aside,[role~="complementary"],[role~="banner"]')) return false;
@@ -1700,6 +1703,14 @@ var clipaibleArticleExtractor = (() => {
       ...findRankedStoryLists(root, linkedPage, containsLinkedTarget),
       ...findActionPanels(root, linkedPage, containsLinkedTarget)
     ];
+    for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
+      if (aside.children.length !== 2 || aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+      const [heading, list] = Array.from(aside.children);
+      if (!heading.matches(HEADINGS) || heading.tagName === "H1" || !list.matches("ul,ol")) continue;
+      const label = normalizedLabel(heading.textContent).replace(/[:：]$/, "");
+      if (!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !/^(?:more information|más información)$/i.test(label)) continue;
+      if (isLinkCollection(aside, linkedPage, heading)) regions.push(aside);
+    }
     for (const panel of root.querySelectorAll('[class*="related"],[class*="recommend"],[class*="suggest"]')) {
       if (panel.children.length !== 2 || panel.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') || Array.from(linkedTargets).some((target) => target && panel.contains(target))) continue;
       const [label, card] = Array.from(panel.children);
@@ -2494,6 +2505,8 @@ var clipaibleArticleExtractor = (() => {
       } catch (e) {
       }
     }
+    const chapterOwner = confirmedOwner?.parentElement;
+    if (confirmedOwner && chapterOwner && main?.contains(chapterOwner) && confirmedOwner.matches('article,[role~="article"]') && !confirmedOwner.querySelector("h2,h3,h4,h5,h6,pre,table,blockquote") && (confirmedOwner.textContent || "").trim().length <= 600 && !isExcluded2(chapterOwner) && hasSiblingChapters(win, confirmedOwner, chapterOwner, isExcluded2)) return chapterOwner;
     const article = confirmedOwner || Array.from(doc.querySelectorAll("article")).filter((element) => (element.textContent || "").trim().length > 500 && !isForeignPreview(element) && !element.closest("aside, .related, .related-stories, .sidebar, .comments, nav, footer") && !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none").sort((a, b) => calculateContentScore(win, b) - calculateContentScore(win, a))[0];
     if (article) {
       const articleText = (article.textContent || "").trim();
@@ -5329,7 +5342,8 @@ var clipaibleArticleExtractor = (() => {
   // scripts/extraction/extractor/filters.js
   var LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="listbox"],[role="tablist"],[role="menu"])[aria-labelledby]';
   function semanticClassNames(element) {
-    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name)).join(" ").toLowerCase();
+    const hasTaxonomy = element.matches('article:is(.hentry,.type-post),[role~="article"]:is(.hentry,.type-post)');
+    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name) && !(hasTaxonomy && /^(?:category|tag)-/.test(name))).join(" ").toLowerCase();
   }
   var PROSE_LAYOUT_ROLES = /* @__PURE__ */ new Set(["share", "social", "related", "toolbar", "toc", "byline", "sidebar", "subscribe"]);
   var PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|promotion|widget|banner|rail|box|cta|panel|prompt|signup)(?:$|[-_])/;
@@ -5926,6 +5940,7 @@ var clipaibleArticleExtractor = (() => {
     const authoredHeading = readingOwned && /^h[1-6]$/.test(tagName);
     const selectedFlows = readingRoots.filter((root) => root.contains(element) && root.querySelector("p,pre,table,blockquote"));
     const articleOwner = element.closest('article,[role~="article"]');
+    const declaredBody = selectedFlows.find((root) => root.matches(DECLARED_BODY));
     const layoutRoles = [
       "nav",
       "navigation",
@@ -6073,7 +6088,8 @@ var clipaibleArticleExtractor = (() => {
         }
       }
     }
-    if (!readingOwned && !isSemanticContainer && (textLower.includes("sign up to our newsletter") || textLower.includes("newsletter") && textLower.includes("subscribe"))) {
+    const isSubscriptionCopy = (text2) => text2.includes("sign up to our newsletter") || text2.includes("newsletter") && text2.includes("subscribe");
+    if (!readingOwned && !isSemanticContainer && isSubscriptionCopy(textLower) && !Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline) && substantialProse(element).filter((paragraph) => !isSubscriptionCopy((paragraph.textContent || "").toLowerCase())).length < 2) {
       return true;
     }
     if (!readingOwned && (textLower.includes("powered by salesforce") || textLower.includes("marketing cloud"))) {
@@ -6112,6 +6128,11 @@ var clipaibleArticleExtractor = (() => {
           const matchingRole = role2.test(parentClass) || parentId === excluded2 || role2.test(parentId) && !hasAuthoredAnchor(parent);
           if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2 === "toc" && ownsContentsDestination(parent) || excluded2.startsWith("related") && ownsContentsHeading(parent) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
           if (excluded2 === "widget" && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+          if (excluded2 === "widget" && declaredBody && parent !== declaredBody && parent.contains(declaredBody) && !parent.matches('aside,[role~="complementary"],form,[inert]')) {
+            const bodies = batch ? batch.declaredWidgetBodies ??= /* @__PURE__ */ new WeakMap() : null;
+            if (!bodies?.has(parent)) bodies?.set(parent, parent.querySelectorAll(DECLARED_BODY).length);
+            if ((bodies?.get(parent) ?? parent.querySelectorAll(DECLARED_BODY).length) === 1) return false;
+          }
           if (isPublicationLayoutRole(win, parent, excluded2, readingRoots, batch)) {
             return excluded2 === "subscribe" && !isReadingBoxVisible(win, element);
           }
