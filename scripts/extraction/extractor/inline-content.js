@@ -1,5 +1,5 @@
 // @ts-check
-import { cloneWithoutRepeatedNoteTooltips, MATHJAX_COMMON_HTML } from './dom-utils.js';
+import { cloneWithoutRepeatedNoteTooltips, readDeferredEquation, MATHJAX_COMMON_HTML } from './dom-utils.js';
 import { cleanLatexFormula } from './text-utils.js';
 import { isIcon, isInteractiveControlLabel, isSubscriptionFormContent } from './filters.js';
 import { materializeAnnotationReferences } from './annotations.js';
@@ -87,17 +87,28 @@ function renderCommonHtmlMath(element, doc) {
     return text ? doc.createTextNode(text) : null;
   }
   const fraction = element.matches('.mjx-mfrac');
+  const script = element.matches('.mjx-msubsup,.mjx-munderover');
   const children = fraction
     ? [element.querySelector(':scope > .mjx-box > .mjx-numerator'), element.querySelector(':scope > .mjx-box > .mjx-denominator')]
     : Array.from(element.children);
-  if (!fraction && !element.matches('.mjx-math,.mjx-mrow,.mjx-numerator,.mjx-denominator')) return null;
+  if (!fraction && !script && !element.matches('.mjx-math,.mjx-mrow,.mjx-numerator,.mjx-denominator,.mjx-base,.mjx-sub,.mjx-sup,.mjx-texatom')) return null;
   if (!children.length || children.some(child => !child) ||
       Array.from(element.childNodes).some(node => node.nodeType === 3 && node.textContent.trim())) return null;
+  if (script && (!children[0].matches('.mjx-base') || children.length < 2 || children.length > 3 ||
+      !children.slice(1).every(child => child.matches('.mjx-sub,.mjx-sup')) ||
+      children.length === 3 && children[1].classList.contains('mjx-sub') === children[2].classList.contains('mjx-sub'))) return null;
   const parts = children.map(child => renderCommonHtmlMath(child, doc));
   if (parts.some(part => !part)) return null;
   const rendered = doc.createDocumentFragment();
   if (fraction) rendered.append('(', parts[0], ')/(', parts[1], ')');
-  else rendered.append(...parts);
+  else if (script) {
+    rendered.append(parts[0]);
+    children.slice(1).forEach((child, index) => {
+      const field = doc.createElement(child.matches('.mjx-sub') ? 'sub' : 'sup');
+      field.append(parts[index + 1]);
+      rendered.append(field);
+    });
+  } else rendered.append(...parts);
   return rendered;
 }
 
@@ -226,6 +237,24 @@ export function encodeOriginalText(element, text) {
   return node.innerHTML;
 }
 
+function deferredInlineNotation(document, tex) {
+  const notation = document.createElement('span');
+  notation.className = 'math';
+  const script = /^([_^])\s*\{([+\-]?\d+)\}$/u.exec(tex);
+  if (script) {
+    const marker = document.createElement(script[1] === '^' ? 'sup' : 'sub');
+    marker.textContent = script[2].replace('-', '−');
+    notation.append(marker);
+    return notation;
+  }
+  const comparison = /^(?:\{(\\(?:lt|gt|le|ge))\}|(\\(?:lt|gt|le|ge)))\s*([+\-]?\d+(?:\.\d+)?)$/u.exec(tex);
+  if (comparison) {
+    const signs = { '\\lt': '<', '\\gt': '>', '\\le': '≤', '\\ge': '≥' };
+    notation.textContent = signs[comparison[1] || comparison[2]] + comparison[3].replace('-', '−');
+  } else notation.textContent = `$${tex}$`;
+  return notation;
+}
+
 /**
  * Sanitize paragraph HTML (remove event handlers, clean up)
  * @param {Element} p - Paragraph element
@@ -260,6 +289,13 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
   materializeAnnotationReferences(clone);
 
   // Preserve supported semantic math and the original notation fallback.
+  for (const source of p.querySelectorAll('script[type^="math/tex"]')) {
+    const equation = readDeferredEquation(source);
+    const owner = copies.get(source.parentElement);
+    if (equation && !equation.display && owner && clone.contains(owner)) {
+      owner.replaceChildren(deferredInlineNotation(clone.ownerDocument, equation.tex));
+    }
+  }
   const mathInputs = new Map(Array.from(getRenderedMathInputs(p), ([original, tex]) => [copies.get(original), tex]));
   processMathElements(clone, mathInputs);
 

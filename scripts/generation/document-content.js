@@ -18,6 +18,14 @@ export function localDocumentName(sourceUrl) {
   catch { return name; }
 }
 
+/** Preserve the source profile link on the rendered byline. */
+export function documentByline(author, authorUrl) {
+  const label = escapeHtml(author);
+  if (!isValidExternalUrl(authorUrl)) return label;
+  const url = new URL(authorUrl);
+  return url.username || url.password ? label : `<a href="${escapeHtml(url.href)}">${label}</a>`;
+}
+
 export function documentText(item, sourceUrl = '') {
   return renderContentText(isNativePdfContent(item) ? { ...item, format: 'text' } : item, sourceUrl);
 }

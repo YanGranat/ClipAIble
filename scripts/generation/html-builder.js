@@ -1,5 +1,5 @@
 import { buildTocStructure, renderTocAsHtml } from './toc-builder.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // HTML builder for PDF generation
 
@@ -56,9 +56,10 @@ function getLocalization(language) {
  * @param {boolean} generateAbstract - Whether to generate abstract
  * @param {string} abstract - Abstract text
  * @param {string[]} [titleFragmentIds] - Source targets owned by the document title
+ * @param {string} [authorUrl] - Source link owned by the author's byline
  * @returns {string} HTML document
  */
-export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', publishDate = '', language = 'auto', generateToc = false, generateAbstract = false, abstract = '', titleFragmentIds = []) {
+export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', publishDate = '', language = 'auto', generateToc = false, generateAbstract = false, abstract = '', titleFragmentIds = [], authorUrl = '') {
   const prepared = prepareDocumentContent(content, title, sourceUrl, { titleFragmentIds, tableCellFragmentTargets: true });
   const titleAnchor = prepared.titleId ? ` id="${escapeAttr(prepared.titleId)}"` : '';
   content = prepared.content;
@@ -189,7 +190,8 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
           };
           
           const altTitle = cleanTitle(item.alt || '').trim().replace(/\s+/g, ' ').toLowerCase();
-          const altFallback = !item.isGraphic && item.alt && altTitle !== normalizedTitle && !isGenericAltText(item.alt) ? item.alt : '';
+          const altIsUrl = /^(?:https?:)?\/\/\S+$/i.test(item.alt?.trim() || '');
+          const altFallback = !item.isGraphic && item.alt && !altIsUrl && altTitle !== normalizedTitle && !isGenericAltText(item.alt) ? item.alt : '';
           const captionText = item.caption || altFallback;
           let caption = '';
           if (captionText && !isGenericCaption(captionText)) {
@@ -265,7 +267,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   // Use centralized validator to check all language variants
   const cleanedAuthor = cleanAuthor(author);
   if (cleanedAuthor) {
-    metaItems.push(`<span class="article-author">${escapeHtml(cleanedAuthor)}</span>`);
+    metaItems.push(`<span class="article-author">${documentByline(cleanedAuthor, authorUrl)}</span>`);
   }
   if (publishDate) {
     metaItems.push(`<span class="article-date">${escapeHtml(publishDate)}</span>`);

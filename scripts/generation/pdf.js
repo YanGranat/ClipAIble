@@ -202,7 +202,8 @@ export async function generatePdf(data, updateState) {
       generateToc,
       generateAbstract,
       abstract,
-      data.titleFragmentIds
+      data.titleFragmentIds,
+      data.authorUrl
     );
     log('HTML built', { length: htmlContent.length, tocEnabled: generateToc });
 
@@ -411,7 +412,7 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
     
     await chrome.debugger.sendCommand(debuggee, 'Emulation.setEmulatedMedia', { media: 'print' });
     await checkPrintJob();
-    const layoutResult = /** @type {{result?: {value?: {contentHeight?: number, paperWidth?: number, printScale?: number}}, exceptionDetails?: unknown}} */ (await chrome.debugger.sendCommand(debuggee, 'Runtime.evaluate', {
+    const layoutResult = /** @type {{result?: {value?: {contentHeight?: number, paperWidth?: number}}, exceptionDetails?: unknown}} */ (await chrome.debugger.sendCommand(debuggee, 'Runtime.evaluate', {
       expression: `(${preparePdfLayout.toString()})(${paperWidth}, ${JSON.stringify(pageMode)}, ${a4Height}, ${PDF_PAGE_MARGIN_MM}, ${PDF_MAX_SINGLE_PAGE_INCHES})`,
       awaitPromise: true,
       returnByValue: true
@@ -442,7 +443,7 @@ export async function generatePdfWithDebugger(tabId, title, pageMode, completePr
         marginRight: 0,
         printBackground: true,
         preferCSSPageSize: false,
-        scale: single ? layout.printScale ?? 1 : 1,
+        scale: 1,
         displayHeaderFooter: false,
         headerTemplate: '',
         footerTemplate: '',

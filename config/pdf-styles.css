@@ -646,6 +646,10 @@ th {
     break-inside: avoid;
   }
 
+  .article-image figcaption {
+    overflow-wrap: anywhere;
+  }
+
   blockquote, pre, .infobox {
     page-break-inside: avoid;
     break-inside: avoid;

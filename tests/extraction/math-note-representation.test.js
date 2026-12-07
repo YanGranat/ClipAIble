@@ -123,6 +123,40 @@ describe('Portable semantic math representation', () => {
     expect(actual).toContain('>recorded</span>.');
   });
 
+  it('preserves nested CommonHTML indices and exponents as readable notation', () => {
+    const box = (type, value) => `<span class="mjx-${type}">${value}</span>`;
+    const symbol = (type, value) => box(type, box('char', value));
+    const index = box('msubsup', box('base', symbol('mn', '2')) + box('sup', symbol('mi', 'k')));
+    const product = box('msubsup', box('base', symbol('mi', 'x')) + box('sub', box('texatom', box('mrow', index))) +
+      box('sup', symbol('mn', '3')));
+    const dom = page(`<p>Value <span class="mjx-chtml"><span class="mjx-math" aria-label="x_{2^k}^{3}">${product}</span></span> remains stable.</p>`);
+    expect(serializeReadingHtml(dom.window.document.querySelector('p')))
+      .toBe('Value <span class="math">x<sub>2<sup>k</sup></sub><sup>3</sup></span> remains stable.');
+  });
+
+  it('includes a declared equation image while its typesetter is pending', async () => {
+    const equation = '<span><span style="display:none"><img role="math" data-src="/equation.gif" alt="Equation 1"></span>' +
+      '<script type="math/tex; mode=display">x^2 = 6</script></span>';
+    const dom = page('<p>The stability condition is expressed by this equation.</p><div>' + equation + '</div>' +
+      '<div hidden>' + equation.replace('/equation.gif','/alternate.gif') + '</div>');
+    const run = dom.window.eval(extractor.replace('export async function', 'async function') + '\nextractAutomaticallyInlined;');
+    const result = await run(dom.window.location.href, false, { content: 'article', title: 'h1' });
+    expect(result.content.filter(item => item.type === 'image')).toMatchObject([
+      { src: new URL('/equation.gif', dom.window.location.href).href, alt: 'Equation 1', isGraphic: true }
+    ]);
+  });
+
+  it('keeps inline fallback comparisons and exponents in their original paragraph', async () => {
+    const equation = value => '<span><span style="display:none"><img role="math" data-src="/inline.gif"></span>' +
+      `<script type="math/tex">${value}</script></span>`;
+    const dom = page(`<p>Values ${equation('{\\lt}5')} were measured in units of m${equation('^ {-5}')}, with no correction.</p>`);
+    const run = dom.window.eval(extractor.replace('export async function', 'async function') + '\nextractAutomaticallyInlined;');
+    const result = await run(dom.window.location.href, false, { content: 'article', title: 'h1' });
+    expect(result.content.map(item => item.type)).toEqual(['paragraph']);
+    expect(result.content[0].html).toContain('<span class="math">&lt;5</span>');
+    expect(result.content[0].html).toContain('<span class="math"><sup>−5</sup></span>');
+  });
+
   it('keeps powers, grouped bases, variables and indices with semantic inline markup', () => {
     const dom = page(`<p>${formula('<msup><mn>3</mn><mi>k</mi></msup><mo>+</mo><mo>(</mo><mn>1</mn><mo>/</mo><mn>3</mn><msup><mo>)</mo><mi>k</mi></msup><mo>+</mo><msub><mi>x</mi><mi>i</mi></msub>')}</p>`);
     const p = dom.window.document.querySelector('p');

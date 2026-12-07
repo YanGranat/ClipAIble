@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom';
 import { mergeChunkContent } from '../../scripts/extraction/html-utils.js';
 import { CONSTANTS } from '../../scripts/extraction/extractor/constants.js';
 import { isExcluded, isIcon } from '../../scripts/extraction/extractor/filters.js';
-import { isDecorativeImage, isTrackingPixel, extractBestImageUrl } from '../../scripts/extraction/extractor/images.js';
+import { isDecorativeImage, isTrackingPixel, extractBestImageUrl, matchesMetadataImage } from '../../scripts/extraction/extractor/images.js';
 import { extractStandfirst } from '../../scripts/extraction/extractor/standfirst.js';
 import { findMainContent } from '../../scripts/extraction/extractor/discover.js';
 import { runExtraction } from '../../scripts/extraction/extractor/index.js';
@@ -106,11 +106,82 @@ describe('Semantic article content', () => {
     expect(result.content.some(item => item.type === 'table')).toBe(false);
   });
 
+  it('keeps a flat reference document with separately anchored entries and no main heading', async () => {
+    const sections = ['Vibration', 'Resonance', 'Attenuation'].map(topic =>
+      `<h3 id="${topic.toLowerCase()}">${topic}</h3>` +
+      `<p>${topic} is measured after the instruments have been calibrated against the previous baseline.</p>` +
+      `<p>A second ${topic.toLowerCase()} measurement provides an independent check on the recorded value.</p>`).join('');
+    const win = unwrappedPage('<nav><p>Publication index links</p></nav>' +
+      '<p>The reference describes how to handle the equipment during a field survey.</p>' + sections +
+      '<div><p>A separate note documents which equipment is available in the laboratory.</p></div>', 'Instrument reference');
+    const result = await runExtraction(win.location.href);
+    const text = result.content.map(item => item.text).join(' ');
+    expect(text).toContain('handle the equipment');
+    expect(text).toContain('second attenuation measurement');
+    expect(text).not.toContain('Publication index links');
+  });
+
+  it('keeps prose and a figure around a newsletter signup in a non-semantic article wrapper', async () => {
+    const before = 'The researchers compared the original readings with the measurements from an independent observation station.';
+    const after = 'The final observation records the effect of calibration on the spread of values across the entire series.';
+    const win = unwrappedPage('<div class="header"><div>Independent measurements</div></div><div class="post-content">' +
+      `<p>${before}</p><form><p>Subscribe to our newsletter</p><input type="email"><button>Subscribe</button></form>` +
+      '<figure><img src="/figure.png" width="640" height="420" alt="Recorded measurements">' +
+      `<figcaption>Comparison with the baseline.</figcaption></figure><p>${after}</p></div>`, 'Independent measurements');
+    const result = await runExtraction(win.location.href);
+    expect(result.content.filter(item => item.type === 'paragraph').map(item => item.text)).toEqual([before, after]);
+    expect(result.content.find(item => item.type === 'image')?.caption).toBe('Comparison with the baseline.');
+  });
+
   it('selects the strongest article instead of the first qualifying teaser', () => {
     const win = page(`<article id="teaser"><p>${'A short overview introduces another story. '.repeat(16)}</p></article><article id="body">${Array.from({ length: 12 }, (_, i) => `<p>Observation ${i} explains the method and the measured response in sufficient detail. ${'The independent analysis includes repeated samples and explicit controls. '.repeat(4)}</p>`).join('')}</article>`);
     const container = win.document.querySelector('article');
     container.replaceWith(...container.childNodes);
     expect(findMainContent(win, win.document, element => isExcluded(win, element, constants), null, () => {}).id).toBe('body');
+  });
+
+  it('joins a split article by publication identity while omitting other article cards', async () => {
+    const paragraphs = [
+      'The field team adjusted its survey route to reach the observation point at the agreed time. Each observer carried an independent recording device.',
+      'The recording instruments registered separate readings at the beginning and end of the inspection. The results were reviewed against the working log.',
+      'The observers verified the reference value with the equipment from the previous inspection. Weather and visibility were similar at both observation times.',
+      'The concluding observation was carried out by two independent observers working at adjacent locations. Their records were combined after leaving the field.'
+    ];
+    const prose = paragraphs.map(text => `<p>${text}</p>`).join('');
+    const win = unwrappedPage('<section><div class="widget"><article class="post-8402"><div class="widget__body">' +
+      '<h1 class="widget__headline">Field survey</h1><p>A record of the summer inspection.</p></div></article></div>' +
+      '<div class="article-body-and-tags"><div class="widget"><article class="post-8402"><div class="widget__body"><div>' +
+      prose + '<div><div class="stories-headline">Articles from our site</div><ul>' +
+      '<li><a href="/other/1">Browse unrelated study</a></li><li><a href="/other/2">Discover another report</a></li></ul></div>' +
+      '</div></div></article></div><div class="tags"><p>Publication topic navigation</p></div></div>' +
+      '<div class="widget"><article class="post-8402"><p>The publication author contributes to three other newsletters.</p></article></div>' +
+      '<aside class="related"><article class="post-9913"><h2>Another report</h2>' + prose + '</article></aside></section>', 'Field survey');
+    const result = await runExtraction(win.location.href);
+    const text = result.content.map(item => item.text).join(' ');
+    expect(text).toContain(paragraphs[0]);
+    expect(text).toContain(paragraphs.at(-1));
+    expect(text.split(paragraphs[0])).toHaveLength(2);
+    expect(text).not.toMatch(/Another report|other newsletters|Publication topic navigation|Articles from our site|Browse unrelated study/i);
+  });
+
+  it('recovers the declared cover from a separate article header without replacing the body figures', async () => {
+    const first = 'The scientific observations started before sunrise, when the surface of the lake was calm.';
+    const last = 'The reference measurements taken the following week confirmed the main observation from the equipment.';
+    const win = unwrappedPage('<header><h1>Lake observations</h1><picture>' +
+      '<img src="/images/report/field/cover.jpg?id=16&width=1200" alt="Observatory at sunrise"></picture></header>' +
+      '<main><div class="article-body"><p>' + (first + ' ').repeat(5) + '</p>' +
+      '<figure><img src="/images/plot.png" alt="Recorded data"><figcaption>Measurements over time.</figcaption></figure>' +
+      '<p>' + (last + ' ').repeat(4) + '</p></div></main>', 'Lake observations');
+    const meta = win.document.createElement('meta');
+    meta.setAttribute('property', 'og:image');
+    meta.content = '/images/report/field/cover.jpg?id=16&width=600';
+    win.document.head.append(meta);
+    for (const image of win.document.images) image.getBoundingClientRect = () => ({ width: 640, height: 420 });
+    const result = await runExtraction(win.location.href);
+    expect(result.content.filter(item => item.type === 'image').map(item => [item.alt, item.isFeatured])).toEqual([
+      ['Observatory at sunrise', true], ['Recorded data', undefined]
+    ]);
+    expect(matchesMetadataImage('/images/report/field/cover.jpg?id=17&width=1200', meta.content, win.location.href)).toBe(false);
   });
 
   it('selects the document scope when its contents link to independently wrapped chapters', () => {

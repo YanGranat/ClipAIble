@@ -2,7 +2,7 @@
 // Image processing functions for extraction
 // Handles image URL extraction, filtering, and featured image detection
 
-import { toAbsoluteUrl, normalizeImageUrl, safeGetComputedStyle, compareDomOrder, INTERFACE_REGIONS } from './dom-utils.js';
+import { toAbsoluteUrl, normalizeImageUrl, safeGetComputedStyle, compareDomOrder, INTERFACE_REGIONS, isElementVisible } from './dom-utils.js';
 import { serializeReadingHtml } from './inline-content.js';
 import { findImagePreviewCaption, findImagePreviewLink, imageAssetDestination, isDocumentHeadline, isEditorialOwner, isImageRendition } from './reading-context.js';
 
@@ -358,6 +358,7 @@ function isHeaderBrandImage(img) {
  * @returns {Element|null}
  */
 export function findWrappedImageCaption(image) {
+  const imageObject = image.closest('[itemtype~="https://schema.org/ImageObject"],[itemtype~="http://schema.org/ImageObject"]');
   for (let branch = image; branch.parentElement; branch = branch.parentElement) {
     const group = branch.parentElement;
     if (group.matches('picture')) continue;
@@ -366,7 +367,11 @@ export function findWrappedImageCaption(image) {
     const caption = branch.nextElementSibling;
     if (group.childElementCount !== 2 || !caption || group.querySelectorAll('img').length !== 1) return null;
     const label = (caption.id || '') + ' ' + (caption.getAttribute('class') || '');
-    if (!caption.matches('figcaption,[role~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
+    const captionParts = group === imageObject ? Array.from(caption.querySelectorAll('[itemprop~="caption"],[itemprop~="author"],[itemprop~="creditText"]')) : [];
+    const declaredCaption = captionParts.some(node => node.matches('[itemprop~="caption"]')) &&
+      captionParts.map(node => node.textContent).join('').replace(/\s+/g, '') === caption.textContent.replace(/\s+/g, '');
+    if (!declaredCaption && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') &&
+        !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
     const text = caption.textContent.trim();
     return text && group.textContent.trim() === text && !caption.querySelector('img,video,iframe,button,input,form')
       ? caption : null;
@@ -516,6 +521,49 @@ export function extractMetadataImage(doc, baseUrl, logoPatterns) {
   }
   
   return null;
+}
+
+/** Match an original asset to a visible rendition without admitting different resources with the same name. */
+export function matchesMetadataImage(source, declared, baseUrl) {
+  if (!source || !declared) return false;
+  try {
+    const original = new URL(declared, baseUrl);
+    const rendition = new URL(source, baseUrl);
+    if (!/^https?:$/.test(original.protocol) || rendition.origin !== original.origin) return false;
+    if (original.href === rendition.href) return true;
+    const identity = url => [...url.searchParams].filter(([key, value]) =>
+      !/^(?:crop|fit|format|fm|itok)$/i.test(key) &&
+      !(/^(?:width|height|w|h|coordinates|dpr|quality|q)$/i.test(key) && /^[\d.,]+$/.test(value))).sort();
+    const originalQuery = identity(original);
+    const renditionQuery = identity(rendition);
+    if (JSON.stringify(originalQuery) !== JSON.stringify(renditionQuery)) return false;
+    const path = url => decodeURIComponent(url.pathname).replace(/(\.(?:png|jpe?g|webp|avif))\.(?:webp|avif)$/i, '$1');
+    const a = path(original), b = path(rendition);
+    if (a === b) return true;
+    const suffix = a.split('/').filter(Boolean).slice(-3);
+    return suffix.length === 3 && b.endsWith('/' + suffix.join('/'));
+  } catch {
+    return false;
+  }
+}
+
+/** Confirm the metadata cover in the rendered lead shared by the headline and reading flow. */
+export function findMetadataLeadImage(win, headline, body, declaredImage, logoPatterns) {
+  if (!headline || !declaredImage || !isDocumentHeadline(headline)) return null;
+  const sourceOwner = headline.closest('article,[role~="article"],header');
+  const firstParagraph = Array.from(body.querySelectorAll('p')).find(paragraph =>
+    paragraph.textContent?.trim().length >= 55 && !paragraph.closest('figure,form,' + INTERFACE_REGIONS));
+  if (!firstParagraph) return null;
+
+  const candidates = Array.from(headline.ownerDocument.images).filter(image => {
+    if (compareDomOrder(image, firstParagraph) >= 0 ||
+        (!sourceOwner?.contains(image) && compareDomOrder(headline, image) >= 0)) return false;
+    if (image.closest(INTERFACE_REGIONS + ',aside,form,button,[role~="button"],[role~="complementary"],[hidden],[inert]') ||
+        !matchesMetadataImage(extractBestImageUrl(image), declaredImage.src, image.baseURI)) return false;
+    return isElementVisible(win, image) && !isCollapsedImageLayer(image) && !isTrackingPixel(win, image) &&
+      !isDecorativeImage(win, image, logoPatterns);
+  });
+  return candidates.length === 1 ? candidates[0] : null;
 }
 
 /** Media cards point to an image resource and supply a local visible title and description. */

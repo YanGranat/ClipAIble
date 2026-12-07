@@ -11,6 +11,7 @@
  * @property {string} title - Article title
  * @property {string[]} [titleFragmentIds] - Original fragment identifiers owned by the rendered title
  * @property {string} author - Article author
+ * @property {string} [authorUrl] - Source link owned by the author's byline
  * @property {string} publishDate - Publication date (ISO format)
  * @property {ContentItem[]} content - Extracted content items
  * @property {string} [detectedLanguage] - Current document language

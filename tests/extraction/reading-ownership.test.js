@@ -43,6 +43,16 @@ describe('Reading ownership', () => {
     expect(result.plain).not.toContain('Browse unrelated products');
   });
 
+  it('preserves the page article inside a publishing widget with auxiliary siblings', async () => {
+    const result = await extract('<div class="widget"><div><nav><a href="/news">Browse recent posts</a></nav>' +
+      '<article><h1>Field report</h1><div class="widget widget-content"><section><p>The first recorded observation establishes the initial water level and the uncertainty of the measuring scale.</p>' +
+      '<p>The second measurement describes the rise in water after the channel was opened for the test.</p>' +
+      '<p>The final observation records the water level after the channel was closed.</p></section></div>' +
+      '<div class="widget"><p>See the publisher’s latest offers at participating stores.</p></div></article>' +
+      '<aside><p>Other reports selected by the publisher are available on our home page.</p></aside></div></div>', null);
+    expect(result.plain).toBe('The first recorded observation establishes the initial water level and the uncertainty of the measuring scale. The second measurement describes the rise in water after the channel was opened for the test. The final observation records the water level after the channel was closed.');
+  });
+
   it('keeps a standalone reading flow containing a subscription invitation', async () => {
     const result = await extract(
       '<div id="content"><h1>Field report</h1><div id="article">' +
@@ -857,6 +867,294 @@ describe('Reading ownership', () => {
     expect(result.content.filter(item => item.type === 'heading').map(item => item.text)).toEqual(['Field report']);
     expect(result.plain).toContain('Background link');
     expect(result.plain).not.toContain('Follow this publisher');
+  });
+
+  it('excludes overlaid recommendation cards while preserving authored links and illustrations', async () => {
+    const card = (label, slug, useHeading) => `<div><div><img src="/${slug}.png" width="400" height="300" alt="${label}"></div>` +
+      `<a href="/articles/${slug}" aria-label="Open"></a><div>` +
+      (useHeading ? `<h3><a href="/articles/${slug}">${label}</a></h3>` : `<a class="title" href="/articles/${slug}">${label}</a>`) +
+      '<a href="/authors/editor">Editor</a><time>June 1, 2029</time></div></div>';
+    const first = card('Satellite update', 'space', true);
+    const second = card('Research update', 'study', false);
+    const result = await extract('<article><h1>Field report</h1><p>The instrument measured both components across three days.</p>' +
+      '<figure><img src="/instrument.png" width="640" height="480"><figcaption>Actual instrument.</figcaption></figure>' +
+      '<section><p>Related articles</p><div><div>' + first + second + '</div></div>' +
+      '<div><svg width="16" height="16"><path d="M3 2L6 5"></path></svg></div></section>' +
+      '<div><div><p>What we’re reading</p></div><div><div class="swiper"><a href="/latest/one">A separate report</a>' +
+      '<a href="/latest/two">A different report</a></div></div></div>' +
+      '<h2 id="citations">Further reading</h2><p>The details appear in the <a href="/source">original report</a>.</p>' +
+      '<p>See <a href="#citations">the citations</a> for a complete description.</p></article>');
+    expect(result.plain).not.toMatch(/Satellite update|Research update|Related articles|June 1|What we’re reading|A separate report/);
+    expect(result.plain).toContain('original report');
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/instrument.png']);
+  });
+
+  it('omits linked teasers in a recommendation aside while retaining prose and an authored illustration', async () => {
+    const result = await extract('<article><h1>Field report</h1><p>The baseline observations are described in this paragraph with the initial measurements.</p>' +
+      '<aside data-nosnippet><div><div>Latest in research</div><div>' +
+      '<a href="/updates/one"><picture><img src="/teaser-1.png" width="450" height="290" alt=""></picture><span>Another study</span></a>' +
+      '<a href="/updates/two"><img src="/teaser-2.png" width="480" height="300" alt=""><span>Research in a different area</span></a>' +
+      '</div></div></aside><aside data-nosnippet><h2>Read more</h2><p>The supplementary material records the missing measurements at the hillside station.</p>' +
+      '<figure><a href="/figures/overview"><img src="/overview.png" width="640" height="480" alt="Site overview"></a>' +
+      '<figcaption>Recorded test conditions.</figcaption></figure></aside>' +
+      '<p>The final readings preserve the order of the original article and summarize the result.</p></article>');
+    expect(result.plain).not.toMatch(/Another study|Research in a different area|Latest in research/);
+    expect(result.plain).toContain('The supplementary material records');
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/overview.png']);
+  });
+
+  it('removes a short introduction owned by a subscription form and keeps nearby article prose', async () => {
+    const result = await extract('<article><h1>Field report</h1><p>The preceding measurement remains available.</p>' +
+      '<div><section><h3>Follow the project</h3><p>Sign up to receive news and articles from our editors.</p></section>' +
+      '<section><form><input type="email"><button type="submit">Subscribe</button></form><span>No spam.</span></section></div>' +
+      '<p>The next paragraph gives the observed values for both instruments.</p></article>');
+    expect(result.plain).toBe('The preceding measurement remains available. The next paragraph gives the observed values for both instruments.');
+  });
+
+  it('omits a newsletter pitch, a non-print preview and citation controls around real reading content', async () => {
+    const result = await extract('<article><h1>Field report</h1><p>The measured change was small on the first day.</p>' +
+      '<div><div><h3>Sign up for our newsletters</h3><p>Subscribe and get updates from our weekly newsletters.</p></div>' +
+      '<form><div><input type="email"><button>Subscribe now</button></div></form></div>' +
+      '<figure><div data-print-layout="hide"><a href="/different-topic"><img src="/teaser.png" width="480" height="300">' +
+      '<div>Follow-up on another project</div><span>Read more</span></a></div></figure>' +
+      '<div data-print-layout="hide"><p>The second instrument gave a different result in the same test.</p></div>' +
+      '<p><small>Export citation and abstract</small><a class="btn" href="/export/bib">BibTeX</a>' +
+      '<a class="btn" href="/export/ris">RIS</a></p>' +
+      '<p>See the <a href="/export/bib">BibTeX record</a> for the previous dataset.</p></article>');
+    expect(result.plain).toBe('The measured change was small on the first day. The second instrument gave a different result in the same test. See the BibTeX record for the previous dataset.');
+    expect(result.content.some(item => item.type === 'image')).toBe(false);
+  });
+
+  it('attaches the structured image caption and credited link once without exporting gallery controls', async () => {
+    const result = await extract('<article><h1>Field report</h1><div>' +
+      '<div itemtype="https://schema.org/ImageObject" itemscope><div><picture><img src="/site.png" alt="The survey site" width="640" height="480"></picture></div>' +
+      '<div><div><div itemprop="caption">The survey site.</div><div itemprop="creditText"><a href="/photographer">Photo Archive</a></div></div></div></div>' +
+      '<div><div>View 1 Image</div><button aria-label="View full-screen"></button></div></div>' +
+      '<p>The instrument recorded the same reading at both observation sites.</p></article>');
+    expect(result.content.filter(item => item.type === 'image')).toEqual([
+      expect.objectContaining({ caption: expect.stringMatching(/The survey site.*<a href="https:\/\/example\.test\/photographer">Photo Archive/) })
+    ]);
+    expect(result.content.filter(item => item.type !== 'image').map(item => item.text).join(' ')).toBe(
+      'The instrument recorded the same reading at both observation sites.');
+  });
+
+  it('omits a video ad overlay and its share toolbar without removing article text', async () => {
+    const source = encodeURIComponent('https://example.test/report');
+    const result = await extract('<article><h1>Field report</h1><p>The first measurement records the steady phase.</p>' +
+      '<section><div class="media-ui-ad"><span>Advertisement countdown</span><button>Visit storefront</button></div></section>' +
+      `<div><p>Share</p><a href="https://social.example/share?url=${source}">Share a link</a>` +
+      `<a href="https://updates.example/submit?url=${source}" aria-label="Share on Updates">Updates</a></div>` +
+      '<p>The article explains why the presentation included an advertisement between panels.</p></article>');
+    expect(result.plain).toBe('The first measurement records the steady phase. The article explains why the presentation included an advertisement between panels.');
+  });
+
+  it('keeps a subscription backdrop out of the export without discarding the next unlabelled figure', async () => {
+    const result = await extract('<article><h1>Field report</h1><p>The preceding measurement remains available.</p>' +
+      '<div><div><section><h3>Follow the project</h3><p>Sign up to receive news and articles from our editors.</p></section>' +
+      '<section><form><input type="email"><button type="submit">Subscribe</button></form></section></div>' +
+      '<div style="position:absolute;z-index:-1"><img src="/backdrop.png" width="640" height="400" alt=""></div></div>' +
+      '<figure><img src="/observatory.png" width="640" height="400" alt=""><figcaption>Recorded scene.</figcaption></figure>' +
+      '<p>The next paragraph gives the observed values for both instruments.</p></article>');
+    expect(result.plain).not.toMatch(/Follow the project|Sign up/);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/observatory.png']);
+  });
+
+  it('moves an unprefixed masthead byline link and drops a separate leading category link', async () => {
+    const result = await extract('<meta name="author" content="Avery Morgan"><article><header>' +
+      '<a href="/category/fieldwork">Fieldwork</a><h1>Field report</h1><div><a href="/authors/avery">Avery Morgan</a></div></header>' +
+      '<p>The second experiment used the <a href="/category/fieldwork">Fieldwork</a> dataset.</p>' +
+      '<p><a href="/authors/avery">Avery Morgan</a> conducted the interviews.</p></article>');
+    expect(result.authorUrl).toBe('https://example.test/authors/avery');
+    expect(result.plain.match(/Fieldwork/g)).toHaveLength(1);
+    expect(result.plain.match(/Avery Morgan/g)).toHaveLength(1);
+    expect(result.plain).toContain('conducted the interviews');
+  });
+
+  it('keeps one document title when a standalone reading-time label precedes it', async () => {
+    const result = await extract('<article><div><p>4 min read</p><h1 id="report">Field report</h1></div>' +
+      '<p>The researchers compared the two instruments after calibrating them at the start of each visit.</p>' +
+      '<p>The suggested sign said 4 min read before the following sentence of the study.</p>' +
+      '<p><a href="#report">Report title</a> is a local reference.</p>' +
+      '<section><h2>Field report</h2><p>Here is a later authored section with the same heading text.</p></section></article>', null);
+    expect(result.titleFragmentIds).toEqual(['report']);
+    expect(result.content.filter(item => item.type === 'heading').map(item => [item.level,item.text])).toEqual([[2,'Field report']]);
+    expect(result.content.some(item => item.text === '4 min read')).toBe(false);
+    expect(result.plain).toContain('The suggested sign said 4 min read');
+  });
+
+  it('skips a reading-time widget beside a wrapped headline', async () => {
+    const result = await extract('<main><div><div><h1>Field report</h1></div>' +
+      '<p>Reading time: 3 minutes</p></div><section><p>The team used a calibrated monitor to record its observations.</p>' +
+      '<p>The label read “Reading time: 3 minutes” during the reading comprehension experiment.</p>' +
+      '<p>Each participant read the same passage in a quiet room and answered questions about the sequence of events. The observers recorded the answers and the time spent on the passage separately.</p>' +
+      '<p>A second group completed the exercise on a different day using the same instructions. The team compared the records only after both groups had completed the exercise.</p>' +
+      '<p>The report includes the original scoring criteria and a description of how incomplete responses were recorded.</p></section></main>', null);
+    expect(result.content.filter(item => item.text === 'Reading time: 3 minutes')).toHaveLength(0);
+    expect(result.plain).toContain('during the reading comprehension experiment');
+  });
+
+  it('omits dynamic article-age labels after the publication date is established', async () => {
+    const age = 'This article is more than 2 years old';
+    const result = await extract('<meta property="article:published_time" content="2024-05-04"><main><div>' +
+      `<div><span>${age}</span></div><h1>Field report</h1><div>${age}</div></div>` +
+      `<p>The quoted label “${age}” reflects a design decision discussed in the report.</p>` +
+      '<p>The editors interviewed readers about how they use publication dates when following references. Some began with the latest report, while others looked for the first recorded observation.</p>' +
+      '<p>The study kept publication dates separate from the dates of field visits. This distinction helped the editors compare reports about the same event that were released years apart.</p>' +
+      '<p>The report records how each interview was conducted and how the editors checked the original publication records.</p></main>', null);
+    expect(result.content.filter(item => item.type === 'heading')).toHaveLength(0);
+    expect(result.plain.split(age)).toHaveLength(2);
+    expect(result.publishDate).toBe('2024-05-04');
+  });
+
+  it('keeps a publication abstract beside its full article in automatic extraction', async () => {
+    const summary = 'This investigation compared changes in flow across three stations with independent instrument calibration.';
+    const text = 'The study recorded the original readings and repeated the measurements during a new series of field visits.';
+    const result = await extract('<main><h1>Field report</h1><div class="article-content">' +
+      `<section class="article-abstract"><h2>Abstract</h2><p>${summary}</p></section>` +
+      '<div class="record full-text article-text"><h2>Methods</h2>' + Array.from({length:5}, (_, i) => `<p>${i + 1}. ${text}</p>`).join('') +
+      '</div></div><aside><div class="article-abstract"><h2>Another report</h2><p>' + text + '</p></div></aside></main>', null);
+    expect(result.plain).toContain(summary);
+    expect(result.plain.indexOf(summary)).toBeLessThan(result.plain.indexOf(text));
+    expect(result.plain).not.toContain('Another report');
+  });
+
+  it.each([true,false])('omits the headline when a visible lead precedes it (%s)', async (matchesPageTitle) => {
+    const result = await extract('<article><p>These initial measurements motivated the long-term follow-up of both observation sites.</p>' +
+      '<header><h1 id="published-title">Field report</h1></header>' +
+      '<p>The team reports the corrected observations together with the original instrument measurements.</p>' +
+      '<section><h1 id="comparison">Field report</h1><p>The later section compares the two datasets.</p></section></article>', null,
+    document => { if (!matchesPageTitle) document.title = 'Study of independent measurements'; });
+    expect(result.titleFragmentIds).toEqual(['published-title']);
+    expect(result.content.filter(item => item.type === 'heading').map(item => item.id)).toEqual(['comparison']);
+    expect(result.plain).toContain('These initial measurements');
+  });
+
+  it('omits header-only repetitions of the emitted author and date', async () => {
+    const result = await extract('<meta name="author" content="Avery Morgan">' +
+      '<meta property="article:published_time" content="2024-05-04">' +
+      '<article><div class="articleHeader-shell"><div><p>May 4, 2024</p>' +
+      '<h1><span>Field report</span></h1><p class="deck">The observed contrast between the sites.</p>' +
+      '<p>By <a href="/authors/avery">Avery Morgan</a></p></div></div><figure><img src="/survey.png" alt="Site measurements" width="640" height="480">' +
+      '<figcaption>May 4, 2024</figcaption></figure>' +
+      '<p>The team recalibrated the instrument on May 4, 2024 before repeating the field measurement.</p>' +
+      '<p>By Avery Morgan and the other members, the reading was verified during the final visit.</p></article>', null);
+    expect(result.title).toBe('Field report');
+    expect(result.author).toBe('Avery Morgan');
+    expect(result.authorUrl).toBe('https://example.test/authors/avery');
+    expect(result.publishDate).toBe('2024-05-04');
+    expect(result.content.some(item => ['May 4, 2024','By Avery Morgan','Field report'].includes(item.text))).toBe(false);
+    expect(result.content.some(item => item.type === 'image' && item.caption.includes('May 4, 2024'))).toBe(true);
+    expect(result.plain).toContain('The observed contrast between the sites.');
+    expect(result.plain).toContain('By Avery Morgan and the other members');
+  });
+
+  it('omits a standalone source-preference action and its logo while retaining an authored reference', async () => {
+    const url = 'https://www.google.com/preferences/source?q=example.test';
+    const result = await extract('<article><h1>Field report</h1><div><a href="' + url + '">' +
+      '<img src="/service-mark.png" width="48" height="48" alt="Service mark">' +
+      '<span><span>Add us on Google</span><span>Add our publication</span></span></a></div>' +
+      '<p>The experiment used a <a href="' + url + '">source preference page</a> as a control.</p>' +
+      '<figure><img src="/diagram.png" width="620" height="380" alt="Equipment diagram">' +
+      '<figcaption>Position of the measuring instruments.</figcaption></figure></article>');
+    expect(result.plain).not.toMatch(/Add us on Google|service-mark/);
+    expect(result.plain).toContain('source preference page');
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/diagram.png']);
+  });
+
+  it('uses the page headline at any heading level and preserves its local link', async () => {
+    const result = await extract('<main><h3 id="report-title">Field report</h3><p>' +
+      'The survey team compared the readings against the independent instrument baseline. '.repeat(8) +
+      '<a href="#report-title">Back to the report title</a></p><h2>Methods</h2>' +
+      '<p>The measurements were entered into the lab records after the last group completed the trial.</p>' +
+      '<aside class="related"><h1>Give to the publisher</h1></aside></main>', null);
+    expect(result.title).toBe('Field report');
+    expect(result.titleFragmentIds).toEqual(['report-title']);
+    expect(result.content.filter(item => item.type === 'heading').map(item => item.text)).toEqual(['Methods']);
+  });
+
+  it('keeps episode notes in a sidebar layout while excluding the player control', async () => {
+    const paragraphs = ['The opening segment explains how the sensors were mounted and the measurements were checked.',
+      'A second segment compares the observations with an independent instrument borrowed from the observatory.',
+      'The final segment explains why the sensors were installed on separate supports during the trial.'];
+    const result = await extract('<article><h2>Field report</h2><div role="slider" aria-valuenow="0">Playback position 0:00</div>' +
+      '<div class="editorial-content-and-sidebar"><div class="episode-notes">' +
+      paragraphs.map(text => `<p>${text}</p>`).join('') +
+      '</div><aside class="sidebar"><p>Other episodes from the publisher.</p></aside></div></article>', null);
+    expect(result.content.filter(item => item.type === 'paragraph').map(item => item.text)).toEqual(paragraphs);
+  });
+
+  it('excludes enrollment panels and linked reader avatars while conserving an authored subscription discussion', async () => {
+    const result = await extract('<article><h1>Field report</h1><p>The observations explain how publishers count subscriptions.</p>' +
+      '<p>The baseline is compared with the results from every other participating publication.</p>' +
+      '<section id="study"><h2>How subscriptions were recorded</h2><p>We counted readers who accepted the terms of use.</p></section>' +
+      '<div class="article-end-cta"><h4>Subscribe to the field bulletin</h4><div>Weekly notes about our work</div>' +
+      '<form><div><input type="email"><button>Subscribe</button></div></form><a href="/terms">Terms of Use</a></div>' +
+      '<div class="columnSignup"><p>Join our community of survey readers</p><button>Sign up for our daily newsletter</button>' +
+      '<form><input type="email"><button>Subscribe</button></form></div>' +
+      '<div class="reading-facepile"><a href="/profile/first"><img src="/first.png" alt="First reader"></a>' +
+      '<a href="/profile/second"><img src="/second.png" alt="Second reader"></a><a>57 Likes</a></div>' +
+      '<p>The example screenshot in the report labels a counter as 57 Likes.</p></article>', null);
+    expect(result.plain).not.toMatch(/Weekly notes about our work|Join our community|Terms of Use|First reader|Second reader/);
+    expect(result.plain).toContain('We counted readers who accepted the terms of use.');
+    expect(result.plain.match(/57 Likes/g)).toHaveLength(1);
+    expect(result.content.some(item => item.type === 'image')).toBe(false);
+  });
+
+  it.each(['linked', 'placeholder'])('omits the images and labels of a %s related-topic card group', async (kind) => {
+    const cards = ['Research methods', 'Other surveys'].map((label, index) =>
+      `<a class="topic-card" href="${kind === 'linked' ? `/topics/${index}` : '#'}"><figure><img src="/topic-${index}.png" alt=""></figure>` +
+      `<p>${label}</p></a>`).join('');
+    const result = await extract('<article><h1>Field report</h1><p>The survey records the observations from the calibrated instrument.</p>' +
+      '<figure><img src="/authored-map.png" alt="Locations of the observers"><figcaption>The mapped survey area.</figcaption></figure>' +
+      '<p>The conclusions describe how the survey benefited from the two additional observation locations.</p>' +
+      '<div class="topic-cards"><div><div><div>Keep exploring</div><h2>Discover related topics</h2></div></div>' +
+      `<div class="card-group">${cards}</div></div></article>`, null);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/authored-map.png']);
+    expect(result.plain).not.toMatch(/Keep exploring|Discover related topics|Other surveys/i);
+    expect(result.plain).toContain('The conclusions describe');
+  });
+
+  it('keeps related-topic figures linked to sections of the same article', async () => {
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The conclusions cover two independently measured sites with different conditions.</p>' +
+      '<div><div><h2>Related topics</h2></div><div class="cards">' +
+      '<a class="topic-card" href="#wetland"><img src="/wetland.png" alt=""><p>Wetland</p></a>' +
+      '<a class="topic-card" href="#woodland"><img src="/woodland.png" alt=""><p>Woodland</p></a></div></div>' +
+      '<h2 id="wetland">Wetland</h2><p>The wetland station operated through the whole winter.</p>' +
+      '<h2 id="woodland">Woodland</h2><p>The woodland station sampled the upper levels of the canopy.</p></article>', null);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual([
+      'https://example.test/wetland.png', 'https://example.test/woodland.png'
+    ]);
+    expect(result.plain).toContain('sampled the upper levels of the canopy');
+  });
+
+  it('keeps an illustrated comparison with captions and interactive placeholder links', async () => {
+    const figures = ['Water level', 'Soil temperature'].map((label, index) =>
+      `<a class="card" href="#"><p>${label}</p><figure><img src="/chart-${index}.png" alt="">` +
+      `<figcaption>${label} recorded daily at the two stations.</figcaption></figure></a>`).join('');
+    const result = await extract('<article><h1>Field report</h1>' +
+      '<p>The survey compares the readings from two independent instruments.</p>' +
+      '<div><div><h2>Related topics</h2></div><div class="cards">' + figures + '</div></div>' +
+      '<p>The two measurements were taken at the same time.</p></article>', null);
+    expect(result.content.filter(item => item.type === 'image').map(item => item.src)).toEqual([
+      'https://example.test/chart-0.png', 'https://example.test/chart-1.png'
+    ]);
+    expect(result.plain).toContain('recorded daily at the two stations');
+  });
+
+  it.each([true, false])('uses independent prose outside a linked story collection when available (%s)', async (hasBody) => {
+    const stories = ['Earlier studies', 'Research notes', 'Lab news'].map((label, index) =>
+      `<div><a href="/other/${index}"><h3>${label}</h3></a><p>A brief introduction to the material on this separate page, with a short preview for the reader.</p></div>`).join('');
+    const authored = ['during the morning visit', 'at the downstream station', 'on their return to the coast', 'after leaving the field']
+      .map(place => `<p>The researchers independently calibrated their instruments ${place} and compared the results with the original measurements for this study.</p>`).join('');
+    const result = await extract('<h1>Field report</h1>' + (hasBody ? `<div>${authored}</div>` : '') +
+      `<section><h2>From the archive</h2><article><div>${stories}</div></article></section>`, null);
+    if (hasBody) {
+      expect(result.plain).toContain('after leaving the field');
+      expect(result.plain).not.toContain('A brief introduction');
+    } else {
+      expect(result.plain).toContain('A brief introduction');
+    }
   });
 
   it('keeps links inline when a hidden browser announcement has a block layout', async () => {

@@ -26,6 +26,21 @@ beforeEach(() => {
 afterEach(() => { createObjectURL.mockRestore(); revokeObjectURL.mockRestore(); });
 
 describe('document content integrity', () => {
+  it('renders the source author profile on the byline in all document formats', async () => {
+    const authorUrl = 'https://example.org/author/avery?edition=field&year=2024';
+    const content = [{ type: 'paragraph', text: 'The first measurement was confirmed.' }];
+    const data = { ...base, authorUrl, content };
+    const pdf = buildHtmlForPdf(content, base.title, base.author, '', base.sourceUrl, '', 'en', false, false, '', [], authorUrl);
+    const markdown = await generateMarkdown(data);
+    const epub = await generateEpub(data);
+    const fb2 = await generateFb2(data);
+    const link = /href="https:\/\/example.org\/author\/avery\?edition=field&amp;year=2024">Example &amp; Company<\/a>/;
+    expect(pdf).toMatch(link);
+    expect(epubEntry(await epub.arrayBuffer(), 'OEBPS/content.xhtml')).toMatch(link);
+    expect(await fb2.text()).toMatch(link);
+    expect(markdown).toContain(authorUrl);
+  });
+
   it('preserves text-only list items in audio and PDF output', () => {
     const content = [{ type: 'list', ordered: false, items: [{ text: 'First item' }, { html: '<strong>Second item</strong>' }] }];
     expect(contentToPlainText(content)).toContain('First item');

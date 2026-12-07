@@ -270,6 +270,7 @@
  * @property {string} title - Extracted title
  * @property {string[]} [titleFragmentIds] - Original fragment identifiers owned by the rendered title
  * @property {string} [author] - Extracted author
+ * @property {string} [authorUrl] - Source link owned by the author's byline
  * @property {string} [publishDate] - Extracted publish date
  * @property {Array<ContentItem>} content - Extracted content items
  * @property {Object} [debugInfo] - Debug information (if enabled)
@@ -287,6 +288,7 @@
  * @property {string} title - Document title
  * @property {string[]} [titleFragmentIds] - Original fragment identifiers owned by the rendered title
  * @property {string} [author] - Document author
+ * @property {string} [authorUrl] - Source link owned by the author's byline
  * @property {string} [sourceUrl] - Source URL
  * @property {string} [publishDate] - Publish date
  * @property {boolean} [generateToc] - Whether to generate table of contents
@@ -593,6 +595,7 @@
  * @property {string} title - Extracted title
  * @property {string[]} [titleFragmentIds] - Original fragment identifiers owned by the rendered title
  * @property {string} [author] - Extracted author
+ * @property {string} [authorUrl] - Source link owned by the author's byline
  * @property {Array<ContentItem>} content - Extracted content
  * @property {string} [publishDate] - Publish date
  * @property {Object} [debug] - Debug information

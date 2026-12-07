@@ -32,7 +32,7 @@ var clipaibleArticleExtractor = (() => {
   }
 
   // scripts/extraction/extractor/dom-utils.js
-  var INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
+  var INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[role~="slider"],[role~="scrollbar"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
   var MATHJAX_COMMON_HTML = ".mjx-chtml";
   function readInlineEmoji(element) {
     if (!element.matches("img.emoji[alt]")) return "";
@@ -96,11 +96,23 @@ var clipaibleArticleExtractor = (() => {
         const destination = findDestination(rawFragment) || (fragment !== rawFragment ? findDestination(fragment) : null);
         if (destination === doc.body || destination === doc.documentElement || !destination && /^top$/i.test(fragment)) return true;
       }
-      if (link.closest("[data-preferred-source]") && ["google.com", "www.google.com"].includes(target.hostname) && target.pathname === "/preferences/source") return true;
+      if (["google.com", "www.google.com"].includes(target.hostname) && target.pathname === "/preferences/source") {
+        if (link.closest("[data-preferred-source]")) return true;
+        const normalizeHost = (hostname) => hostname.toLowerCase().replace(/^www\./, "");
+        const source = target.searchParams.get("q");
+        const actionLabel2 = /^(?:add (?:us|[^.!?]{1,64}) (?:on|to) Google|(?:follow|prefer) [^.!?]{1,64} on Google)\b/i;
+        const labels = [
+          link.getAttribute("aria-label"),
+          link.textContent,
+          ...Array.from(link.querySelectorAll("span,strong,em"), (node) => node.textContent)
+        ];
+        if (!isEmbedded && (!link.closest("p") || onlyLink) && source && normalizeHost(source) === normalizeHost(new URL(doc.URL).hostname) && labels.some((label) => actionLabel2.test(label?.trim().replace(/\s+/g, " ") || ""))) return true;
+      }
       const standalone = !link.closest(readingContext);
       const emailShare = standalone && target.protocol === "mailto:" && !target.pathname && target.searchParams.has("subject") && target.searchParams.has("body");
       const reuseAction = standalone && !link.matches('[rel~="license"]') && /(?:^|[-_\s])syndication(?:$|[-_\s])/i.test(link.getAttribute("data-link-name") || "");
-      const marked = emailShare || reuseAction || link.hasAttribute("data-social-service") || /(?:^|\/)(?:share|sharer|shareArticle|intent)(?:[./]|$)/i.test(target.pathname);
+      const labeledShare = standalone && /^(?:share (?:on|via|by))\s+\S/i.test(link.getAttribute("aria-label")?.trim() || "");
+      const marked = emailShare || reuseAction || labeledShare || link.hasAttribute("data-social-service") || /(?:^|\/)(?:share|sharer|shareArticle|intent)(?:[./]|$)/i.test(target.pathname);
       if (!marked || link.querySelector("figure,p,blockquote")) return false;
       const urls = [doc.URL, doc.querySelector('link[rel="canonical"]')?.getAttribute("href")].filter(Boolean).map((value) => new URL(value, doc.baseURI));
       for (const value of target.searchParams.values()) {
@@ -236,6 +248,19 @@ var clipaibleArticleExtractor = (() => {
   function isHiddenMathSource(source, style) {
     return source.matches("span") && source.firstElementChild?.localName === "math" && (style?.display === "none" || /** @type {HTMLElement} */
     source.style.display === "none" || source.hasAttribute("hidden") || isClippedAccessibilityText(source, style));
+  }
+  function readDeferredEquation(element) {
+    const imageInput = element?.matches('img[role~="math"][data-src],img[role~="math"][data-lazy-src]');
+    const source = imageInput ? element.parentElement?.parentElement?.querySelector(':scope > script[type^="math/tex"]') : element;
+    if (!source?.matches('script[type="math/tex"],script[type^="math/tex;"]')) return null;
+    const equation = source.parentElement;
+    const tex = source.textContent.trim();
+    if (!tex || equation.closest('[hidden],[inert],[aria-hidden="true"],pre,code,template') || equation.querySelector("math,mjx-container,.MathJax,.katex")) return null;
+    const images = equation.querySelectorAll(':scope > * > img[role~="math"]');
+    if (images.length !== 1) return null;
+    const image = images[0];
+    if (imageInput && image !== element || !image.matches("[data-src],[data-lazy-src]") || safeGetComputedStyle(equation.ownerDocument.defaultView, image.parentElement)?.display !== "none") return null;
+    return { image, tex, display: /;\s*mode\s*=\s*display\b/i.test(source.getAttribute("type")) };
   }
   function isCopyExcludedLinkHint(source, style) {
     const link = source.parentElement;
@@ -1341,9 +1366,10 @@ var clipaibleArticleExtractor = (() => {
   var EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY;
   var DOCUMENT_CONTENTS = '[role~="doc-toc"],[id="toc" i],nav[data-toc],:is(nav,ol,ul,p)[class~="toc" i]';
   var HEADINGS = "h1,h2,h3,h4,h5,h6";
-  var RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|also in .+)$/i;
+  var RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts|topics)|recommended (?:articles|stories|posts)|(?:discover|explore) related topics|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|(?:articles from (?:our|this|your) site|from (?:our|this|your) site articles)|also in .+)$/i;
+  var RELATED_TOPICS_HEADING = /^(?:(?:discover|explore) )?related topics$/i;
   var ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
-  var FLAT_RECOMMENDATION_LABELS = "p,h2,h3,h4,h5,h6,b,strong,span";
+  var FLAT_RECOMMENDATION_LABELS = 'p,h2,h3,h4,h5,h6,b,strong,span,div[class*="headline" i]';
   var normalizedLabel = (value) => (value || "").trim().replace(/\s+/g, " ").toLowerCase();
   var relatedLabels = new Set(Object.values(RELATED_ARTICLES_PATTERNS).flat().map(normalizedLabel));
   function isSemanticReadingScope(element) {
@@ -1365,6 +1391,7 @@ var clipaibleArticleExtractor = (() => {
     const doc = element.ownerDocument;
     const headings = ownHeadings(element);
     if (headings.some(isDocumentHeadline)) return true;
+    if (!headings.length && Array.from(element.querySelectorAll("h2,h3,h4,h5,h6")).some((heading) => heading.closest(EDITORIAL_CONTAINERS) === element && isDocumentHeadline(heading))) return true;
     if (headings.length !== 1 || !normalizedLabel(headings[0].textContent) || doc.querySelector('meta[property="og:type"]')?.getAttribute("content")?.toLowerCase() !== "article") return false;
     return !Array.from(doc.querySelectorAll('article,[role~="article"]')).some((other) => other !== element && ownHeadings(other).some((heading) => normalizedLabel(heading.textContent)));
   }
@@ -1543,6 +1570,15 @@ var clipaibleArticleExtractor = (() => {
   function findLinkedArticleCards(root, linkedPage, containsLinkedTarget) {
     const regions = [];
     const independentContent = 'p,article,main,h1,figure,table,pre,blockquote,math,video,audio,[role~="doc-bibliography"],[role~="doc-endnotes"]';
+    for (const panel of root.querySelectorAll('[data-print-layout="hide" i]')) {
+      if (panel.closest("p,blockquote,pre,figcaption,table") || panel.querySelector(independentContent) || containsLinkedTarget(panel)) continue;
+      const links = Array.from(panel.querySelectorAll("a[href]"));
+      if (links.length !== 1 || !linkedPage(links[0]) || !links[0].querySelector("img,picture")) continue;
+      const label = normalizedLabel(panel.textContent);
+      if (label.length > 9 && label.length <= 280 && label.endsWith("read more") && Array.from(links[0].querySelectorAll("span,div,small,strong")).some((node) => normalizedLabel(node.textContent) === "read more")) {
+        regions.push(panel);
+      }
+    }
     for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
       if (containsLinkedTarget(aside) || aside.querySelector(independentContent) || !aside.querySelector('button,[role~="button"],a[rel~="bookmark"]')) continue;
       const headings = aside.querySelectorAll(HEADINGS);
@@ -1633,13 +1669,14 @@ var clipaibleArticleExtractor = (() => {
     const cardsByParent = /* @__PURE__ */ new Map();
     const splitLinkCards = /* @__PURE__ */ new Set();
     for (const link of root.querySelectorAll("a[href]:has(img,picture)")) {
-      if (link.closest(ACCESSORY_EXCLUSIONS) || link.matches('[rel~="next"],[rel~="prev"]') || imageAssetDestination(link) || !linkedPage(link)) continue;
+      const destination = linkedPage(link);
+      if (link.closest(ACCESSORY_EXCLUSIONS) || link.matches('[rel~="next"],[rel~="prev"]') || imageAssetDestination(link) || !destination && link.getAttribute("href")?.trim() !== "#") continue;
       let card = link;
       if (!normalizedLabel(link.textContent) || !link.querySelector("p,h2,h3,h4,h5,h6")) {
         const owner = link.parentElement;
         if (!hasClass(owner, CARD_CLASS)) continue;
         const actions = Array.from(owner.querySelectorAll("a[href]"));
-        if (actions.length !== 2 || !actions.some((action) => action !== link && normalizedLabel(action.textContent) && linkedPage(action) === linkedPage(link))) continue;
+        if (!destination || actions.length !== 2 || !actions.some((action) => action !== link && normalizedLabel(action.textContent) && linkedPage(action) === destination)) continue;
         card = owner;
         splitLinkCards.add(card);
       }
@@ -1651,7 +1688,7 @@ var clipaibleArticleExtractor = (() => {
       cardsByParent.set(parent, cards);
     }
     for (const [parent, cards] of cardsByParent) {
-      if (cards.length < 2 || containsLinkedTarget(parent) || parent.querySelector(ACCESSORY_EXCLUSIONS) || new Set(cards.map(linkedPage)).size < 2) continue;
+      if (cards.length < 2 || containsLinkedTarget(parent)) continue;
       const container = parent.parentElement;
       const header = parent.previousElementSibling;
       const outsideHeading = container !== root && container.children.length === 2 && container.firstElementChild === header && !header?.querySelector("h1,p,img,article," + ACCESSORY_EXCLUSIONS) && header?.querySelectorAll("a[href]").length <= 1 && !containsLinkedTarget(container) ? header.querySelector(HEADINGS) : null;
@@ -1659,11 +1696,45 @@ var clipaibleArticleExtractor = (() => {
       const heading = headings.length === 1 ? headings[0] : headings.length === 0 ? outsideHeading : null;
       const label = normalizedLabel(heading?.textContent).replace(/[:：]$/, "");
       const publisherIndex = heading === outsideHeading && /^elsewhere (?:in|on|from)\b/i.test(label) && header.querySelector("a[href]");
-      if (!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !publisherIndex || !containsOnlyCardText(parent, heading, cards)) continue;
+      const relatedTopics = RELATED_TOPICS_HEADING.test(label);
+      const destinations = new Set(cards.map(linkedPage));
+      const placeholderTopics = relatedTopics && destinations.size === 1 && destinations.has(null) && cards.every((card) => card.matches("a[href]") && card.getAttribute("href")?.trim() === "#") && new Set(cards.map((card) => normalizedLabel(card.textContent))).size === cards.length;
+      destinations.delete(null);
+      if (!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !publisherIndex || destinations.size < 2 && !placeholderTopics || Array.from(parent.querySelectorAll(ACCESSORY_EXCLUSIONS)).some((element) => !relatedTopics || !element.matches("figure") || element.querySelector("figcaption") || !cards.some((card) => card.contains(element))) || !containsOnlyCardText(parent, heading, cards)) continue;
       if (!cards.some((card) => splitLinkCards.has(card)) && !hasClass(parent, CARD_CLASS) && !cards.every((card) => hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) || Array.from(card.children).some((child) => hasClass(child, CARD_CLASS)))) continue;
       groups.add(heading === outsideHeading ? container : parent);
     }
     return [...groups];
+  }
+  function findOverlayCardPanel(label, root, linkedPage, containsLinkedTarget) {
+    const titles = 'h2,h3,h4,h5,h6,a[rel~="bookmark"],a[class~="title"]';
+    for (let panel = label.parentElement; panel && panel !== root; panel = panel.parentElement) {
+      if (panel.querySelector("h1,form,article,main," + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return null;
+      const headings = Array.from(panel.querySelectorAll(titles)).filter((heading) => heading !== label && !(heading.matches("a") && heading.parentElement.closest(HEADINGS)));
+      if (headings.length < 2) continue;
+      const destinations = /* @__PURE__ */ new Set();
+      const cards = [];
+      for (const heading of headings) {
+        const link = heading.closest("a[href]") || heading.querySelector("a[href]");
+        const destination = link && linkedPage(link);
+        if (!destination || imageAssetDestination(link) || link.matches('[rel~="next"],[rel~="prev"]')) return null;
+        for (let card = heading.parentElement; card !== panel; card = card.parentElement) {
+          if (headings.filter((title) => card.contains(title)).length !== 1 || card.contains(label)) break;
+          if (card.querySelector("img,picture") && Array.from(card.querySelectorAll("a[href]")).some((action) => action !== link && !normalizedLabel(action.textContent) && linkedPage(action) === destination)) {
+            cards.push(card);
+            destinations.add(destination);
+            break;
+          }
+        }
+      }
+      if (cards.length !== headings.length || destinations.size < 2) continue;
+      if (Array.from(panel.querySelectorAll("img,picture,video,iframe,svg")).some((media) => {
+        if (cards.some((card) => card.contains(media)) || media.closest('button,[role="button"]')) return false;
+        return !(media.matches("svg[width][height]:not([aria-label],[aria-labelledby])") && !media.querySelector("title,desc,text") && ["width", "height"].every((name) => /^(?:[1-9]|[12][0-9]|3[0-2])(?:px)?$/.test(media.getAttribute(name) || "")));
+      })) continue;
+      if (containsOnlyCardText(panel, label, cards, null, null, true)) return panel;
+    }
+    return null;
   }
   function findActionPanels(root, linkedPage, containsLinkedTarget) {
     return Array.from(root.querySelectorAll('div[class*="cta"],section[class*="cta"],div[class*="next-steps"],section[class*="next-steps"],[class*="call-to-action"]')).filter((panel) => {
@@ -1704,7 +1775,15 @@ var clipaibleArticleExtractor = (() => {
       ...findActionPanels(root, linkedPage, containsLinkedTarget)
     ];
     for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
-      if (aside.children.length !== 2 || aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+      if (aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+      if (aside.matches("[data-nosnippet]") && aside.querySelector("a[href] img") && !aside.querySelector("p,article,main,figure,table,form")) {
+        const label2 = Array.from(aside.querySelectorAll("h2,h3,h4,h5,h6,span,div")).find((node) => !node.closest("a[href]") && /^(?:read more|you (?:may|might) (?:also )?like|latest in .+)$/i.test(normalizedLabel(node.textContent)));
+        if (label2 && isLinkCollection(aside, linkedPage, label2)) {
+          regions.push(aside);
+          continue;
+        }
+      }
+      if (aside.children.length !== 2) continue;
       const [heading, list] = Array.from(aside.children);
       if (!heading.matches(HEADINGS) || heading.tagName === "H1" || !list.matches("ul,ol")) continue;
       const label = normalizedLabel(heading.textContent).replace(/[:：]$/, "");
@@ -1758,14 +1837,28 @@ var clipaibleArticleExtractor = (() => {
     }
     for (const label of root.querySelectorAll(FLAT_RECOMMENDATION_LABELS)) {
       const text = normalizedLabel(label.textContent).replace(/[:：]$/, "");
-      if (text !== "related" && text !== "recommendations" && !RELATED_HEADING.test(text) && !relatedLabels.has(text) || linkedTargets.has(label) || label.closest('pre,blockquote,figcaption,a,[role~="doc-bibliography"],[role~="doc-endnotes"]')) continue;
+      const isRecommendation = text === "related" || text === "recommendations" || RELATED_HEADING.test(text) || relatedLabels.has(text);
+      if (!isRecommendation && !/^(?:further reading|what we['’]re reading)$/u.test(text) || linkedTargets.has(label) || label.closest('pre,blockquote,figcaption,a,[role~="doc-bibliography"],[role~="doc-endnotes"]')) continue;
       if (label.matches("b,strong,span") && !isStandaloneLine(label)) continue;
+      const cardPanel = findOverlayCardPanel(label, root, linkedPage, containsLinkedTarget);
+      if (cardPanel) {
+        regions.push(cardPanel);
+        continue;
+      }
+      const links = nextFlowElement(label, linkedTargets);
+      if (!isRecommendation) {
+        const carousel = '[aria-roledescription="carousel"],.swiper,.slick-slider';
+        if (links && !containsLinkedTarget(links) && (links.matches(carousel) || links.querySelector(carousel))) {
+          const controlsOnly = !normalizedLabel(links.textContent) && !links.querySelector('a[href],img,picture,video,audio,canvas,table,article,svg[role~="img"],svg title');
+          if (controlsOnly || isLinkCollection(links, linkedPage)) regions.push(label, links);
+        }
+        continue;
+      }
       const sharedBlock = label.parentElement;
       if (label.matches("b,strong,span") && sharedBlock !== root && sharedBlock.matches("p,div") && sharedBlock.firstElementChild === label && !linkedTargets.has(sharedBlock) && isLinkCollection(sharedBlock, linkedPage, label)) {
         regions.push(sharedBlock);
         continue;
       }
-      const links = nextFlowElement(label, linkedTargets);
       if (links && !linkedTargets.has(links) && isLinkCollection(links, linkedPage)) regions.push(label, links);
     }
     return [...new Set(regions)];
@@ -1879,12 +1972,16 @@ var clipaibleArticleExtractor = (() => {
     }
     return true;
   }
-  function containsOnlyCardText(region, label, cards, previewOwners = null, description = null) {
+  function containsOnlyCardText(region, label, cards, previewOwners = null, description = null, requireInsideCard = false) {
     const walker = region.ownerDocument.createTreeWalker(region, region.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.textContent?.trim() || label?.contains(node) || description?.contains(node) || node.parentElement?.closest('script,style,template,noscript,button,[role="button"]')) continue;
       if (previewOwners) {
         if (!previewOwners.has(node.parentElement?.closest('article,[role~="article"]'))) return false;
+        continue;
+      }
+      if (requireInsideCard) {
+        if (!cards.some((card) => card.contains(node))) return false;
         continue;
       }
       let count = 0;
@@ -1954,6 +2051,14 @@ var clipaibleArticleExtractor = (() => {
     }
     return false;
   }
+  function findAttachedAbstract(body, headline) {
+    const owner = body?.parentElement;
+    if (!owner?.matches('article,[role~="article"],.article-content,.post-content') || !isDocumentHeadline(headline) || body.contains(headline) || body.querySelector('.article-abstract,[itemprop~="abstract"]')) return null;
+    const landmark = 'article,main,[role~="article"],[role~="main"]';
+    if (owner.closest(landmark) !== headline.closest(landmark)) return null;
+    const candidates = Array.from(owner.children).filter((node) => node.matches('.article-abstract,[itemprop~="abstract"]') && Boolean(node.compareDocumentPosition(body) & node.DOCUMENT_POSITION_FOLLOWING) && !isOutsideArticleBody(node, owner) && Array.from(node.querySelectorAll("p")).some((paragraph) => readArticleMetadataText(paragraph).length >= 60));
+    return candidates.length === 1 ? candidates[0] : null;
+  }
   function findSplitArticleBody(scope, win) {
     const ownerSelector = 'article, [itemprop~="articleBody"], .post, .article, .entry';
     const title = (win.document.title || "").trim().toLowerCase();
@@ -1980,6 +2085,70 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     return null;
+  }
+  function findSeparatedArticleBody(headline, win) {
+    if (!headline || !isDocumentHeadline(headline)) return null;
+    const articleSelector = 'article,[role~="article"]';
+    const headlineArticle = headline.closest(articleSelector);
+    if (!headlineArticle || headlineArticle.querySelectorAll("p").length > 2) return null;
+    const identity = Array.from(headlineArticle.classList).find((name) => /^(?:post|article|entry)[-_]\d{3,}$/i.test(name));
+    if (!identity) return null;
+    for (let scope = headlineArticle.parentElement, depth = 0; scope && scope !== win.document.body && depth < 6; scope = scope.parentElement, depth++) {
+      const candidates = [];
+      for (const article of scope.querySelectorAll(articleSelector)) {
+        if (article === headlineArticle || !article.classList.contains(identity) || article.contains(headlineArticle) || headlineArticle.contains(article) || isOutsideArticleBody(article, scope) || linkedArticlePreview(article)) continue;
+        const prose = Array.from(article.querySelectorAll("p")).filter((paragraph) => paragraph.textContent.trim().length >= 55 && !isOutsideArticleBody(paragraph, article) && safeGetComputedStyle(win, paragraph)?.display !== "none");
+        if (prose.length < 3) continue;
+        let proseRoot = prose[0].parentElement;
+        while (!prose.every((paragraph) => proseRoot.contains(paragraph))) proseRoot = proseRoot.parentElement;
+        candidates.push({ article, proseRoot, headlineArticle });
+      }
+      if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
+    }
+    return null;
+  }
+  function isLinkedStoryCollection(root) {
+    if (root.querySelector("h1,article,pre,blockquote,table,math,figcaption,form")) return false;
+    const headings = Array.from(root.querySelectorAll("h2,h3,h4"));
+    const paragraphs = Array.from(root.querySelectorAll("p"));
+    if (headings.length < 3 || headings.length > 12 || headings.length !== paragraphs.length || paragraphs.some((paragraph) => paragraph.textContent.trim().length > 300)) return false;
+    const page = new URL(root.ownerDocument.URL);
+    const destinations = /* @__PURE__ */ new Set();
+    const excerpts = /* @__PURE__ */ new Set();
+    for (const heading of headings) {
+      const link = heading.closest("a[href]") || heading.querySelector("a[href]");
+      if (!link || !root.contains(link)) return false;
+      try {
+        const destination = new URL(link.getAttribute("href"), link.baseURI);
+        if (!/^https?:$/.test(destination.protocol) || destination.origin === page.origin && destination.pathname === page.pathname) return false;
+        destinations.add(destination.origin + destination.pathname + destination.search);
+      } catch {
+        return false;
+      }
+      let card = heading.parentElement;
+      while (card !== root && !card.querySelector("p")) card = card.parentElement;
+      const excerpt = card.querySelector("p");
+      if (card === root || card.querySelectorAll("p,h2,h3,h4").length !== 2 || excerpt.contains(heading)) return false;
+      excerpts.add(excerpt);
+    }
+    return destinations.size === headings.length && excerpts.size === paragraphs.length;
+  }
+  function findDetachedStoryCollections(doc, articles) {
+    const collections = articles.filter(isLinkedStoryCollection);
+    if (!collections.length || !Array.from(doc.querySelectorAll("h1,h2,h3,h4")).some(isDocumentHeadline)) return [];
+    const outsideProse = Array.from(doc.querySelectorAll("p")).filter((paragraph) => {
+      if ((paragraph.textContent || "").trim().length < 100 || paragraph.closest("figure,form," + INTERFACE_REGIONS) || isOutsideArticleBody(paragraph, doc.body) || collections.some((collection) => collection.contains(paragraph))) return false;
+      const style = safeGetComputedStyle(doc.defaultView, paragraph);
+      return style?.display !== "none" && style?.visibility !== "hidden";
+    });
+    if (outsideProse.length < 4) return [];
+    return collections.map((collection) => {
+      let region = collection;
+      while (region.parentElement && !outsideProse.some((paragraph) => region.parentElement.contains(paragraph))) {
+        region = region.parentElement;
+      }
+      return region;
+    });
   }
   function isLikelyContentContainer(element) {
     const className = String(element.className || "").toLowerCase();
@@ -2470,14 +2639,34 @@ var clipaibleArticleExtractor = (() => {
   }
   function hasUnwrappedChapterDocument(win, doc, isExcluded2) {
     if (!doc.body) return false;
-    const headlines = Array.from(doc.body.children).filter((element) => element.matches("h1"));
-    return headlines.length === 1 && !isExcluded2(headlines[0]) && hasSiblingChapters(win, headlines[0], doc.body, isExcluded2);
+    const body = doc.body;
+    const children = Array.from(body.children);
+    const headlines = children.filter((element) => element.matches("h1"));
+    if (headlines.length === 1 && !isExcluded2(headlines[0]) && hasSiblingChapters(win, headlines[0], body, isExcluded2)) return true;
+    if (!doc.title.trim() || headlines.length || body.querySelector('main,article,[role~="main"],[role~="article"]')) return false;
+    let entry = null;
+    let paragraphs = 0;
+    let entries = 0;
+    for (const child of children) {
+      if (child.matches(SECTION_HEADINGS)) {
+        entry = child.id && !child.querySelector("a[href]") && !isExcluded2(child) ? child : null;
+        paragraphs = 0;
+      } else if (entry && child.matches("p") && child.textContent.trim().length >= 55 && safeGetComputedStyle(win, child)?.display !== "none" && !isOutsideArticleBody(child, body) && Array.from(child.querySelectorAll("a[href]")).reduce((sum, link) => sum + link.textContent.trim().length, 0) < child.textContent.trim().length / 2) {
+        if (++paragraphs !== 2) continue;
+        if (++entries >= 3) return true;
+        entry = null;
+      }
+    }
+    return false;
   }
   function findMainContent(win, doc, isExcluded2, debugInfo, pushDebugLog) {
     const confirmedOwner = Array.from(doc.querySelectorAll(EDITORIAL_CONTAINERS)).find((element) => isEditorialOwner(element) && !isExcluded2(element));
+    const articles = confirmedOwner ? [] : Array.from(doc.querySelectorAll("article"));
+    const storyCollections = findDetachedStoryCollections(doc, articles);
+    const isDetachedStoryCollection = (element) => storyCollections.some((collection) => collection.contains(element));
     const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find((element) => !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none" && Array.from(element.querySelectorAll("h1")).some(isDocumentHeadline)) || doc.querySelector("main") || Array.from(doc.querySelectorAll(".newsletter")).find(isNewsletterEdition);
     const mainOwnsProse = main && Array.from(main.querySelectorAll("p")).filter((paragraph) => !paragraph.closest('article,[role~="article"],figure') && !isOutsideArticleBody(paragraph, main) && (paragraph.textContent || "").trim().length >= 60).length >= 2 && Array.from(main.querySelectorAll("h1")).some(isDocumentHeadline);
-    const isForeignPreview = (element) => mainOwnsProse && !!linkedArticlePreview(element);
+    const isForeignPreview = (element) => isDetachedStoryCollection(element) || mainOwnsProse && !!linkedArticlePreview(element);
     const spaSelectors = [
       "#root",
       "#app",
@@ -2507,7 +2696,7 @@ var clipaibleArticleExtractor = (() => {
     }
     const chapterOwner = confirmedOwner?.parentElement;
     if (confirmedOwner && chapterOwner && main?.contains(chapterOwner) && confirmedOwner.matches('article,[role~="article"]') && !confirmedOwner.querySelector("h2,h3,h4,h5,h6,pre,table,blockquote") && (confirmedOwner.textContent || "").trim().length <= 600 && !isExcluded2(chapterOwner) && hasSiblingChapters(win, confirmedOwner, chapterOwner, isExcluded2)) return chapterOwner;
-    const article = confirmedOwner || Array.from(doc.querySelectorAll("article")).filter((element) => (element.textContent || "").trim().length > 500 && !isForeignPreview(element) && !element.closest("aside, .related, .related-stories, .sidebar, .comments, nav, footer") && !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none").sort((a, b) => calculateContentScore(win, b) - calculateContentScore(win, a))[0];
+    const article = confirmedOwner || articles.filter((element) => (element.textContent || "").trim().length > 500 && !isForeignPreview(element) && !element.closest("aside, .related, .related-stories, .sidebar, .comments, nav, footer") && !isExcluded2(element) && safeGetComputedStyle(win, element)?.display !== "none").sort((a, b) => calculateContentScore(win, b) - calculateContentScore(win, a))[0];
     if (article) {
       const articleText = (article.textContent || "").trim();
       if (confirmedOwner || articleText.length > 500) {
@@ -2616,7 +2805,7 @@ var clipaibleArticleExtractor = (() => {
     let bestCandidate = null;
     let maxScore = 0;
     for (const candidate of candidates) {
-      if (isExcluded2(candidate) || candidate.closest(INTERFACE_REGIONS)) continue;
+      if (isExcluded2(candidate) || candidate.closest(INTERFACE_REGIONS) || isDetachedStoryCollection(candidate)) continue;
       const candidateText = (candidate.textContent || "").trim();
       if (candidateText.length < 100) continue;
       const score = calculateContentScore(win, candidate);
@@ -3583,6 +3772,25 @@ var clipaibleArticleExtractor = (() => {
   function normalizeHeadingForDedup(text) {
     return stripObjMarkers(text).toLowerCase().trim();
   }
+  function looksLikeDate(text) {
+    const trimmed = text.trim();
+    if (trimmed.length > 50) return false;
+    const datePatterns = [
+      /^\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}$/,
+      // 12/31/2024
+      /^\d{4}[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}$/,
+      // 2024-12-31
+      /^[a-z]+\s+\d{1,2},?\s+\d{4}$/i,
+      // January 15, 2024
+      /^\d{1,2}\s+[a-z]+\s+\d{4}$/i,
+      // 15 January 2024
+      /^[a-z]+\s+\d{4}$/i,
+      // January 2024
+      /^\d{1,2}(st|nd|rd|th)\s+[a-z]+\s+\d{4}$/i
+      // 15th January 2024
+    ];
+    return datePatterns.some((pattern) => pattern.test(trimmed));
+  }
   function isRealHeading(element, win) {
     if (!element || !win) {
       return true;
@@ -3837,14 +4045,23 @@ var clipaibleArticleExtractor = (() => {
       return text ? doc.createTextNode(text) : null;
     }
     const fraction = element.matches(".mjx-mfrac");
+    const script = element.matches(".mjx-msubsup,.mjx-munderover");
     const children = fraction ? [element.querySelector(":scope > .mjx-box > .mjx-numerator"), element.querySelector(":scope > .mjx-box > .mjx-denominator")] : Array.from(element.children);
-    if (!fraction && !element.matches(".mjx-math,.mjx-mrow,.mjx-numerator,.mjx-denominator")) return null;
+    if (!fraction && !script && !element.matches(".mjx-math,.mjx-mrow,.mjx-numerator,.mjx-denominator,.mjx-base,.mjx-sub,.mjx-sup,.mjx-texatom")) return null;
     if (!children.length || children.some((child) => !child) || Array.from(element.childNodes).some((node) => node.nodeType === 3 && node.textContent.trim())) return null;
+    if (script && (!children[0].matches(".mjx-base") || children.length < 2 || children.length > 3 || !children.slice(1).every((child) => child.matches(".mjx-sub,.mjx-sup")) || children.length === 3 && children[1].classList.contains("mjx-sub") === children[2].classList.contains("mjx-sub"))) return null;
     const parts = children.map((child) => renderCommonHtmlMath(child, doc));
     if (parts.some((part) => !part)) return null;
     const rendered = doc.createDocumentFragment();
     if (fraction) rendered.append("(", parts[0], ")/(", parts[1], ")");
-    else rendered.append(...parts);
+    else if (script) {
+      rendered.append(parts[0]);
+      children.slice(1).forEach((child, index) => {
+        const field = doc.createElement(child.matches(".mjx-sub") ? "sub" : "sup");
+        field.append(parts[index + 1]);
+        rendered.append(field);
+      });
+    } else rendered.append(...parts);
     return rendered;
   }
   function processMathElements(container, runtimeInputs = /* @__PURE__ */ new Map()) {
@@ -3948,6 +4165,23 @@ var clipaibleArticleExtractor = (() => {
     node.textContent = text;
     return node.innerHTML;
   }
+  function deferredInlineNotation(document2, tex) {
+    const notation = document2.createElement("span");
+    notation.className = "math";
+    const script = /^([_^])\s*\{([+\-]?\d+)\}$/u.exec(tex);
+    if (script) {
+      const marker = document2.createElement(script[1] === "^" ? "sup" : "sub");
+      marker.textContent = script[2].replace("-", "−");
+      notation.append(marker);
+      return notation;
+    }
+    const comparison = /^(?:\{(\\(?:lt|gt|le|ge))\}|(\\(?:lt|gt|le|ge)))\s*([+\-]?\d+(?:\.\d+)?)$/u.exec(tex);
+    if (comparison) {
+      const signs = { "\\lt": "<", "\\gt": ">", "\\le": "≤", "\\ge": "≥" };
+      notation.textContent = signs[comparison[1] || comparison[2]] + comparison[3].replace("-", "−");
+    } else notation.textContent = `$${tex}$`;
+    return notation;
+  }
   function serializeReadingHtml(p, excludedSelectors = [], referenceRoots = null, preserveRoot = false) {
     const copies = /* @__PURE__ */ new Map();
     let clone = (
@@ -3974,6 +4208,13 @@ var clipaibleArticleExtractor = (() => {
       clone = wrapper;
     }
     materializeAnnotationReferences(clone);
+    for (const source of p.querySelectorAll('script[type^="math/tex"]')) {
+      const equation = readDeferredEquation(source);
+      const owner = copies.get(source.parentElement);
+      if (equation && !equation.display && owner && clone.contains(owner)) {
+        owner.replaceChildren(deferredInlineNotation(clone.ownerDocument, equation.tex));
+      }
+    }
     const mathInputs = new Map(Array.from(getRenderedMathInputs(p), ([original, tex]) => [copies.get(original), tex]));
     processMathElements(clone, mathInputs);
     const allElements = clone.querySelectorAll("*");
@@ -4292,6 +4533,7 @@ var clipaibleArticleExtractor = (() => {
     }
   }
   function findWrappedImageCaption(image) {
+    const imageObject = image.closest('[itemtype~="https://schema.org/ImageObject"],[itemtype~="http://schema.org/ImageObject"]');
     for (let branch = image; branch.parentElement; branch = branch.parentElement) {
       const group = branch.parentElement;
       if (group.matches("picture")) continue;
@@ -4300,7 +4542,9 @@ var clipaibleArticleExtractor = (() => {
       const caption = branch.nextElementSibling;
       if (group.childElementCount !== 2 || !caption || group.querySelectorAll("img").length !== 1) return null;
       const label = (caption.id || "") + " " + (caption.getAttribute("class") || "");
-      if (!caption.matches('figcaption,[role~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
+      const captionParts = group === imageObject ? Array.from(caption.querySelectorAll('[itemprop~="caption"],[itemprop~="author"],[itemprop~="creditText"]')) : [];
+      const declaredCaption = captionParts.some((node) => node.matches('[itemprop~="caption"]')) && captionParts.map((node) => node.textContent).join("").replace(/\s+/g, "") === caption.textContent.replace(/\s+/g, "");
+      if (!declaredCaption && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
       const text = caption.textContent.trim();
       return text && group.textContent.trim() === text && !caption.querySelector("img,video,iframe,button,input,form") ? caption : null;
     }
@@ -4429,6 +4673,38 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     return null;
+  }
+  function matchesMetadataImage(source, declared, baseUrl) {
+    if (!source || !declared) return false;
+    try {
+      const original = new URL(declared, baseUrl);
+      const rendition = new URL(source, baseUrl);
+      if (!/^https?:$/.test(original.protocol) || rendition.origin !== original.origin) return false;
+      if (original.href === rendition.href) return true;
+      const identity = (url) => [...url.searchParams].filter(([key, value]) => !/^(?:crop|fit|format|fm|itok)$/i.test(key) && !(/^(?:width|height|w|h|coordinates|dpr|quality|q)$/i.test(key) && /^[\d.,]+$/.test(value))).sort();
+      const originalQuery = identity(original);
+      const renditionQuery = identity(rendition);
+      if (JSON.stringify(originalQuery) !== JSON.stringify(renditionQuery)) return false;
+      const path = (url) => decodeURIComponent(url.pathname).replace(/(\.(?:png|jpe?g|webp|avif))\.(?:webp|avif)$/i, "$1");
+      const a = path(original), b = path(rendition);
+      if (a === b) return true;
+      const suffix = a.split("/").filter(Boolean).slice(-3);
+      return suffix.length === 3 && b.endsWith("/" + suffix.join("/"));
+    } catch {
+      return false;
+    }
+  }
+  function findMetadataLeadImage(win, headline, body, declaredImage, logoPatterns) {
+    if (!headline || !declaredImage || !isDocumentHeadline(headline)) return null;
+    const sourceOwner = headline.closest('article,[role~="article"],header');
+    const firstParagraph = Array.from(body.querySelectorAll("p")).find((paragraph) => paragraph.textContent?.trim().length >= 55 && !paragraph.closest("figure,form," + INTERFACE_REGIONS));
+    if (!firstParagraph) return null;
+    const candidates = Array.from(headline.ownerDocument.images).filter((image) => {
+      if (compareDomOrder(image, firstParagraph) >= 0 || !sourceOwner?.contains(image) && compareDomOrder(headline, image) >= 0) return false;
+      if (image.closest(INTERFACE_REGIONS + ',aside,form,button,[role~="button"],[role~="complementary"],[hidden],[inert]') || !matchesMetadataImage(extractBestImageUrl(image), declaredImage.src, image.baseURI)) return false;
+      return isElementVisible(win, image) && !isCollapsedImageLayer(image) && !isTrackingPixel(win, image) && !isDecorativeImage(win, image, logoPatterns);
+    });
+    return candidates.length === 1 ? candidates[0] : null;
   }
   function readGalleryCard(image, section) {
     for (let card = image.parentElement; card && card !== section; card = card.parentElement) {
@@ -5350,6 +5626,10 @@ var clipaibleArticleExtractor = (() => {
   var PROSE_INTERFACE_REGIONS = INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[role~="banner"]';
   var PROSE_BOUNDARY = PROSE_INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"]';
   var READING_LANDMARK = 'article,[role~="article"],[itemprop~="articleBody"],main,[role~="main"]';
+  function deferredEquationLayer(element) {
+    if (!element.matches('img[role~="math"][data-src],img[role~="math"][data-lazy-src]')) return null;
+    return readDeferredEquation(element)?.display ? element.parentElement : null;
+  }
   function hasVisibleReadingBarrier(win, batch) {
     if (batch?.hasReadingBarrier !== void 0) return batch.hasReadingBarrier;
     const blocked = Array.from(win.document.querySelectorAll(
@@ -5540,8 +5820,8 @@ var clipaibleArticleExtractor = (() => {
       for (const action of subscriptionActions.length ? subscriptionActions : actions) {
         let component = email.parentElement;
         while (component && component !== form && !component.contains(action)) component = component.parentElement;
-        if (!component || !component.contains(element)) continue;
-        if (component === form && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
+        if (!component || element !== form && !component.contains(element)) continue;
+        if ((element === form || component === form) && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
         return true;
       }
     }
@@ -5551,10 +5831,35 @@ var clipaibleArticleExtractor = (() => {
   var FORM_CONTROL = 'button,input[type="submit"],[role="button"]';
   var SUBSCRIBE_PROMPT = /^(?:subscribe|sign[\s-]*up)\b/i;
   var SUBSCRIBE_PREFACE = /^(?:do you want more (?:stories|articles|posts) like this\?\s*(?:then\s*)?)$/i;
-  var NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletter|mailing list)\b/i;
+  var NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletters?|mailing lists?)\b/i;
   var PANEL_PROMPT = /^(?:subscribe|sign[\s-]*up) (?:to|for) [^.!?:]{1,100}$/i;
   var SUBSCRIPTION_PANEL = /^(?:newsletter|subscription)(?: (?:promotion|sign[\s-]*up|form))?$/i;
   var PROTECTED_READING = 'article,main,[role~="article"],[role~="main"],[itemprop~="articleBody"],.instapaper_body,h1,table,pre,blockquote,math';
+  function hasSubscriptionIntroduction(panel, form, heading) {
+    const introduction = heading?.parentElement;
+    if (!introduction || introduction === panel || introduction.contains(form)) return false;
+    const descriptions = Array.from(panel.querySelectorAll("p")).filter((node) => !form.contains(node));
+    if (descriptions.length !== 1 || !introduction.contains(descriptions[0])) return false;
+    const description = descriptions[0].textContent.trim().replace(/\s+/g, " ");
+    const newsletterCopy = NEWSLETTER_INVITATION.test(heading.textContent.trim()) && SUBSCRIBE_PROMPT.test(description) && /\b(?:newsletters?|mailing lists?)\b/i.test(description);
+    if (description.length > 200 || !(NEWSLETTER_INVITATION.test(description) || /^(?:subscribe|sign[\s-]*up) to (?:get|receive)\b.*\b(?:stories|updates|articles|news)\b/i.test(description) || newsletterCopy)) return false;
+    return !Array.from(panel.querySelectorAll('figure,video,canvas,img[alt]:not([alt=""]),a[href]')).some((node) => !form.contains(node));
+  }
+  function subscriptionPanelWithBackdrop(panel, root, linkedTargets) {
+    const view = root.ownerDocument.defaultView;
+    const authoredMedia = 'a,figure,video,audio,form,canvas,iframe,img:not([alt=""]),svg[role~="img"],[aria-label],[aria-labelledby]';
+    for (let parent = panel.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (parent.matches(PROTECTED_READING) || [...linkedTargets].some((target) => target && parent.contains(target))) break;
+      const ornaments = Array.from(parent.children).filter((node) => node !== panel);
+      if (!ornaments.length || Array.from(parent.childNodes).some((node) => node.nodeType === 3 && node.textContent.trim())) break;
+      if (!ornaments.every((node) => {
+        const style = safeGetComputedStyle(view, node);
+        return style?.position === "absolute" && Number(style.zIndex) < 0 && !node.textContent.trim() && !node.matches(authoredMedia) && !node.querySelector(authoredMedia);
+      })) break;
+      panel = parent;
+    }
+    return panel;
+  }
   function isSingleChildBlock(element) {
     return element?.matches("div,section") && element.childElementCount === 1 && element.textContent.trim() === element.firstElementChild.textContent.trim();
   }
@@ -5586,10 +5891,10 @@ var clipaibleArticleExtractor = (() => {
         const label = (panel.getAttribute("aria-label") || "").trim();
         const caption = panel.firstElementChild;
         const isCommentPanel = comment && caption?.matches("p," + PANEL_HEADING) && /^(?:leave a (?:comment|reply)|post a comment)$/i.test(caption.textContent.trim()) && !Array.from(panel.childNodes).some((node) => node !== form && node !== caption && node.textContent?.trim());
-        const isSubscriptionPanel = subscription && (SUBSCRIPTION_PANEL.test(label) || heading.length === 1 && PANEL_PROMPT.test(heading[0].textContent.trim()) && compareDomOrder(heading[0], form) < 0 && !form.contains(heading[0]) && Array.from(panel.querySelectorAll("a[href]")).some((link) => /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim())));
+        const isSubscriptionPanel = subscription && (SUBSCRIPTION_PANEL.test(label) || heading.length === 1 && PANEL_PROMPT.test(heading[0].textContent.trim()) && compareDomOrder(heading[0], form) < 0 && !form.contains(heading[0]) && Array.from(panel.querySelectorAll("a[href]")).some((link) => /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim())) || heading.length === 1 && compareDomOrder(heading[0], form) < 0 && hasSubscriptionIntroduction(panel, form, heading[0]));
         if (!isCommentPanel && !isSubscriptionPanel) continue;
         if (linkedTargets.has(panel) || heading.some((node) => linkedTargets.has(node))) break;
-        regions.add(panel);
+        regions.add(isSubscriptionPanel ? subscriptionPanelWithBackdrop(panel, root, linkedTargets) : panel);
         if (label && isSubscriptionPanel) addPanelSkipControls(panel, label, regions);
         break;
       }
@@ -5648,6 +5953,15 @@ var clipaibleArticleExtractor = (() => {
     const protectedRegion = `${PROTECTED_READING},${authoredContext},h2,h3,h4,h5,h6`;
     for (const control of root.querySelectorAll('a:not([href]),button,[role~="button"]')) {
       if (!countLabel.test(normalize(control.textContent)) || control.closest(`p,${authoredContext}`)) continue;
+      for (let panel = control.closest('[class*="facepile" i]'); panel && panel !== root && /\bfacepile\b/i.test(panel.className); panel = panel.parentElement) {
+        if (panel.querySelector(protectedRegion + ",p,ul,ol,dl") || ownsFragment(panel)) break;
+        if (normalize(panel.textContent) !== normalize(control.textContent)) break;
+        const avatarLinks = Array.from(panel.querySelectorAll("a[href]")).filter((link) => !normalize(link.textContent) && link.querySelector("img,picture"));
+        if (avatarLinks.length >= 2) {
+          regions.push(panel);
+          break;
+        }
+      }
       for (let panel = control.parentElement; panel && panel !== root; panel = panel.parentElement) {
         if (panel.matches(protectedRegion) || panel.querySelector(protectedRegion + ",p,ul,ol,dl") || ownsFragment(panel)) break;
         const controls2 = Array.from(panel.querySelectorAll(actions));
@@ -5683,10 +5997,62 @@ var clipaibleArticleExtractor = (() => {
     const regions = [];
     const ownsFragment = (element) => linkedTargets.has(element) || [...linkedTargets].some((target) => target && element.contains(target));
     const normalize = (text) => (text || "").trim().replace(/\s+/g, " ");
+    for (const panel of root.querySelectorAll("p")) {
+      if (panel.closest("blockquote,pre,figure,table") || ownsFragment(panel)) continue;
+      const links = Array.from(panel.querySelectorAll("a[href]"));
+      if (links.length !== 2 || !links.every((link) => link.matches('.btn,.button,[role~="button"]'))) continue;
+      const formats = new Set(links.map((link) => normalize(link.textContent).toLowerCase()));
+      if (!formats.has("bibtex") || !formats.has("ris")) continue;
+      const label = panel.cloneNode(true);
+      for (
+        const action of
+        /** @type {Element} */
+        label.querySelectorAll("a[href]")
+      ) action.remove();
+      if (/^export (?:the )?citation(?: and abstract)?$/i.test(normalize(label.textContent))) regions.push(panel);
+    }
+    for (const button of root.querySelectorAll("button[aria-label],button[title]")) {
+      if (!/^view full[ -]screen$/i.test(normalize(button.getAttribute("aria-label") || button.getAttribute("title")))) continue;
+      const controls2 = button.parentElement;
+      if (!controls2?.previousElementSibling?.matches('[itemtype~="https://schema.org/ImageObject"],[itemtype~="http://schema.org/ImageObject"]') || ownsFragment(controls2) || controls2.querySelector("a,figure,img,picture,p") || controls2.querySelectorAll("button").length !== 1) continue;
+      if (/^view \d+ images?$/i.test(normalize(controls2.textContent))) regions.push(controls2);
+    }
+    for (const overlay of root.querySelectorAll('[class*="ui-ad" i],[class*="ad-overlay" i],[class*="ad-controls" i]')) {
+      if (!Array.from(overlay.classList).some((name) => /(?:^|[-_])(?:ui[-_]ad|ad[-_](?:overlay|controls))(?:$|[-_])/i.test(name)) || overlay.closest("figure,blockquote,pre,table") || overlay.querySelector(PROTECTED_READING + ",p,figure") || ownsFragment(overlay)) continue;
+      if (normalize(overlay.textContent).length <= 300) regions.push(overlay);
+    }
+    for (const label of root.querySelectorAll("p,span,strong")) {
+      if (!/^share(?: this (?:article|post))?$/i.test(normalize(label.textContent))) continue;
+      const toolbar = label.parentElement;
+      if (!toolbar || toolbar === root || toolbar.closest("figure,blockquote,pre,table") || toolbar.querySelector(PROTECTED_READING) || ownsFragment(toolbar)) continue;
+      const actions = Array.from(toolbar.querySelectorAll("a[href]"));
+      if (actions.length < 2 || !actions.every(isPublisherLinkAction)) continue;
+      const text = toolbar.cloneNode(true);
+      for (const action of text.querySelectorAll('a[href],button,[role~="button"],svg')) action.remove();
+      if (normalize(text.textContent) === normalize(label.textContent)) regions.push(toolbar);
+    }
     for (const panel of root.querySelectorAll('[class~="cta-content"],[class~="cta-panel"],[data-component="newsletter-cta"]')) {
       if (panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
       const labels = Array.from(panel.querySelectorAll('a[href],button,[role="button"]'));
       if (labels.some((action) => SUBSCRIBE_PROMPT.test(normalize(action.textContent || action.getAttribute("aria-label")))) && /\b(?:newsletter|mailing list)\b/i.test(normalize(panel.textContent))) regions.push(panel);
+    }
+    for (const panel of root.querySelectorAll(':is(section,div):is([class*="cta" i],[class*="subscription" i],[class*="signup" i],[class*="sign-up" i])')) {
+      const roles = [...panel.classList].map((name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase());
+      const appeal = roles.some((name) => /(?:^|[-_])subscription[-_]plea(?:$|[-_])/.test(name));
+      const signup = roles.some((name) => /(?:^|[-_])sign[-_]?up(?:$|[-_])/.test(name));
+      if (!appeal && !signup && !roles.some((name) => /(?:^|[-_])cta(?:$|[-_])/.test(name))) continue;
+      if (panel.closest("blockquote,pre,figure,table") || panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
+      const actions = Array.from(panel.querySelectorAll('a[href],button,[role~="button"]'));
+      const forms = signup ? panel.querySelectorAll("form") : [];
+      if (forms.length === 1 && forms[0].querySelector('input[type="email"]') && actions.some((action) => !forms[0].contains(action) && NEWSLETTER_INVITATION.test(normalize(action.textContent))) && Array.from(panel.querySelectorAll("p")).filter((paragraph) => !forms[0].contains(paragraph)).length <= 1) {
+        regions.push(panel);
+        continue;
+      }
+      const headings = panel.querySelectorAll(PANEL_HEADING);
+      if (headings.length !== 1 || !PANEL_PROMPT.test(normalize(headings[0].textContent))) continue;
+      const hasSignup = actions.some((action) => /^(?:subscribe|sign[\s-]*up)$/i.test(normalize(action.textContent || action.getAttribute("aria-label"))));
+      const hasLegalTerms = actions.some((action) => action.matches("a[href]") && /^(?:privacy policy|terms of (?:use|service)|information collection notice)$/i.test(normalize(action.textContent)));
+      if (hasSignup && (hasLegalTerms || appeal && !panel.querySelector("figure,img,ul,ol"))) regions.push(panel);
     }
     for (const link of root.querySelectorAll("a[href]")) {
       if (!NEWSLETTER_INVITATION.test(normalize(link.textContent)) || link.closest("p,blockquote,pre,figure,figcaption,form")) continue;
@@ -5745,7 +6111,7 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     const topic = headline.previousElementSibling;
-    const topicalLabel = topic && Array.from(topic.classList).some((name) => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
+    const topicalLabel = topic && (topic.matches("a[href]") || Array.from(topic.classList).some((name) => /(?:^|[-_])(?:kicker|topic|category|rubric)(?:$|[-_])/i.test(name.replace(/([a-z])([A-Z])/g, "$1-$2"))));
     for (const link of root.querySelectorAll("a[href]")) {
       if (compareDomOrder(link, headline) >= 0 || link.closest("p,blockquote,pre,figure,figcaption") || ownsFragment(link)) continue;
       if (link.matches('[rel~="tag"]')) {
@@ -5953,7 +6319,9 @@ var clipaibleArticleExtractor = (() => {
       "newsletter",
       "subscribe",
       "comment",
-      "comments"
+      "comments",
+      "tags",
+      "tag-list"
     ];
     const panelLabel = /(?:^|[\s_-])(?:widget|banner|rail|box|cta|panel|prompt|promotion|signup)(?:$|[\s_-])/;
     const strongAdRole = (node) => {
@@ -5998,9 +6366,10 @@ var clipaibleArticleExtractor = (() => {
     const selectedMedia = readingRoots.some((root) => root.matches("figure,img,picture,svg,canvas") && (root === element || root.contains(element)));
     const illustrationAside = selectedIllustration ? element.closest('aside,[role~="complementary"]') : null;
     const selectedInline = readingRoots.some((root) => root.matches("p,span,div") && !root.querySelector("article,section,p,table,ul,ol,figure,form") && (root === element || root.contains(element)));
+    const equationFallback = selectedMedia || readingOwned ? deferredEquationLayer(element) : null;
     for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
       const ancestorStyle = safeGetComputedStyle(win, ancestor);
-      if (ancestorStyle?.display === "none") return true;
+      if (ancestorStyle?.display === "none" && ancestor !== equationFallback) return true;
       if (["data-module", "data-component", "data-type"].some((attribute) => ["ad", "advertisement"].includes((ancestor.getAttribute(attribute) || "").toLowerCase()))) return true;
     }
     const style = safeGetComputedStyle(win, element);
@@ -6045,11 +6414,10 @@ var clipaibleArticleExtractor = (() => {
     const text = element.textContent || "";
     const textLower = text.toLowerCase();
     const textTrimmed = text.trim();
-    if (!isSemanticContainer && element.querySelector && element.querySelector('input[type="email"]')) {
+    if (!isSemanticContainer && element.querySelector('input[type="email"]')) {
       const hasNewsletterText = textLower.includes("newsletter") || textLower.includes("subscribe") || textLower.includes("signup");
-      if (hasNewsletterText) return true;
       const isInNavArea = safeClosest(element, "nav, aside, .sidebar, footer, header") !== null;
-      if (isInNavArea) return true;
+      if (isInNavArea || hasNewsletterText && substantialProse(element).length < 2) return true;
     }
     const adClasses = ["book-cta", "course-cta", "product-cta", "course-ad", "product-ad"];
     if (adClasses.some((adClass) => className.includes(adClass) || id.includes(adClass))) {
@@ -6140,7 +6508,8 @@ var clipaibleArticleExtractor = (() => {
           if (excluded2 === "widget" && articleOwner && !parent.matches('aside,[role~="complementary"],form,[inert]') && selectedFlows.some((root) => articleOwner.contains(root))) {
             const bodyWrapper = articleOwner.contains(parent) && /(?:^|\s)widget[-_]+(?:body|content)(?:$|\s)/.test(parentClass) && !panelLabel.test(parentClass.replace(/(?:^|\s)widget[-_]+(?:body|content)(?=$|\s)/g, " ")) && selectedFlows.some((root) => root !== parent && parent.contains(root));
             const articleWrapper = parent.childElementCount === 1 && parent.firstElementChild === articleOwner && (articleOwner.querySelector("h1") || selectedFlows.some((root) => root.querySelectorAll("p").length >= 4 && root.textContent.trim().length >= 450));
-            if (bodyWrapper || articleWrapper) return false;
+            const ownsReadingFlow = !parent.closest(PROSE_BOUNDARY) && ownsPublicationFlow(parent, readingRoots, batch);
+            if (bodyWrapper || articleWrapper || ownsReadingFlow) return false;
           }
           const wrapsSelectedFlow = layoutRoles.includes(excluded2) && !hasExactRole(parent, excluded2) && !panelLabel.test(parentClass + " " + parentId) && !parent.matches('aside,header,form,[role~="complementary"],[role~="banner"],[inert]') && selectedFlows.some((root) => root !== parent && parent.contains(root));
           return !wrapsSelectedFlow;
@@ -6457,7 +6826,7 @@ var clipaibleArticleExtractor = (() => {
   function readDateElement(element) {
     return parseDateToISO(element.getAttribute("content") || element.getAttribute("datetime") || element.textContent);
   }
-  function readStructuredArticleMetadata(doc, baseUrl) {
+  function readStructuredArticleMetadata(doc, baseUrl, headline = findArticleTitleElement(doc)) {
     const records = [];
     for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
       try {
@@ -6546,7 +6915,7 @@ var clipaibleArticleExtractor = (() => {
         if (subject && typeof subject === "object") inlineSubjects.add(subject);
       }
     }
-    const title = (readArticleMetadataText(doc.querySelector("article h1,main h1,h1")) || doc.title || "").replace(/\s+/g, " ").trim();
+    const title = ((headline ? readArticleMetadataText(headline) : doc.title) || "").replace(/\s+/g, " ").trim();
     const candidates = [];
     const seenIds = /* @__PURE__ */ new Set();
     for (const source of records) {
@@ -6593,7 +6962,7 @@ var clipaibleArticleExtractor = (() => {
     }).filter((name) => typeof name === "string").map((name) => name.trim()).filter(Boolean);
     return { author: names.join(", "), publishDate: typeof article.datePublished === "string" ? parseDateToISO(article.datePublished) || "" : "" };
   }
-  function isAuthorCandidateDisplayed(element) {
+  function isMetadataCandidateDisplayed(element) {
     for (let node = element; node; node = node.parentElement) {
       const style = safeGetComputedStyle(element.ownerDocument.defaultView, node);
       if (style?.display === "none" || !style && node.hasAttribute("hidden")) return false;
@@ -6601,7 +6970,7 @@ var clipaibleArticleExtractor = (() => {
     return true;
   }
   function isArticleAuthorCandidate(element) {
-    if (!isAuthorCandidateDisplayed(element) || element.closest("figure, figcaption")) return false;
+    if (!isMetadataCandidateDisplayed(element) || element.closest("figure, figcaption")) return false;
     for (let node = element; node; node = node.parentElement) {
       const types = (node.getAttribute("itemtype") || "").split(/\s+/);
       if (types.some((type) => /^https?:\/\/schema\.org\/(ImageObject|VideoObject|AudioObject)\/?$/.test(type))) return false;
@@ -6692,7 +7061,7 @@ var clipaibleArticleExtractor = (() => {
       author: "",
       publishDate: ""
     };
-    const structured = readStructuredArticleMetadata(doc, baseUrl);
+    const structured = readStructuredArticleMetadata(doc, baseUrl, titleElement);
     metadata.author = readHeadlineByline(titleElement, baseUrl);
     const authorSelectors = [
       'meta[name="author"]',
@@ -6768,11 +7137,72 @@ var clipaibleArticleExtractor = (() => {
     return metadata;
   }
   function findArticleTitleElement(doc) {
+    const isCandidate = (heading) => !heading.closest(INTERFACE_REGIONS + ',aside,form,figure,blockquote,[role~="complementary"]') && isMetadataCandidateDisplayed(heading) && isValidArticleTitle(heading);
+    const matchedHeadline = Array.from(doc.querySelectorAll("h1,h2,h3,h4,h5,h6")).find((heading) => isDocumentHeadline(heading) && isCandidate(heading));
+    if (matchedHeadline) return matchedHeadline;
     for (const selector of ["article h1", "main h1", "h1"]) {
-      const heading = doc.querySelector(selector);
-      if (heading && isValidArticleTitle(heading)) return heading;
+      const heading = Array.from(doc.querySelectorAll(selector)).find(isCandidate);
+      if (heading) return heading;
     }
     return null;
+  }
+  function findRepeatedMastheadMetadata(headline, { author, publishDate }) {
+    if (!headline || !isDocumentHeadline(headline)) return { elements: [], authorUrl: "" };
+    const articleHeader = /(?:^|[-_])(?:article|post|entry)[-_]+(?:header|masthead)(?:$|[-_])/i;
+    const ignored = "figure,figcaption,aside,blockquote,pre,table,ol,ul,form,nav,footer";
+    const anchors = '[id]:not([id=""]),a[name]:not([name=""])';
+    const readingTime = /^(?:\d+\s*(?:min(?:ute)?s?\.?\s+(?:to\s+)?read|min(?:ute)?s?\.?\s+(?:de lectura|de lecture)|мин(?:ут[аы]?)?\.?\s+(?:на\s+)?чтени[яе])|reading time\s*:?\s*\d+\s*min(?:ute)?s?)$/iu;
+    const ageLabel = /^this (?:article|post) is (?:more than |over )?\d+\s+(?:days?|weeks?|months?|years?) old\.?$/i;
+    const isDerivedLabel = (text) => readingTime.test(text) || Boolean(publishDate && ageLabel.test(text));
+    const candidates = /* @__PURE__ */ new Set();
+    for (const direction of ["previousElementSibling", "nextElementSibling"]) {
+      for (let sibling = headline[direction]; sibling; sibling = sibling[direction]) {
+        if (!isDerivedLabel(readArticleMetadataText(sibling))) break;
+        candidates.add(sibling);
+      }
+    }
+    const readingLandmark = 'article,main,body,[role~="article"],[role~="main"],[itemprop~="articleBody"]';
+    for (let parent = headline.parentElement, depth = 0; parent && !parent.matches(readingLandmark); parent = parent.parentElement, depth++) {
+      const declaredHeader = parent.matches("header") || Array.from(parent.classList).some((name) => articleHeader.test(name.replace(/([a-z])([A-Z])/g, "$1-$2")));
+      if (!declaredHeader && depth < 2 && !parent.querySelector(readingLandmark + ",section,figure,h2,h3,h4,h5,h6")) {
+        for (const label of parent.querySelectorAll("p,span")) {
+          if (isDerivedLabel(readArticleMetadataText(label))) candidates.add(label);
+        }
+      }
+      if (!declaredHeader) continue;
+      for (const node of parent.querySelectorAll('time,p,span,div,a[href],[itemprop~="author"]')) candidates.add(node);
+    }
+    const normalize = (text) => text.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+    const authorKey = normalize(author || "");
+    const elements = [];
+    const bylines = [];
+    for (const node of candidates) {
+      if (node.contains(headline) || headline.contains(node) || node.closest(ignored) || node.matches(anchors) || node.querySelector(`${anchors},${ignored},img,video,picture,iframe,h1,h2,h3,h4,h5,h6`) || !isMetadataCandidateDisplayed(node)) continue;
+      const text = readArticleMetadataText(node);
+      const links2 = node.matches("a[href]") ? [node] : Array.from(node.querySelectorAll("a[href]"));
+      if (!links2.length && (isDerivedLabel(text) || publishDate && looksLikeDate(text) && parseDateToISO(text) === publishDate)) {
+        elements.push(node);
+        continue;
+      }
+      if (!authorKey || normalize(text.replace(/^by\s+/i, "")) !== authorKey) continue;
+      const hasByline = /^by\s+/i.test(text) || node.matches('[itemprop~="author"],.author,.byline,.meta-author');
+      if (!links2.length) {
+        if (hasByline) elements.push(node);
+        continue;
+      }
+      if (links2.length !== 1 || normalize(readArticleMetadataText(links2[0]).replace(/^by\s+/i, "")) !== authorKey) continue;
+      try {
+        const url = new URL(links2[0].getAttribute("href"), node.baseURI);
+        const page = new URL(node.ownerDocument.URL);
+        const authorProfile = links2[0].matches('[rel~="author"],[itemprop~="author"]') || /\/(?:authors?|contributors?|people|person|staff)\/[^/]+/i.test(url.pathname);
+        if (!hasByline && !authorProfile) continue;
+        if (/^https?:$/.test(url.protocol) && !url.username && !url.password && (url.origin !== page.origin || url.pathname !== page.pathname || url.search !== page.search)) bylines.push({ node, href: url.href });
+      } catch (_) {
+      }
+    }
+    const links = new Set(bylines.map((byline) => byline.href));
+    if (links.size === 1) elements.push(...bylines.map((byline) => byline.node));
+    return { elements, authorUrl: links.size === 1 ? bylines[0].href : "" };
   }
 
   // scripts/extraction/constants/content-thresholds.js
@@ -7336,7 +7766,7 @@ var clipaibleArticleExtractor = (() => {
         for (const child of Array.from(element.querySelectorAll("*"))) visited.add(child);
         return;
       }
-      const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter((child) => !readInlineEmoji(child) && (!child.matches("svg,canvas") || graphics.has(child)));
+      const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter((child) => !readInlineEmoji(child) && (!child.matches("svg,canvas") || graphics.has(child)) && !(child.matches('img[role~="math"]') && readDeferredEquation(child)?.display === false));
       const descendants = [.../* @__PURE__ */ new Set([
         ...blockDescendants,
         ...shadowHosts.filter((host) => host !== element && element.contains(host)),
@@ -7391,6 +7821,17 @@ var clipaibleArticleExtractor = (() => {
     for (const element of elements) append(element);
     return entries;
   }
+  function isStandaloneLinkedLabel(html, document2) {
+    if (!html?.includes("<a ") || html.length > 1200) return false;
+    const fragment = document2.createElement("template");
+    fragment.innerHTML = html;
+    const elements = Array.from(fragment.content.querySelectorAll("*"));
+    if (elements.some((node) => !node.matches("a[href],span,b,strong,i,em,small"))) return false;
+    const links = elements.filter((node) => node.matches("a"));
+    if (links.length !== 1) return false;
+    const label = links[0].textContent.trim();
+    return label.length > 0 && label.length <= 80 && label === fragment.content.textContent.trim();
+  }
   function parseElements(win, elements, state, constants, baseUrl, annotationPass = false) {
     const content = [];
     let processedCount = 0;
@@ -7424,11 +7865,13 @@ var clipaibleArticleExtractor = (() => {
       if (state.captionOwners.has(container || element)) continue;
       const tagName = element.tagName.toLowerCase();
       const selectedTitle = element === state.selectedTitleElement && (/^h[1-6]$/.test(tagName) || isFlowContainer(element) && !element.querySelector(CANDIDATE_SELECTOR));
-      const header = tagName === "h1" && element.closest('header,[class*="__header"]');
-      const leadingHeader = header && !header.previousElementSibling && header.parentElement.matches('article,[role~="article"]');
-      const declaredHeadline = tagName === "h1" && (element.matches('[itemprop~="headline"],[data-type="document-title"]') || leadingHeader || Array.from(element.classList).some((name) => /(?:^|[-_])(?:page|article|post|entry)[-_](?:title|headline)$/i.test(name)));
-      const inferredTitle = tagName === "h1" && element === state.titleElement && (declaredHeadline && isDocumentHeadline(element) || content.every((item) => item.type === "subtitle" || item.type === "separator" || item.isStandfirst || item.isFeatured || item.type === "paragraph" && /^<a\b[^>]*>[^<]{1,80}<\/a>$/i.test(item.html?.trim() || "")));
-      if (selectedTitle || inferredTitle) {
+      const isTitleCandidate = element === state.titleElement && /^h[1-6]$/.test(tagName);
+      const atStart = isTitleCandidate && content.every((item) => item.type === "subtitle" || item.type === "separator" || item.isStandfirst || item.isFeatured || item.type === "paragraph" && isStandaloneLinkedLabel(item.html, win.document));
+      const articleHeader = isTitleCandidate && tagName === "h1" && element.closest('article > header,[role~="article"] > header');
+      const identifiesHeadline = isTitleCandidate && isDocumentHeadline(element);
+      const declaredArticleTitle = identifiesHeadline && tagName === "h1" && win.document.querySelector('meta[property="og:type"][content="article" i]') && normalizeHeadingForDedup(win.document.querySelector('meta[property="og:title"]')?.getAttribute("content") || "") === state.mainTitleText;
+      const hasHeadlineRole = identifiesHeadline && (element.matches('[itemprop~="headline"],[data-type="document-title"]') || Array.from(element.classList).some((name) => /(?:^|[_-])(?:title|headline|hed)(?:$|[_-])/i.test(name.replace(/([a-z])([A-Z])/g, "$1-$2"))) || element.closest('header,[class$="__header"]'));
+      if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || atStart && (tagName === "h1" || identifiesHeadline)) {
         for (const child of Array.from(element.querySelectorAll("*"))) consumed.add(child);
         continue;
       }
@@ -7816,6 +8259,7 @@ var clipaibleArticleExtractor = (() => {
       src: absoluteSrc,
       alt: img.getAttribute("aria-label") || img.alt || img.title || "",
       caption: "",
+      ...img.matches('[role~="math"]') ? { isGraphic: true } : {},
       ...element.id ? { id: element.id } : {},
       ...state.featuredMediaRoots?.some((root) => root === element || root.contains(element)) ? { isFeatured: true } : {}
     };
@@ -8283,8 +8727,10 @@ var clipaibleArticleExtractor = (() => {
         }
       }
       const mainTitleText = normalizeHeadingForDedup(metadata.title);
+      const masthead = findRepeatedMastheadMetadata(titleElement, metadata);
       const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
-      const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) => isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
+      const separatedBody = selection || socialRoot ? null : findSeparatedArticleBody(titleElement, win);
+      const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || separatedBody?.article || findMainContent(win, doc, (el) => isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
       const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
       const extractReadingRoots = async (bodyRoots) => {
         const mainContent = bodyRoots[0];
@@ -8304,7 +8750,8 @@ var clipaibleArticleExtractor = (() => {
           recommendationRegions,
           sourceContents,
           publisherIgnores,
-          fragmentControls
+          fragmentControls,
+          masthead.elements
         );
         const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : void 0;
         const state = {
@@ -8346,14 +8793,27 @@ var clipaibleArticleExtractor = (() => {
         const readingElements = overlayRegions.length ? sortedElements.filter((element) => !isSourceExcluded(element, overlayRegions)) : sortedElements;
         const content2 = parseElements(win, readingElements, state, constants, baseUrl);
         const hasReadingContent2 = content2.some((item) => !["heading", "separator"].includes(item.type));
-        if (hasReadingContent2 && !selection && !content2.some((item) => item.type === "image") && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
-          const image = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
-          if (image) content2.unshift({ type: "image", ...image, isFeatured: true });
+        if (hasReadingContent2 && !selection) {
+          const metadataImage = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
+          const images = content2.filter((item) => item.type === "image");
+          if (metadataImage && !images.some((image) => matchesMetadataImage(image.src, metadataImage.src, baseUrl))) {
+            const lead = findMetadataLeadImage(win, titleElement, mainContent, metadataImage, constants.LOGO_PATTERNS);
+            const image = lead && !isSourceExcluded(lead, state.selectionExclusions) ? createImageItem(win, lead, state, constants, baseUrl) : null;
+            if (image) {
+              const caption = getImageCaption(lead, state.captionOwners, state.selectionExclusions);
+              content2.unshift({ ...image, caption, isFeatured: true });
+            } else if (!images.length && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
+              content2.unshift({ type: "image", ...metadataImage, isFeatured: true });
+            }
+          }
         }
         const language = getDocumentLanguageTag(mainContent.closest("[lang]")?.getAttribute("lang"));
         return { content: content2, hasReadingContent: hasReadingContent2, bodyTitle, language };
       };
-      let attempt = primaryRoot ? await extractReadingRoots(selection?.matched ? selection.roots : [primaryRoot]) : null;
+      const abstractRoot = !selection && findAttachedAbstract(primaryRoot, titleElement);
+      const primaryRoots = selection?.matched ? selection.roots : separatedBody ? [.../* @__PURE__ */ new Set([primaryRoot, separatedBody.proseRoot, separatedBody.headlineArticle])] : [primaryRoot];
+      if (abstractRoot && !primaryRoots.some((root) => root.contains(abstractRoot))) primaryRoots.push(abstractRoot);
+      let attempt = primaryRoot ? await extractReadingRoots(primaryRoots) : null;
       if (selectorRecovered && !attempt?.content.some(hasArticleBodyContent)) attempt = null;
       if (selection?.roots.length && selection.roots.every((root) => !isSelectedContentExcluded(root, selection.exclusions) && isMediaOnlySelectionRoot(root))) {
         if (editorialScope && !selection.roots.includes(editorialScope)) {
@@ -8376,9 +8836,10 @@ var clipaibleArticleExtractor = (() => {
       }
       requireRequestedPage();
       const content = attempt?.hasReadingContent ? attempt.content : [];
+      const emittedHeadingIds = new Set(content.filter((item) => item.type === "heading").flatMap((item) => [item.id, ...item.sourceFragmentIds || []]));
       const titleFragmentIds = content.length && metadata.title ? [...new Set(
         [titleElement, attempt?.bodyTitle].flatMap((element) => readTitleFragmentIds(element, mainTitleText, selection?.exclusions))
-      )] : [];
+      )].filter((id) => !emittedHeadingIds.has(id)) : [];
       if (debugInfo) {
         const contentTypes = {};
         for (const item of content) {
@@ -8390,6 +8851,7 @@ var clipaibleArticleExtractor = (() => {
         title: metadata.title,
         ...titleFragmentIds.length ? { titleFragmentIds } : {},
         author: metadata.author,
+        ...masthead.authorUrl ? { authorUrl: masthead.authorUrl } : {},
         publishDate: metadata.publishDate,
         detectedLanguage: attempt?.language === "und" ? void 0 : attempt?.language,
         ...selection ? { selectorMatched: content.length > 0 } : {},

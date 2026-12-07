@@ -1,5 +1,5 @@
 import { downloadBlob } from '../api/blob-download.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // EPUB generation module for ClipAIble extension
 // EPUB is a ZIP archive with specific structure
@@ -149,7 +149,7 @@ export async function generateEpub(data, updateState) {
   
   // 5. Generate content XHTML (uses _epubSrc for images)
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingEpub', await getUILanguage()), progress: 90 });
-  const contentXhtml = generateContentXhtml(filteredContent, safeTitle, safeAuthor, pubDate, sourceUrl, headings, language, generateAbstract, abstract, titleId);
+  const contentXhtml = generateContentXhtml(filteredContent, safeTitle, safeAuthor, pubDate, sourceUrl, headings, language, generateAbstract, abstract, titleId, data.authorUrl);
   zip.file('OEBPS/content.xhtml', normalizeXmlCharacters(contentXhtml));
   
   // 6. Generate TOC navigation (only if more than 1 heading)
@@ -388,7 +388,7 @@ function generateTocNcx(bookId, title, headings, generateToc) {
 /**
  * Generate main content XHTML
  */
-function generateContentXhtml(content, title, author, pubDate, sourceUrl, headings, language = 'en', generateAbstract = false, abstract = '', titleId = '') {
+function generateContentXhtml(content, title, author, pubDate, sourceUrl, headings, language = 'en', generateAbstract = false, abstract = '', titleId = '', authorUrl = '') {
   const escapedTitle = escapeXml(title);
   const escapedAuthor = escapeXml(author);
   
@@ -431,7 +431,7 @@ function generateContentXhtml(content, title, author, pubDate, sourceUrl, headin
   
   if (hasValidAuthor || pubDate) {
     headerHtml += '\n    <p class="meta">';
-    if (hasValidAuthor) headerHtml += `<span class="author">${escapedAuthor}</span>`;
+    if (hasValidAuthor) headerHtml += `<span class="author">${authorUrl ? sanitizeHtmlForXhtml(documentByline(cleanedAuthor, authorUrl), sourceUrl) : escapedAuthor}</span>`;
     if (hasValidAuthor && pubDate) headerHtml += ' · ';
     if (pubDate) headerHtml += `<span class="date-label">${escapeXml(dateLabel)}:</span> <span class="date">${escapeXml(pubDate)}</span>`;
     headerHtml += '</p>';

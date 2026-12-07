@@ -7,9 +7,10 @@ export const DECLARED_BODY = '[itemprop~="articleBody"],.instapaper_body';
 export const EDITORIAL_CONTAINERS = 'article,[role~="article"],' + DECLARED_BODY;
 export const DOCUMENT_CONTENTS = '[role~="doc-toc"],[id="toc" i],nav[data-toc],:is(nav,ol,ul,p)[class~="toc" i]';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
-const RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts)|recommended (?:articles|stories|posts)|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|also in .+)$/i;
+const RELATED_HEADING = /^(?:related (?:articles|stories|(?:blog )?posts|topics)|recommended (?:articles|stories|posts)|(?:discover|explore) related topics|most (?:read|viewed)|you (?:may|might) also like|more on (?:this|the) topic|(?:articles from (?:our|this|your) site|from (?:our|this|your) site articles)|also in .+)$/i;
+const RELATED_TOPICS_HEADING = /^(?:(?:discover|explore) )?related topics$/i;
 const ARTICLE_NAVIGATION_LABEL = /^(?:next|previous) (?:article|post|story|entry)$/i;
-const FLAT_RECOMMENDATION_LABELS = 'p,h2,h3,h4,h5,h6,b,strong,span';
+const FLAT_RECOMMENDATION_LABELS = 'p,h2,h3,h4,h5,h6,b,strong,span,div[class*="headline" i]';
 const normalizedLabel = value => (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const relatedLabels = new Set(Object.values(RELATED_ARTICLES_PATTERNS).flat().map(normalizedLabel));
 
@@ -40,6 +41,8 @@ export function isEditorialOwner(element) {
   const doc = element.ownerDocument;
   const headings = ownHeadings(element);
   if (headings.some(isDocumentHeadline)) return true;
+  if (!headings.length && Array.from(element.querySelectorAll('h2,h3,h4,h5,h6')).some(heading =>
+    heading.closest(EDITORIAL_CONTAINERS) === element && isDocumentHeadline(heading))) return true;
   if (headings.length !== 1 || !normalizedLabel(headings[0].textContent) ||
       doc.querySelector('meta[property="og:type"]')?.getAttribute('content')?.toLowerCase() !== 'article') return false;
   return !Array.from(doc.querySelectorAll('article,[role~="article"]')).some(other =>
@@ -273,6 +276,16 @@ export function linkedArticlePreview(element) {
 function findLinkedArticleCards(root, linkedPage, containsLinkedTarget) {
   const regions = [];
   const independentContent = 'p,article,main,h1,figure,table,pre,blockquote,math,video,audio,[role~="doc-bibliography"],[role~="doc-endnotes"]';
+  for (const panel of root.querySelectorAll('[data-print-layout="hide" i]')) {
+    if (panel.closest('p,blockquote,pre,figcaption,table') || panel.querySelector(independentContent) || containsLinkedTarget(panel)) continue;
+    const links = Array.from(panel.querySelectorAll('a[href]'));
+    if (links.length !== 1 || !linkedPage(links[0]) || !links[0].querySelector('img,picture')) continue;
+    const label = normalizedLabel(panel.textContent);
+    if (label.length > 9 && label.length <= 280 && label.endsWith('read more') &&
+        Array.from(links[0].querySelectorAll('span,div,small,strong')).some(node => normalizedLabel(node.textContent) === 'read more')) {
+      regions.push(panel);
+    }
+  }
   for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
     if (containsLinkedTarget(aside) || aside.querySelector(independentContent) ||
         !aside.querySelector('button,[role~="button"],a[rel~="bookmark"]')) continue;
@@ -372,15 +385,16 @@ function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
   const cardsByParent = new Map();
   const splitLinkCards = new Set();
   for (const link of root.querySelectorAll('a[href]:has(img,picture)')) {
+    const destination = linkedPage(link);
     if (link.closest(ACCESSORY_EXCLUSIONS) || link.matches('[rel~="next"],[rel~="prev"]') ||
-        imageAssetDestination(link) || !linkedPage(link)) continue;
+        imageAssetDestination(link) || (!destination && link.getAttribute('href')?.trim() !== '#')) continue;
     let card = link;
     if (!normalizedLabel(link.textContent) || !link.querySelector('p,h2,h3,h4,h5,h6')) {
       const owner = link.parentElement;
       if (!hasClass(owner, CARD_CLASS)) continue;
       const actions = Array.from(owner.querySelectorAll('a[href]'));
-      if (actions.length !== 2 || !actions.some(action => action !== link && normalizedLabel(action.textContent) &&
-          linkedPage(action) === linkedPage(link))) continue;
+      if (!destination || actions.length !== 2 || !actions.some(action => action !== link && normalizedLabel(action.textContent) &&
+          linkedPage(action) === destination)) continue;
       card = owner;
       splitLinkCards.add(card);
     }
@@ -392,8 +406,7 @@ function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
     cardsByParent.set(parent, cards);
   }
   for (const [parent, cards] of cardsByParent) {
-    if (cards.length < 2 || containsLinkedTarget(parent) || parent.querySelector(ACCESSORY_EXCLUSIONS) ||
-        new Set(cards.map(linkedPage)).size < 2) continue;
+    if (cards.length < 2 || containsLinkedTarget(parent)) continue;
     const container = parent.parentElement;
     const header = parent.previousElementSibling;
     const outsideHeading = container !== root && container.children.length === 2 && container.firstElementChild === header &&
@@ -405,7 +418,17 @@ function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
     const label = normalizedLabel(heading?.textContent).replace(/[:：]$/, '');
     const publisherIndex = heading === outsideHeading && /^elsewhere (?:in|on|from)\b/i.test(label) &&
       header.querySelector('a[href]');
+    const relatedTopics = RELATED_TOPICS_HEADING.test(label);
+    const destinations = new Set(cards.map(linkedPage));
+    const placeholderTopics = relatedTopics && destinations.size === 1 && destinations.has(null) &&
+      cards.every(card => card.matches('a[href]') && card.getAttribute('href')?.trim() === '#') &&
+      new Set(cards.map(card => normalizedLabel(card.textContent))).size === cards.length;
+    destinations.delete(null);
     if ((!RELATED_HEADING.test(label) && !relatedLabels.has(label) && !publisherIndex) ||
+        (destinations.size < 2 && !placeholderTopics) ||
+        Array.from(parent.querySelectorAll(ACCESSORY_EXCLUSIONS)).some(element =>
+          !relatedTopics || !element.matches('figure') || element.querySelector('figcaption') ||
+          !cards.some(card => card.contains(element))) ||
         !containsOnlyCardText(parent, heading, cards)) continue;
     if (!cards.some(card => splitLinkCards.has(card)) && !hasClass(parent, CARD_CLASS) && !cards.every(card =>
       hasClass(card, CARD_CLASS) || hasClass(card.parentElement, CARD_CLASS) ||
@@ -413,6 +436,42 @@ function findIllustratedCardGroups(root, linkedPage, containsLinkedTarget) {
     groups.add(heading === outsideHeading ? container : parent);
   }
   return [...groups];
+}
+
+/** An overlaid card can link its heading and cover separately inside a recommendations panel. */
+function findOverlayCardPanel(label, root, linkedPage, containsLinkedTarget) {
+  const titles = 'h2,h3,h4,h5,h6,a[rel~="bookmark"],a[class~="title"]';
+  for (let panel = label.parentElement; panel && panel !== root; panel = panel.parentElement) {
+    if (panel.querySelector('h1,form,article,main,' + ACCESSORY_EXCLUSIONS) || containsLinkedTarget(panel)) return null;
+    const headings = Array.from(panel.querySelectorAll(titles)).filter(heading => heading !== label &&
+      !(heading.matches('a') && heading.parentElement.closest(HEADINGS)));
+    if (headings.length < 2) continue;
+    const destinations = new Set();
+    const cards = [];
+    for (const heading of headings) {
+      const link = heading.closest('a[href]') || heading.querySelector('a[href]');
+      const destination = link && linkedPage(link);
+      if (!destination || imageAssetDestination(link) || link.matches('[rel~="next"],[rel~="prev"]')) return null;
+      for (let card = heading.parentElement; card !== panel; card = card.parentElement) {
+        if (headings.filter(title => card.contains(title)).length !== 1 || card.contains(label)) break;
+        if (card.querySelector('img,picture') && Array.from(card.querySelectorAll('a[href]')).some(action =>
+          action !== link && !normalizedLabel(action.textContent) && linkedPage(action) === destination)) {
+          cards.push(card);
+          destinations.add(destination);
+          break;
+        }
+      }
+    }
+    if (cards.length !== headings.length || destinations.size < 2) continue;
+    if (Array.from(panel.querySelectorAll('img,picture,video,iframe,svg')).some(media => {
+      if (cards.some(card => card.contains(media)) || media.closest('button,[role="button"]')) return false;
+      // Carousel controls can be unlabelled SVGs with explicit icon dimensions.
+      return !(media.matches('svg[width][height]:not([aria-label],[aria-labelledby])') && !media.querySelector('title,desc,text') &&
+        ['width','height'].every(name => /^(?:[1-9]|[12][0-9]|3[0-2])(?:px)?$/.test(media.getAttribute(name) || '')));
+    })) continue;
+    if (containsOnlyCardText(panel, label, cards, null, null, true)) return panel;
+  }
+  return null;
 }
 
 /** Exclude compact publisher action panels while preserving areas with independent reading content. */
@@ -458,7 +517,17 @@ export function findRecommendationRegions(root) {
     ...findActionPanels(root, linkedPage, containsLinkedTarget)
   ];
   for (const aside of root.querySelectorAll('aside,[role~="complementary"]')) {
-    if (aside.children.length !== 2 || aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+    if (aside.closest(ACCESSORY_EXCLUSIONS) || containsLinkedTarget(aside)) continue;
+    if (aside.matches('[data-nosnippet]') && aside.querySelector('a[href] img') &&
+        !aside.querySelector('p,article,main,figure,table,form')) {
+      const label = Array.from(aside.querySelectorAll('h2,h3,h4,h5,h6,span,div')).find(node =>
+        !node.closest('a[href]') && /^(?:read more|you (?:may|might) (?:also )?like|latest in .+)$/i.test(normalizedLabel(node.textContent)));
+      if (label && isLinkCollection(aside, linkedPage, label)) {
+        regions.push(aside);
+        continue;
+      }
+    }
+    if (aside.children.length !== 2) continue;
     const [heading, list] = Array.from(aside.children);
     if (!heading.matches(HEADINGS) || heading.tagName === 'H1' || !list.matches('ul,ol')) continue;
     const label = normalizedLabel(heading.textContent).replace(/[:：]$/, '');
@@ -524,16 +593,31 @@ export function findRecommendationRegions(root) {
   }
   for (const label of root.querySelectorAll(FLAT_RECOMMENDATION_LABELS)) {
     const text = normalizedLabel(label.textContent).replace(/[:：]$/, '');
-    if ((text !== 'related' && text !== 'recommendations' && !RELATED_HEADING.test(text) && !relatedLabels.has(text)) || linkedTargets.has(label) ||
+    const isRecommendation = text === 'related' || text === 'recommendations' || RELATED_HEADING.test(text) || relatedLabels.has(text);
+    if ((!isRecommendation && !/^(?:further reading|what we['’]re reading)$/u.test(text)) || linkedTargets.has(label) ||
         label.closest('pre,blockquote,figcaption,a,[role~="doc-bibliography"],[role~="doc-endnotes"]')) continue;
     if (label.matches('b,strong,span') && !isStandaloneLine(label)) continue;
+    const cardPanel = findOverlayCardPanel(label, root, linkedPage, containsLinkedTarget);
+    if (cardPanel) {
+      regions.push(cardPanel);
+      continue;
+    }
+    const links = nextFlowElement(label, linkedTargets);
+    if (!isRecommendation) {
+      const carousel = '[aria-roledescription="carousel"],.swiper,.slick-slider';
+      if (links && !containsLinkedTarget(links) && (links.matches(carousel) || links.querySelector(carousel))) {
+        const controlsOnly = !normalizedLabel(links.textContent) &&
+          !links.querySelector('a[href],img,picture,video,audio,canvas,table,article,svg[role~="img"],svg title');
+        if (controlsOnly || isLinkCollection(links, linkedPage)) regions.push(label, links);
+      }
+      continue;
+    }
     const sharedBlock = label.parentElement;
     if (label.matches('b,strong,span') && sharedBlock !== root && sharedBlock.matches('p,div') &&
         sharedBlock.firstElementChild === label && !linkedTargets.has(sharedBlock) && isLinkCollection(sharedBlock, linkedPage, label)) {
       regions.push(sharedBlock);
       continue;
     }
-    const links = nextFlowElement(label, linkedTargets);
     if (links && !linkedTargets.has(links) && isLinkCollection(links, linkedPage)) regions.push(label, links);
   }
   return [...new Set(regions)];
@@ -663,13 +747,17 @@ function isLinkCollection(region, linkedPage, label = null) {
 }
 
 /** Every non-label text node must belong to a single linked card. */
-function containsOnlyCardText(region, label, cards, previewOwners = null, description = null) {
+function containsOnlyCardText(region, label, cards, previewOwners = null, description = null, requireInsideCard = false) {
   const walker = region.ownerDocument.createTreeWalker(region, region.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (!node.textContent?.trim() || label?.contains(node) || description?.contains(node) ||
         node.parentElement?.closest('script,style,template,noscript,button,[role="button"]')) continue;
     if (previewOwners) {
       if (!previewOwners.has(node.parentElement?.closest('article,[role~="article"]'))) return false;
+      continue;
+    }
+    if (requireInsideCard) {
+      if (!cards.some(card => card.contains(node))) return false;
       continue;
     }
     let count = 0;

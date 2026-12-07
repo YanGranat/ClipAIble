@@ -354,6 +354,17 @@ describe('generation/html-builder', () => {
       expect(html).toContain('<figcaption>Figure 2. Location of samples.</figcaption>');
     });
 
+    it('keeps an asset address out of the visible fallback caption and retains an authored caption', () => {
+      const url = 'https://example.test/assets/field-notes.png';
+      const html = buildHtmlForPdf([
+        { type: 'image', src: url, alt: 'https://example.test/image/resize/field-notes.png' },
+        { type: 'image', src: 'https://example.test/detail.png', alt: 'Field sketch', caption: url, captionFormat: 'text' }
+      ], 'Sample measurements', '', '');
+      expect(html).toContain('alt="https://example.test/image/resize/field-notes.png"');
+      expect(html.match(/<figcaption>/g)).toHaveLength(1);
+      expect(html).toContain(`<figcaption>${url}</figcaption>`);
+    });
+
     it('does not render an image alternative repeating the document title as a caption', () => {
       const html = buildHtmlForPdf([
         { type: 'image', src: 'https://example.test/overview.png', alt: 'Sample measurements' },

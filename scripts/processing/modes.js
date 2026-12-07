@@ -284,6 +284,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     title: result.title || title || 'Untitled',
     ...(result.titleFragmentIds?.length ? { titleFragmentIds: result.titleFragmentIds } : {}),
     author: cleanedAuthor,
+    ...(cleanedAuthor && result.authorUrl ? { authorUrl: result.authorUrl } : {}),
     content: result.content,
     publishDate: result.publishDate || '',
     detectedLanguage: detectedLanguage
@@ -823,6 +824,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
     title: finalTitle,
     ...(extractedContent.titleFragmentIds?.length ? { titleFragmentIds: extractedContent.titleFragmentIds } : {}),
     author: finalAuthor,
+    ...(finalAuthor && extractedContent.authorUrl ? { authorUrl: extractedContent.authorUrl } : {}),
     content: extractedContent.content,
     publishDate: publishDate,
     detectedLanguage: detectedLanguage || undefined

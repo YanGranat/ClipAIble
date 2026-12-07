@@ -291,24 +291,25 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
   if (pageMode === 'single') {
     const maxHeight = maxSinglePageInches * 96 - 4;
     if (contentHeight > maxHeight) {
-      // Leave room for line layout and rounding differences in the print engine.
+      // Scale the layout itself so Chromium prints link destinations in the same coordinates as the text.
       sizeScale = maxHeight / contentHeight * 0.99;
-      contentHeight = Math.ceil(contentHeight * sizeScale);
+      root.style.setProperty('zoom', String(sizeScale));
+      contentHeight = measureHeight(sizeScale);
+      if (contentHeight > maxHeight) {
+        sizeScale *= maxHeight / contentHeight * 0.99;
+        root.style.setProperty('zoom', String(sizeScale));
+        contentHeight = measureHeight(sizeScale);
+      }
     }
   }
-  const printScale = Math.max(sizeScale, 0.1);
-  // Chromium rejects print scales below 0.1. Apply any remaining reduction to the document.
-  if (sizeScale < printScale) {
-    root.style.setProperty('zoom', String(sizeScale / printScale));
-  }
   return { contentWidth: article.getBoundingClientRect().width, contentHeight,
-    tableLayouts, pageMode, paperWidth: paperWidthInches * sizeScale, printScale };
+    tableLayouts, pageMode, paperWidth: paperWidthInches * sizeScale };
 
-  function measureHeight() {
+  function measureHeight(zoom = 1) {
     const bounds = article.getBoundingClientRect();
     // Collapsed margins can extend the document beyond the article's own box.
     const documentBottom = document.documentElement.getBoundingClientRect().bottom;
-    return Math.ceil(Math.max(documentBottom, bounds.bottom, bounds.top + article.scrollHeight)) + 1;
+    return Math.ceil(Math.max(documentBottom, bounds.bottom, bounds.top + article.scrollHeight * zoom)) + 1;
   }
 
   function fitPageEndFigures(printablePageHeight) {

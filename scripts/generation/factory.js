@@ -80,6 +80,7 @@ export class DocumentGeneratorFactory {
       title: result.title,
       titleFragmentIds: result.titleFragmentIds,
       author: result.author || '',
+      authorUrl: result.authorUrl,
       sourceUrl: data.url,
       publishDate: result.publishDate || '',
       generateToc: data.generateToc || false,

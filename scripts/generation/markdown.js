@@ -1,4 +1,4 @@
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 import { downloadBlob } from '../api/blob-download.js';
 // @ts-check
 // Markdown generation module for ClipAIble extension
@@ -170,7 +170,8 @@ export async function generateMarkdown(data, updateState) {
   // Use centralized validator to check all language variants
   const cleanedAuthor = cleanAuthor(author);
   if (cleanedAuthor) {
-    metaItems.push(`**${authorLabel}:** ${cleanedAuthor}`);
+    const byline = data.authorUrl ? htmlToMarkdown(documentByline(cleanedAuthor, data.authorUrl), sourceUrl) : cleanedAuthor;
+    metaItems.push(`**${authorLabel}:** ${byline}`);
   }
   if (translatedDate) metaItems.push(`**${dateLabel}:** ${translatedDate}`);
   if (sourceUrl) {

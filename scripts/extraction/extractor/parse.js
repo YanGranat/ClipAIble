@@ -2,7 +2,7 @@
 // Main DOM parser for extraction
 // Converts DOM elements to content items
 
-import { compareDomOrder, toAbsoluteUrl, normalizeImageUrl, cloneReadingContent, getDocumentFragmentTarget, readArticleMetadataText, readSourceFragmentIds, safeGetComputedStyle, isElementVisible, isSourceExcluded, INTERFACE_REGIONS, readInlineEmoji } from './dom-utils.js';
+import { compareDomOrder, toAbsoluteUrl, normalizeImageUrl, cloneReadingContent, getDocumentFragmentTarget, readArticleMetadataText, readDeferredEquation, readSourceFragmentIds, safeGetComputedStyle, isElementVisible, isSourceExcluded, INTERFACE_REGIONS, readInlineEmoji } from './dom-utils.js';
 import { cleanHeadingText, stripObjMarkers, normalizeHeadingForDedup, isRealHeading } from './text-utils.js';
 import { compileClassExclusions, isIcon, isExcluded, isNavigationParagraph, readControlLabelIds, shouldSkipStronglyExcluded, isSubscriptionFormContent, semanticClassNames } from './filters.js';
 import { extractBestImageUrl, isCollapsedImageLayer, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems } from './images.js';
@@ -229,7 +229,8 @@ export function partitionCandidateElements(elements, graphics = new Map(), readi
       return;
     }
     const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter(child =>
-      !readInlineEmoji(child) && (!child.matches('svg,canvas') || graphics.has(child)));
+      !readInlineEmoji(child) && (!child.matches('svg,canvas') || graphics.has(child)) &&
+      !(child.matches('img[role~="math"]') && readDeferredEquation(child)?.display === false));
     const descendants = [...new Set([...blockDescendants, ...shadowHosts.filter(host => host !== element && element.contains(host)),
       ...readingBoundaries.filter(child => child !== element && element.contains(child))])].sort(compareDomOrder);
     const originalText = element.getAttribute('data-original-text');
@@ -280,6 +281,19 @@ export function partitionCandidateElements(elements, graphics = new Map(), readi
   return entries;
 }
 
+/** Formatting around a short linked label does not turn it into article prose. */
+function isStandaloneLinkedLabel(html, document) {
+  if (!html?.includes('<a ') || html.length > 1200) return false;
+  const fragment = document.createElement('template');
+  fragment.innerHTML = html;
+  const elements = Array.from(fragment.content.querySelectorAll('*'));
+  if (elements.some(node => !node.matches('a[href],span,b,strong,i,em,small'))) return false;
+  const links = elements.filter(node => node.matches('a'));
+  if (links.length !== 1) return false;
+  const label = links[0].textContent.trim();
+  return label.length > 0 && label.length <= 80 && label === fragment.content.textContent.trim();
+}
+
 /**
  * Parse elements into content items
  * @param {Window} win - Window object
@@ -328,16 +342,19 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
     const tagName = element.tagName.toLowerCase();
     const selectedTitle = element === state.selectedTitleElement && (/^h[1-6]$/.test(tagName) ||
       isFlowContainer(element) && !element.querySelector(CANDIDATE_SELECTOR));
-    // A matching H1 after authored material is a body heading unless the page declares its headline role.
-    const header = tagName === 'h1' && element.closest('header,[class*="__header"]');
-    const leadingHeader = header && !header.previousElementSibling &&
-      header.parentElement.matches('article,[role~="article"]');
-    const declaredHeadline = tagName === 'h1' && (element.matches('[itemprop~="headline"],[data-type="document-title"]') ||
-      leadingHeader || Array.from(element.classList).some(name => /(?:^|[-_])(?:page|article|post|entry)[-_](?:title|headline)$/i.test(name)));
-    const inferredTitle = tagName === 'h1' && element === state.titleElement && ((declaredHeadline && isDocumentHeadline(element)) || content.every(item =>
-      item.type === 'subtitle' || item.type === 'separator' || item.isStandfirst || item.isFeatured ||
-      item.type === 'paragraph' && /^<a\b[^>]*>[^<]{1,80}<\/a>$/i.test(item.html?.trim() || '')));
-    if (selectedTitle || inferredTitle) {
+    // Omit only the source occurrence used for the rendered title, never a later equal heading.
+    const isTitleCandidate = element === state.titleElement && /^h[1-6]$/.test(tagName);
+    const atStart = isTitleCandidate && content.every(item => item.type === 'subtitle' || item.type === 'separator' ||
+      item.isStandfirst || item.isFeatured || item.type === 'paragraph' && isStandaloneLinkedLabel(item.html, win.document));
+    const articleHeader = isTitleCandidate && tagName === 'h1' && element.closest('article > header,[role~="article"] > header');
+    const identifiesHeadline = isTitleCandidate && isDocumentHeadline(element);
+    const declaredArticleTitle = identifiesHeadline && tagName === 'h1' &&
+      win.document.querySelector('meta[property="og:type"][content="article" i]') &&
+      normalizeHeadingForDedup(win.document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '') === state.mainTitleText;
+    const hasHeadlineRole = identifiesHeadline && (element.matches('[itemprop~="headline"],[data-type="document-title"]') ||
+      Array.from(element.classList).some(name => /(?:^|[_-])(?:title|headline|hed)(?:$|[_-])/i.test(name.replace(/([a-z])([A-Z])/g, '$1-$2'))) ||
+      element.closest('header,[class$="__header"]'));
+    if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || atStart && (tagName === 'h1' || identifiesHeadline)) {
       for (const child of Array.from(element.querySelectorAll('*'))) consumed.add(child);
       continue;
     }
@@ -806,6 +823,7 @@ export function createImageItem(win, element, state, constants, baseUrl) {
     src: absoluteSrc,
     alt: img.getAttribute('aria-label') || img.alt || img.title || '',
     caption: '',
+    ...(img.matches('[role~="math"]') ? { isGraphic: true } : {}),
     ...(element.id ? { id: element.id } : {}),
     ...(state.featuredMediaRoots?.some(root => root === element || root.contains(element)) ? { isFeatured: true } : {})
   };

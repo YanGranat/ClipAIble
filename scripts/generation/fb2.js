@@ -1,6 +1,6 @@
 import { fb2ListParagraphs } from './fb2-list.js';
 import { downloadBlob } from '../api/blob-download.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 // @ts-check
 // FB2 (FictionBook 2) generation module for ClipAIble extension
 // FB2 is an XML-based format popular for e-readers in Russian-speaking countries
@@ -169,7 +169,7 @@ export async function generateFb2(data, updateState) {
   let fb2 = `<?xml version="1.0" encoding="UTF-8"?>
 <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
 ${generateDescription(safeTitle, authorParts, langCode, pubDate, sourceUrl, docId)}
-${generateBody(filteredContent, safeTitle, authorParts, generateToc, headings, pubDate, sourceUrl, langCode, generateAbstract, abstract, titleId)}
+${generateBody(filteredContent, safeTitle, authorParts, generateToc, headings, pubDate, sourceUrl, langCode, generateAbstract, abstract, titleId, data.authorUrl)}
 ${generateBinaries(images)}
 </FictionBook>`;
   fb2 = normalizeXmlCharacters(fb2);
@@ -397,7 +397,7 @@ ${authorXml}
 /**
  * Generate FB2 body section
  */
-function generateBody(content, title, author, generateToc, headings, pubDate, sourceUrl, language = 'en', generateAbstract = false, abstract = '', titleId = '') {
+function generateBody(content, title, author, generateToc, headings, pubDate, sourceUrl, language = 'en', generateAbstract = false, abstract = '', titleId = '', authorUrl = '') {
   const escapedTitle = escapeXml(title);
   const authorName = [author.firstName, author.middleName, author.lastName].filter(Boolean).join(' ');
   
@@ -440,8 +440,9 @@ function generateBody(content, title, author, generateToc, headings, pubDate, so
   
   // Add author
   if (authorName) {
+    const byline = authorUrl ? convertInlineHtmlToFb2(documentByline(authorName, authorUrl), sourceUrl) : escapeXml(authorName);
     bodyContent += `
-      <p><strong>${escapeXml(authorName)}</strong></p>
+      <p><strong>${byline}</strong></p>
       <empty-line/>`;
   }
   

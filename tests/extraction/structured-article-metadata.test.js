@@ -28,6 +28,16 @@ function metadata(data, options) {
 const current = { '@type': 'NewsArticle', mainEntityOfPage: 'https://example.test/report', author: { name: 'Morgan Example' }, datePublished: '2024-04-17T12:00:00Z', dateModified: '2024-08-20T14:00:00Z' };
 
 describe('Current structured article metadata', () => {
+  it('prefers the displayed heading that identifies the page over an unrelated top-level heading', () => {
+    const dom = page(current, {
+      extra: '<meta property="og:title" content="Observation report">',
+      heading: '<h1>Our annual funding appeal</h1><h2 hidden>Observation report</h2>' +
+        '<h3 id="report">Observation report</h3>'
+    });
+    const result = extractMetadata(dom.window.document, dom.window.location.href);
+    expect(result).toMatchObject({ title: 'Observation report', author: 'Morgan Example' });
+  });
+
   it('prefers an exact editorial WebPage record to an unrelated byline', () => {
     const match = { '@type': 'WebPage', url: 'https://example.test/report', name: 'Observation report',
       author: { '@type': 'Person', name: 'Morgan Example' } };

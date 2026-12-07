@@ -136,7 +136,7 @@ it('reports an interrupted save as an error instead of completing the run', asyn
 
 it('prints a tall single page with the proportional dimensions prepared in the print tab', async () => {
   chrome.debugger.sendCommand.mockImplementation(async (_, method) => {
-    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 19150, paperWidth: 5.5, printScale: 5.5 / 8.27 } } };
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 19150, paperWidth: 5.5 } } };
     if (method === 'Page.printToPDF') return { data: btoa(pdfBytes) };
     return {};
   });
@@ -144,7 +144,7 @@ it('prints a tall single page with the proportional dimensions prepared in the p
   const complete = vi.fn();
   await generatePdfWithDebugger(1, 'Research notes', 'single', complete, vi.fn(), runId, printJobId);
   expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'Page.printToPDF',
-    expect.objectContaining({ paperWidth: 5.5, paperHeight: (19150 + 16) / 96, scale: 5.5 / 8.27 }));
+    expect.objectContaining({ paperWidth: 5.5, paperHeight: (19150 + 16) / 96, scale: 1 }));
   expect(complete).toHaveBeenCalledOnce();
 });
 
@@ -164,9 +164,9 @@ it.each(['recovered', 'still fragmented', 'ownership lost'])('uses the remaining
   const retried = '%PDF-1.7\n% Corrected print\n%%EOF\n';
   const heights = [];
   chrome.debugger.sendCommand.mockImplementation(async (_, method, options) => {
-    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 19005, paperWidth: 0.2228, printScale: 0.1 } } };
+    if (method === 'Runtime.evaluate') return { result: { value: { contentHeight: 19005, paperWidth: 0.2228 } } };
     if (method !== 'Page.printToPDF') return {};
-    expect(options).toMatchObject({ paperWidth: 0.2228, scale: 0.1 });
+    expect(options).toMatchObject({ paperWidth: 0.2228, scale: 1 });
     heights.push(options.paperHeight);
     return { data: btoa(heights.length === 1 ? first : retried) };
   });

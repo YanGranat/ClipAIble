@@ -55,6 +55,19 @@ export function isOutsideArticleBody(element, owner) {
   return false;
 }
 
+/** A publication can keep its abstract beside the selected full-text section. */
+export function findAttachedAbstract(body, headline) {
+  const owner = body?.parentElement;
+  if (!owner?.matches('article,[role~="article"],.article-content,.post-content') ||
+      !isDocumentHeadline(headline) || body.contains(headline) || body.querySelector('.article-abstract,[itemprop~="abstract"]')) return null;
+  const landmark = 'article,main,[role~="article"],[role~="main"]';
+  if (owner.closest(landmark) !== headline.closest(landmark)) return null;
+  const candidates = Array.from(owner.children).filter(node => node.matches('.article-abstract,[itemprop~="abstract"]') &&
+    Boolean(node.compareDocumentPosition(body) & node.DOCUMENT_POSITION_FOLLOWING) && !isOutsideArticleBody(node, owner) &&
+    Array.from(node.querySelectorAll('p')).some(paragraph => readArticleMetadataText(paragraph).length >= 60));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 /**
  * Find repeated prose fragments belonging to one article, retaining outer wrappers.
  * @param {Element} scope
@@ -87,6 +100,82 @@ export function findSplitArticleBody(scope, win) {
     }
   }
   return null;
+}
+
+/** Recover prose in a separate article region identified as part of the same publication. */
+export function findSeparatedArticleBody(headline, win) {
+  if (!headline || !isDocumentHeadline(headline)) return null;
+  const articleSelector = 'article,[role~="article"]';
+  const headlineArticle = headline.closest(articleSelector);
+  if (!headlineArticle || headlineArticle.querySelectorAll('p').length > 2) return null;
+  const identity = Array.from(headlineArticle.classList).find(name => /^(?:post|article|entry)[-_]\d{3,}$/i.test(name));
+  if (!identity) return null;
+
+  for (let scope = headlineArticle.parentElement, depth = 0; scope && scope !== win.document.body && depth < 6;
+    scope = scope.parentElement, depth++) {
+    const candidates = [];
+    for (const article of scope.querySelectorAll(articleSelector)) {
+      if (article === headlineArticle || !article.classList.contains(identity) || article.contains(headlineArticle) ||
+          headlineArticle.contains(article) || isOutsideArticleBody(article, scope) || linkedArticlePreview(article)) continue;
+      const prose = Array.from(article.querySelectorAll('p')).filter(paragraph =>
+        paragraph.textContent.trim().length >= 55 && !isOutsideArticleBody(paragraph, article) &&
+        safeGetComputedStyle(win, paragraph)?.display !== 'none');
+      if (prose.length < 3) continue;
+      let proseRoot = prose[0].parentElement;
+      while (!prose.every(paragraph => proseRoot.contains(paragraph))) proseRoot = proseRoot.parentElement;
+      candidates.push({ article, proseRoot, headlineArticle });
+    }
+    if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
+  }
+  return null;
+}
+
+/** A standalone collection has one short excerpt per heading linked to another page. */
+function isLinkedStoryCollection(root) {
+  if (root.querySelector('h1,article,pre,blockquote,table,math,figcaption,form')) return false;
+  const headings = Array.from(root.querySelectorAll('h2,h3,h4'));
+  const paragraphs = Array.from(root.querySelectorAll('p'));
+  if (headings.length < 3 || headings.length > 12 || headings.length !== paragraphs.length ||
+      paragraphs.some(paragraph => paragraph.textContent.trim().length > 300)) return false;
+
+  const page = new URL(root.ownerDocument.URL);
+  const destinations = new Set();
+  const excerpts = new Set();
+  for (const heading of headings) {
+    const link = heading.closest('a[href]') || heading.querySelector('a[href]');
+    if (!link || !root.contains(link)) return false;
+    try {
+      const destination = new URL(link.getAttribute('href'), link.baseURI);
+      if (!/^https?:$/.test(destination.protocol) || (destination.origin === page.origin && destination.pathname === page.pathname)) return false;
+      destinations.add(destination.origin + destination.pathname + destination.search);
+    } catch { return false; }
+    let card = heading.parentElement;
+    while (card !== root && !card.querySelector('p')) card = card.parentElement;
+    const excerpt = card.querySelector('p');
+    if (card === root || card.querySelectorAll('p,h2,h3,h4').length !== 2 || excerpt.contains(heading)) return false;
+    excerpts.add(excerpt);
+  }
+  return destinations.size === headings.length && excerpts.size === paragraphs.length;
+}
+
+/** Another part of the page must own substantial prose before a collection loses priority. */
+function findDetachedStoryCollections(doc, articles) {
+  const collections = articles.filter(isLinkedStoryCollection);
+  if (!collections.length || !Array.from(doc.querySelectorAll('h1,h2,h3,h4')).some(isDocumentHeadline)) return [];
+  const outsideProse = Array.from(doc.querySelectorAll('p')).filter(paragraph => {
+    if ((paragraph.textContent || '').trim().length < 100 || paragraph.closest('figure,form,' + INTERFACE_REGIONS) ||
+        isOutsideArticleBody(paragraph, doc.body) || collections.some(collection => collection.contains(paragraph))) return false;
+    const style = safeGetComputedStyle(doc.defaultView, paragraph);
+    return style?.display !== 'none' && style?.visibility !== 'hidden';
+  });
+  if (outsideProse.length < 4) return [];
+  return collections.map(collection => {
+    let region = collection;
+    while (region.parentElement && !outsideProse.some(paragraph => region.parentElement.contains(paragraph))) {
+      region = region.parentElement;
+    }
+    return region;
+  });
 }
 
 /**
@@ -484,9 +573,30 @@ function findSiblingChapterDocument(win, doc, isExcluded) {
 /** A standalone legacy document can put its headline and chapters directly in BODY. */
 function hasUnwrappedChapterDocument(win, doc, isExcluded) {
   if (!doc.body) return false;
-  const headlines = Array.from(doc.body.children).filter(element => element.matches('h1'));
-  return headlines.length === 1 && !isExcluded(headlines[0]) &&
-    hasSiblingChapters(win, headlines[0], doc.body, isExcluded);
+  const body = doc.body;
+  const children = Array.from(body.children);
+  const headlines = children.filter(element => element.matches('h1'));
+  if (headlines.length === 1 && !isExcluded(headlines[0]) &&
+      hasSiblingChapters(win, headlines[0], body, isExcluded)) return true;
+
+  // A flat reference document can identify its entries by their own section anchors.
+  if (!doc.title.trim() || headlines.length || body.querySelector('main,article,[role~="main"],[role~="article"]')) return false;
+  let entry = null;
+  let paragraphs = 0;
+  let entries = 0;
+  for (const child of children) {
+    if (child.matches(SECTION_HEADINGS)) {
+      entry = child.id && !child.querySelector('a[href]') && !isExcluded(child) ? child : null;
+      paragraphs = 0;
+    } else if (entry && child.matches('p') && child.textContent.trim().length >= 55 &&
+        safeGetComputedStyle(win, child)?.display !== 'none' && !isOutsideArticleBody(child, body) &&
+        Array.from(child.querySelectorAll('a[href]')).reduce((sum, link) => sum + link.textContent.trim().length, 0) < child.textContent.trim().length / 2) {
+      if (++paragraphs !== 2) continue;
+      if (++entries >= 3) return true;
+      entry = null;
+    }
+  }
+  return false;
 }
 
 /**
@@ -501,6 +611,9 @@ function hasUnwrappedChapterDocument(win, doc, isExcluded) {
 export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
   const confirmedOwner = Array.from(doc.querySelectorAll(EDITORIAL_CONTAINERS))
     .find(element => isEditorialOwner(element) && !isExcluded(element));
+  const articles = confirmedOwner ? [] : Array.from(doc.querySelectorAll('article'));
+  const storyCollections = findDetachedStoryCollections(doc, articles);
+  const isDetachedStoryCollection = element => storyCollections.some(collection => collection.contains(element));
   const main = Array.from(doc.querySelectorAll('main,[role~="main"]')).find(element => !isExcluded(element) &&
     safeGetComputedStyle(win, element)?.display !== 'none' &&
     Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline)) || doc.querySelector('main') ||
@@ -509,7 +622,7 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
     !paragraph.closest('article,[role~="article"],figure') && !isOutsideArticleBody(paragraph, main) &&
     (paragraph.textContent || '').trim().length >= 60).length >= 2 &&
     Array.from(main.querySelectorAll('h1')).some(isDocumentHeadline);
-  const isForeignPreview = element => mainOwnsProse && !!linkedArticlePreview(element);
+  const isForeignPreview = element => isDetachedStoryCollection(element) || (mainOwnsProse && !!linkedArticlePreview(element));
   // Strategy 0: SPA root containers
   const spaSelectors = [
     '#root', '#app', '#__next', '[data-reactroot]', '[ng-app]',
@@ -544,7 +657,7 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
       hasSiblingChapters(win, confirmedOwner, chapterOwner, isExcluded)) return chapterOwner;
 
   // Strategy 1: Semantic HTML5
-  const article = confirmedOwner || Array.from(doc.querySelectorAll('article'))
+  const article = confirmedOwner || articles
     .filter(element => (element.textContent || '').trim().length > 500 &&
       !isForeignPreview(element) &&
       !element.closest('aside, .related, .related-stories, .sidebar, .comments, nav, footer') &&
@@ -665,7 +778,7 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
   let maxScore = 0;
   
   for (const candidate of candidates) {
-    if (isExcluded(candidate) || candidate.closest(INTERFACE_REGIONS)) continue;
+    if (isExcluded(candidate) || candidate.closest(INTERFACE_REGIONS) || isDetachedStoryCollection(candidate)) continue;
     
     const candidateText = (candidate.textContent || '').trim();
     if (candidateText.length < 100) continue;

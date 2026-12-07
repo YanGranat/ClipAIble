@@ -2,7 +2,7 @@
 // Element filtering functions for extraction
 // Determines which elements should be excluded from extraction
 
-import { compareDomOrder, getDocumentFragmentTarget, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
+import { compareDomOrder, getDocumentFragmentTarget, readDeferredEquation, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
 import { DECLARED_BODY, DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
@@ -24,6 +24,12 @@ const PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|
 const PROSE_INTERFACE_REGIONS = INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[role~="banner"]';
 const PROSE_BOUNDARY = PROSE_INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"]';
 const READING_LANDMARK = 'article,[role~="article"],[itemprop~="articleBody"],main,[role~="main"]';
+
+/** A pending typesetter can hide its fallback image before it paints an equation. */
+function deferredEquationLayer(element) {
+  if (!element.matches('img[role~="math"][data-src],img[role~="math"][data-lazy-src]')) return null;
+  return readDeferredEquation(element)?.display ? element.parentElement : null;
+}
 
 function hasVisibleReadingBarrier(win, batch) {
   if (batch?.hasReadingBarrier !== undefined) return batch.hasReadingBarrier;
@@ -302,9 +308,9 @@ export function isSubscriptionFormContent(element) {
     for (const action of subscriptionActions.length ? subscriptionActions : actions) {
       let component = email.parentElement;
       while (component && component !== form && !component.contains(action)) component = component.parentElement;
-      if (!component || !component.contains(element)) continue;
+      if (!component || element !== form && !component.contains(element)) continue;
       // An enclosing application form can own separate article and subscription regions.
-      if (component === form && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
+      if ((element === form || component === form) && form.querySelector('article,main,[itemprop~="articleBody"]')) continue;
       return true;
     }
   }
@@ -315,10 +321,42 @@ const PANEL_HEADING = 'h2,h3,h4,h5,h6';
 const FORM_CONTROL = 'button,input[type="submit"],[role="button"]';
 const SUBSCRIBE_PROMPT = /^(?:subscribe|sign[\s-]*up)\b/i;
 const SUBSCRIBE_PREFACE = /^(?:do you want more (?:stories|articles|posts) like this\?\s*(?:then\s*)?)$/i;
-const NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletter|mailing list)\b/i;
+const NEWSLETTER_INVITATION = /^(?:(?:subscribe|sign[\s-]*up)\s+(?:to|for)|join)\s+(?:(?:our|the)\s+)?(?:\S+\s+){0,2}(?:newsletters?|mailing lists?)\b/i;
 const PANEL_PROMPT = /^(?:subscribe|sign[\s-]*up) (?:to|for) [^.!?:]{1,100}$/i;
 const SUBSCRIPTION_PANEL = /^(?:newsletter|subscription)(?: (?:promotion|sign[\s-]*up|form))?$/i;
 const PROTECTED_READING = 'article,main,[role~="article"],[role~="main"],[itemprop~="articleBody"],.instapaper_body,h1,table,pre,blockquote,math';
+
+/** Subscription copy and its form can occupy different branches of a single panel. */
+function hasSubscriptionIntroduction(panel, form, heading) {
+  const introduction = heading?.parentElement;
+  if (!introduction || introduction === panel || introduction.contains(form)) return false;
+  const descriptions = Array.from(panel.querySelectorAll('p')).filter(node => !form.contains(node));
+  if (descriptions.length !== 1 || !introduction.contains(descriptions[0])) return false;
+  const description = descriptions[0].textContent.trim().replace(/\s+/g, ' ');
+  const newsletterCopy = NEWSLETTER_INVITATION.test(heading.textContent.trim()) && SUBSCRIBE_PROMPT.test(description) &&
+    /\b(?:newsletters?|mailing lists?)\b/i.test(description);
+  if (description.length > 200 || !(NEWSLETTER_INVITATION.test(description) ||
+      /^(?:subscribe|sign[\s-]*up) to (?:get|receive)\b.*\b(?:stories|updates|articles|news)\b/i.test(description) || newsletterCopy)) return false;
+  return !Array.from(panel.querySelectorAll('figure,video,canvas,img[alt]:not([alt=""]),a[href]')).some(node => !form.contains(node));
+}
+
+/** Keep the panel and its absolutely positioned background in one exclusion. */
+function subscriptionPanelWithBackdrop(panel, root, linkedTargets) {
+  const view = root.ownerDocument.defaultView;
+  const authoredMedia = 'a,figure,video,audio,form,canvas,iframe,img:not([alt=""]),svg[role~="img"],[aria-label],[aria-labelledby]';
+  for (let parent = panel.parentElement; parent && parent !== root; parent = parent.parentElement) {
+    if (parent.matches(PROTECTED_READING) || [...linkedTargets].some(target => target && parent.contains(target))) break;
+    const ornaments = Array.from(parent.children).filter(node => node !== panel);
+    if (!ornaments.length || Array.from(parent.childNodes).some(node => node.nodeType === 3 && node.textContent.trim())) break;
+    if (!ornaments.every(node => {
+      const style = safeGetComputedStyle(view, node);
+      return style?.position === 'absolute' && Number(style.zIndex) < 0 && !node.textContent.trim() &&
+        !node.matches(authoredMedia) && !node.querySelector(authoredMedia);
+    })) break;
+    panel = parent;
+  }
+  return panel;
+}
 
 function isSingleChildBlock(element) {
   return element?.matches('div,section') && element.childElementCount === 1 &&
@@ -365,10 +403,11 @@ export function findPublisherFormRegions(root) {
         (heading.length === 1 && PANEL_PROMPT.test(heading[0].textContent.trim()) &&
           compareDomOrder(heading[0], form) < 0 && !form.contains(heading[0]) &&
           Array.from(panel.querySelectorAll('a[href]')).some(link =>
-            /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim()))));
+            /^(?:privacy policy|terms of (?:use|service))$/i.test(link.textContent.trim()))) ||
+        heading.length === 1 && compareDomOrder(heading[0], form) < 0 && hasSubscriptionIntroduction(panel, form, heading[0]));
       if (!isCommentPanel && !isSubscriptionPanel) continue;
       if (linkedTargets.has(panel) || heading.some(node => linkedTargets.has(node))) break;
-      regions.add(panel);
+      regions.add(isSubscriptionPanel ? subscriptionPanelWithBackdrop(panel, root, linkedTargets) : panel);
       if (label && isSubscriptionPanel) addPanelSkipControls(panel, label, regions);
       break;
     }
@@ -437,6 +476,17 @@ function findPublisherEngagement(root, linkedTargets) {
   const protectedRegion = `${PROTECTED_READING},${authoredContext},h2,h3,h4,h5,h6`;
   for (const control of root.querySelectorAll('a:not([href]),button,[role~="button"]')) {
     if (!countLabel.test(normalize(control.textContent)) || control.closest(`p,${authoredContext}`)) continue;
+    for (let panel = control.closest('[class*="facepile" i]'); panel && panel !== root &&
+        /\bfacepile\b/i.test(panel.className); panel = panel.parentElement) {
+      if (panel.querySelector(protectedRegion + ',p,ul,ol,dl') || ownsFragment(panel)) break;
+      if (normalize(panel.textContent) !== normalize(control.textContent)) break;
+      const avatarLinks = Array.from(panel.querySelectorAll('a[href]')).filter(link =>
+        !normalize(link.textContent) && link.querySelector('img,picture'));
+      if (avatarLinks.length >= 2) {
+        regions.push(panel);
+        break;
+      }
+    }
     for (let panel = control.parentElement; panel && panel !== root; panel = panel.parentElement) {
       if (panel.matches(protectedRegion) || panel.querySelector(protectedRegion + ',p,ul,ol,dl') || ownsFragment(panel)) break;
       const controls = Array.from(panel.querySelectorAll(actions));
@@ -474,11 +524,70 @@ function findPublisherWidgets(root, linkedTargets) {
     [...linkedTargets].some(target => target && element.contains(target));
   const normalize = text => (text || '').trim().replace(/\s+/g, ' ');
 
+  for (const panel of root.querySelectorAll('p')) {
+    if (panel.closest('blockquote,pre,figure,table') || ownsFragment(panel)) continue;
+    const links = Array.from(panel.querySelectorAll('a[href]'));
+    if (links.length !== 2 || !links.every(link => link.matches('.btn,.button,[role~="button"]'))) continue;
+    const formats = new Set(links.map(link => normalize(link.textContent).toLowerCase()));
+    if (!formats.has('bibtex') || !formats.has('ris')) continue;
+    const label = panel.cloneNode(true);
+    for (const action of /** @type {Element} */ (label).querySelectorAll('a[href]')) action.remove();
+    if (/^export (?:the )?citation(?: and abstract)?$/i.test(normalize(label.textContent))) regions.push(panel);
+  }
+
+  for (const button of root.querySelectorAll('button[aria-label],button[title]')) {
+    if (!/^view full[ -]screen$/i.test(normalize(button.getAttribute('aria-label') || button.getAttribute('title')))) continue;
+    const controls = button.parentElement;
+    if (!controls?.previousElementSibling?.matches('[itemtype~="https://schema.org/ImageObject"],[itemtype~="http://schema.org/ImageObject"]') ||
+        ownsFragment(controls) || controls.querySelector('a,figure,img,picture,p') || controls.querySelectorAll('button').length !== 1) continue;
+    if (/^view \d+ images?$/i.test(normalize(controls.textContent))) regions.push(controls);
+  }
+
+  for (const overlay of root.querySelectorAll('[class*="ui-ad" i],[class*="ad-overlay" i],[class*="ad-controls" i]')) {
+    if (!Array.from(overlay.classList).some(name => /(?:^|[-_])(?:ui[-_]ad|ad[-_](?:overlay|controls))(?:$|[-_])/i.test(name)) ||
+        overlay.closest('figure,blockquote,pre,table') || overlay.querySelector(PROTECTED_READING + ',p,figure') || ownsFragment(overlay)) continue;
+    if (normalize(overlay.textContent).length <= 300) regions.push(overlay);
+  }
+
+  for (const label of root.querySelectorAll('p,span,strong')) {
+    if (!/^share(?: this (?:article|post))?$/i.test(normalize(label.textContent))) continue;
+    const toolbar = label.parentElement;
+    if (!toolbar || toolbar === root || toolbar.closest('figure,blockquote,pre,table') || toolbar.querySelector(PROTECTED_READING) || ownsFragment(toolbar)) continue;
+    const actions = Array.from(toolbar.querySelectorAll('a[href]'));
+    if (actions.length < 2 || !actions.every(isPublisherLinkAction)) continue;
+    const text = toolbar.cloneNode(true);
+    for (const action of text.querySelectorAll('a[href],button,[role~="button"],svg')) action.remove();
+    if (normalize(text.textContent) === normalize(label.textContent)) regions.push(toolbar);
+  }
+
   for (const panel of root.querySelectorAll('[class~="cta-content"],[class~="cta-panel"],[data-component="newsletter-cta"]')) {
     if (panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
     const labels = Array.from(panel.querySelectorAll('a[href],button,[role="button"]'));
     if (labels.some(action => SUBSCRIBE_PROMPT.test(normalize(action.textContent || action.getAttribute('aria-label')))) &&
         /\b(?:newsletter|mailing list)\b/i.test(normalize(panel.textContent))) regions.push(panel);
+  }
+
+  // Signup panels can put their legal terms beside the form, or use a link to enroll.
+  for (const panel of root.querySelectorAll(':is(section,div):is([class*="cta" i],[class*="subscription" i],[class*="signup" i],[class*="sign-up" i])')) {
+    const roles = [...panel.classList].map(name => name.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase());
+    const appeal = roles.some(name => /(?:^|[-_])subscription[-_]plea(?:$|[-_])/.test(name));
+    const signup = roles.some(name => /(?:^|[-_])sign[-_]?up(?:$|[-_])/.test(name));
+    if (!appeal && !signup && !roles.some(name => /(?:^|[-_])cta(?:$|[-_])/.test(name))) continue;
+    if (panel.closest('blockquote,pre,figure,table') || panel.querySelector(PROTECTED_READING) || ownsFragment(panel)) continue;
+    const actions = Array.from(panel.querySelectorAll('a[href],button,[role~="button"]'));
+    const forms = signup ? panel.querySelectorAll('form') : [];
+    if (forms.length === 1 && forms[0].querySelector('input[type="email"]') &&
+        actions.some(action => !forms[0].contains(action) && NEWSLETTER_INVITATION.test(normalize(action.textContent))) &&
+        Array.from(panel.querySelectorAll('p')).filter(paragraph => !forms[0].contains(paragraph)).length <= 1) {
+      regions.push(panel);
+      continue;
+    }
+    const headings = panel.querySelectorAll(PANEL_HEADING);
+    if (headings.length !== 1 || !PANEL_PROMPT.test(normalize(headings[0].textContent))) continue;
+    const hasSignup = actions.some(action => /^(?:subscribe|sign[\s-]*up)$/i.test(normalize(action.textContent || action.getAttribute('aria-label'))));
+    const hasLegalTerms = actions.some(action => action.matches('a[href]') &&
+      /^(?:privacy policy|terms of (?:use|service)|information collection notice)$/i.test(normalize(action.textContent)));
+    if (hasSignup && (hasLegalTerms || appeal && !panel.querySelector('figure,img,ul,ol'))) regions.push(panel);
   }
 
   // Standalone newsletter links can open a signup form on a separate origin.
@@ -554,7 +663,8 @@ function findPublisherWidgets(root, linkedTargets) {
 
   // Taxonomy links preceding the headline are category navigation, not body references.
   const topic = headline.previousElementSibling;
-  const topicalLabel = topic && Array.from(topic.classList).some(name => /(?:^|[-_])kicker(?:$|[-_])/i.test(name));
+  const topicalLabel = topic && (topic.matches('a[href]') || Array.from(topic.classList).some(name =>
+    /(?:^|[-_])(?:kicker|topic|category|rubric)(?:$|[-_])/i.test(name.replace(/([a-z])([A-Z])/g, '$1-$2'))));
   for (const link of root.querySelectorAll('a[href]')) {
     if (compareDomOrder(link, headline) >= 0 || link.closest('p,blockquote,pre,figure,figcaption') || ownsFragment(link)) continue;
     if (link.matches('[rel~="tag"]')) { regions.push(link); continue; }
@@ -790,7 +900,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const articleOwner = element.closest('article,[role~="article"]');
   const declaredBody = selectedFlows.find(root => root.matches(DECLARED_BODY));
   const layoutRoles = ['nav', 'navigation', 'menu', 'sidebar', 'related', 'social', 'share', 'header', 'newsletter',
-    'subscribe', 'comment', 'comments'];
+    'subscribe', 'comment', 'comments', 'tags', 'tag-list'];
   const panelLabel = /(?:^|[\s_-])(?:widget|banner|rail|box|cta|panel|prompt|promotion|signup)(?:$|[\s_-])/;
   const strongAdRole = node => {
     if (!batch) return shouldSkipStronglyExcluded(node, readingRoots);
@@ -852,9 +962,10 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const illustrationAside = selectedIllustration ? element.closest('aside,[role~="complementary"]') : null;
   const selectedInline = readingRoots.some(root => root.matches('p,span,div') &&
     !root.querySelector('article,section,p,table,ul,ol,figure,form') && (root === element || root.contains(element)));
+  const equationFallback = selectedMedia || readingOwned ? deferredEquationLayer(element) : null;
   for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
     const ancestorStyle = safeGetComputedStyle(win, ancestor);
-    if (ancestorStyle?.display === 'none') return true;
+    if (ancestorStyle?.display === 'none' && ancestor !== equationFallback) return true;
     if (['data-module', 'data-component', 'data-type'].some(attribute =>
       ['ad', 'advertisement'].includes((ancestor.getAttribute(attribute) || '').toLowerCase()))) return true;
   }
@@ -919,15 +1030,13 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const textLower = text.toLowerCase();
   const textTrimmed = text.trim();
   
-  // Email input = likely newsletter (skip for semantic containers like article/main)
-  if (!isSemanticContainer && element.querySelector && element.querySelector('input[type="email"]')) {
+  // An embedded signup does not own prose outside its form.
+  if (!isSemanticContainer && element.querySelector('input[type="email"]')) {
     const hasNewsletterText = textLower.includes('newsletter') || 
                              textLower.includes('subscribe') ||
                              textLower.includes('signup');
-    if (hasNewsletterText) return true;
-    
     const isInNavArea = safeClosest(element, 'nav, aside, .sidebar, footer, header') !== null;
-    if (isInNavArea) return true;
+    if (isInNavArea || (hasNewsletterText && substantialProse(element).length < 2)) return true;
   }
   
   // Ad-related classes
@@ -1076,7 +1185,8 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
           const articleWrapper = parent.childElementCount === 1 && parent.firstElementChild === articleOwner &&
             (articleOwner.querySelector('h1') || selectedFlows.some(root =>
               root.querySelectorAll('p').length >= 4 && root.textContent.trim().length >= 450));
-          if (bodyWrapper || articleWrapper) return false;
+          const ownsReadingFlow = !parent.closest(PROSE_BOUNDARY) && ownsPublicationFlow(parent, readingRoots, batch);
+          if (bodyWrapper || articleWrapper || ownsReadingFlow) return false;
         }
         const wrapsSelectedFlow = layoutRoles.includes(excluded) && !hasExactRole(parent, excluded) &&
           !panelLabel.test(parentClass + ' ' + parentId) &&

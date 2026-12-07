@@ -4,12 +4,12 @@
 
 import { createDebugInfo } from './debug.js';
 import { waitForContentLoad } from './spa.js';
-import { extractMetadata, findArticleTitleElement } from './metadata.js';
-import { findMainContent } from './discover.js';
-import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, hasSourceReadingMedia } from './images.js';
+import { extractMetadata, findArticleTitleElement, findRepeatedMastheadMetadata } from './metadata.js';
+import { findAttachedAbstract, findMainContent, findSeparatedArticleBody } from './discover.js';
+import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, findMetadataLeadImage, getImageCaption, hasSourceReadingMedia, matchesMetadataImage } from './images.js';
 import { isPublisherLinkAction, isSourceExcluded, readArticleMetadataText, readSourceFragmentIds } from './dom-utils.js';
 import { extractStandfirst } from './standfirst.js';
-import { collectCandidateElements, collectExplicitFlowRoots, filterCandidateElements, sortElementsInDomOrder, parseElements } from './parse.js';
+import { collectCandidateElements, collectExplicitFlowRoots, createImageItem, filterCandidateElements, sortElementsInDomOrder, parseElements } from './parse.js';
 import { captureReadingGraphics } from './graphics.js';
 import { resolveContentSelection, isSelectedContentExcluded, findSelectedTextElement, selectorValues } from './selectors.js';
 import { findPublisherFormRegions, isExcluded } from './filters.js';
@@ -95,9 +95,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       }
     }
     const mainTitleText = normalizeHeadingForDedup(metadata.title);
+    const masthead = findRepeatedMastheadMetadata(titleElement, metadata);
     
     const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
-    const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || findMainContent(win, doc, (el) =>
+    const separatedBody = selection || socialRoot ? null : findSeparatedArticleBody(titleElement, win);
+    const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || separatedBody?.article || findMainContent(win, doc, (el) =>
       isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
     const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
 
@@ -122,7 +124,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       const fragmentControls = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('a[href*="#"]')).filter(isPublisherLinkAction));
       const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions)
         .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), bodyRoots.flatMap(findReplicatedCarouselSlides),
-          recommendationRegions, sourceContents, publisherIgnores, fragmentControls);
+          recommendationRegions, sourceContents, publisherIgnores, fragmentControls, masthead.elements);
       const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : undefined;
       /** @type {ExtractionState} */
       const state = {
@@ -165,15 +167,29 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         : sortedElements;
       const content = parseElements(win, readingElements, state, constants, baseUrl);
       const hasReadingContent = content.some(item => !['heading', 'separator'].includes(item.type));
-      if (hasReadingContent && !selection && !content.some(item => item.type === 'image') && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
-        const image = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
-        if (image) content.unshift({ type: 'image', ...image, isFeatured: true });
+      if (hasReadingContent && !selection) {
+        const metadataImage = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
+        const images = content.filter(item => item.type === 'image');
+        if (metadataImage && !images.some(image => matchesMetadataImage(image.src, metadataImage.src, baseUrl))) {
+          const lead = findMetadataLeadImage(win, titleElement, mainContent, metadataImage, constants.LOGO_PATTERNS);
+          const image = lead && !isSourceExcluded(lead, state.selectionExclusions) ? createImageItem(win, lead, state, constants, baseUrl) : null;
+          if (image) {
+            const caption = getImageCaption(lead, state.captionOwners, state.selectionExclusions);
+            content.unshift({ ...image, caption, isFeatured: true });
+          } else if (!images.length && !hasSourceReadingMedia(readingRoots, constants.LOGO_PATTERNS)) {
+            content.unshift({ type: 'image', ...metadataImage, isFeatured: true });
+          }
+        }
       }
       const language = getDocumentLanguageTag(mainContent.closest('[lang]')?.getAttribute('lang'));
       return { content, hasReadingContent, bodyTitle, language };
     };
 
-    let attempt = primaryRoot ? await extractReadingRoots(selection?.matched ? selection.roots : [primaryRoot]) : null;
+    const abstractRoot = !selection && findAttachedAbstract(primaryRoot, titleElement);
+    const primaryRoots = selection?.matched ? selection.roots : separatedBody
+      ? [...new Set([primaryRoot, separatedBody.proseRoot, separatedBody.headlineArticle])] : [primaryRoot];
+    if (abstractRoot && !primaryRoots.some(root => root.contains(abstractRoot))) primaryRoots.push(abstractRoot);
+    let attempt = primaryRoot ? await extractReadingRoots(primaryRoots) : null;
     if (selectorRecovered && !attempt?.content.some(hasArticleBodyContent)) attempt = null;
     if (selection?.roots.length && selection.roots.every(root =>
       !isSelectedContentExcluded(root, selection.exclusions) && isMediaOnlySelectionRoot(root))) {
@@ -194,9 +210,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
     }
     requireRequestedPage();
     const content = attempt?.hasReadingContent ? attempt.content : [];
+    const emittedHeadingIds = new Set(content.filter(item => item.type === 'heading')
+      .flatMap(item => [item.id, ...(item.sourceFragmentIds || [])]));
     const titleFragmentIds = content.length && metadata.title ? [...new Set(
       [titleElement, attempt?.bodyTitle].flatMap(element => readTitleFragmentIds(element, mainTitleText, selection?.exclusions))
-    )] : [];
+    )].filter(id => !emittedHeadingIds.has(id)) : [];
 
     // Final content types count
     if (debugInfo) {
@@ -212,6 +230,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       title: metadata.title,
       ...(titleFragmentIds.length ? { titleFragmentIds } : {}),
       author: metadata.author,
+      ...(masthead.authorUrl ? { authorUrl: masthead.authorUrl } : {}),
       publishDate: metadata.publishDate,
       detectedLanguage: attempt?.language === 'und' ? undefined : attempt?.language,
       ...(selection ? { selectorMatched: content.length > 0 } : {}),

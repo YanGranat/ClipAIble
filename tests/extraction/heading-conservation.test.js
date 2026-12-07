@@ -144,7 +144,26 @@ describe('Heading source positions', () => {
   });
 
   it('uses DOM order before deciding whether an automatic body H1 is initial', async () => {
-    const win = page(`${prose}<h1 id="body-title">${title}</h1>${prose}`);
-    expect(headings((await runExtraction(win.location.href)).content)).toEqual([{ id: 'body-title', text: title, level: 1, format: 'text' }]);
+    const win = page(`${prose}<h1 id="body-title">${title}</h1>${prose}<p>See <a href="#body-title">this section</a>.</p>`);
+    const result = await runExtraction(win.location.href);
+    expect(headings(result.content)).toEqual([{ id: 'body-title', text: title, level: 1, format: 'text' }]);
+    expect(result.titleFragmentIds).toBeUndefined();
+  });
+
+  it('moves an automatic headline past a formatted publisher link without removing the link', async () => {
+    const win = page(`<div><span class="section-label"><a href="/features"><strong>Features</strong></a></span></div>` +
+      `<div><h1 id="cover">${title}</h1></div>${prose}`);
+    const result = await runExtraction(win.location.href);
+    expect(headings(result.content)).toEqual([]);
+    expect(result.titleFragmentIds).toEqual(['cover']);
+    expect(JSON.stringify(result.content)).toContain('https://example.org/features');
+  });
+
+  it('honors the declared article title after a lead and preserves a later equal section heading', async () => {
+    const win = page(`${prose}<div><h1 id="document-title">${title}</h1></div>${prose}<h1 id="comparison">${title}</h1>`);
+    win.document.head.insertAdjacentHTML('beforeend', `<meta property="og:type" content="article"><meta property="og:title" content="${title}">`);
+    const result = await runExtraction(win.location.href);
+    expect(headings(result.content)).toEqual([{ id: 'comparison', text: title, level: 1, format: 'text' }]);
+    expect(result.titleFragmentIds).toEqual(['document-title']);
   });
 });

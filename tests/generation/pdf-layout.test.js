@@ -64,13 +64,15 @@ describe('Final PDF print layout', () => {
     const { doc, prepare } = page('<p>Opening observation.</p><p id="end">Closing observation.</p>');
     const article = doc.querySelector('article');
     Object.defineProperty(article, 'scrollHeight', { value: PDF_MAX_SINGLE_PAGE_INCHES * 96 * 2 });
+    const setStyle = vi.spyOn(doc.documentElement.style, 'setProperty');
     const layout = await prepare();
     expect(layout).toMatchObject({ pageMode: 'single', contentHeight: expect.any(Number) });
     expect(layout.contentHeight).toBeLessThanOrEqual(PDF_MAX_SINGLE_PAGE_INCHES * 96);
     expect(layout.paperWidth).toBeCloseTo(8.27 / 2, 1);
-    expect(layout.printScale).toBeCloseTo(0.5, 1);
-    const sourceHeight = Math.ceil(article.getBoundingClientRect().top + article.scrollHeight) + 1;
-    expect(layout.contentHeight).toBe(Math.ceil(sourceHeight * layout.printScale));
+    const zoom = Number(setStyle.mock.calls.find(([name]) => name === 'zoom')?.[1]);
+    expect(zoom).toBeCloseTo(0.5, 1);
+    expect(layout.paperWidth).toBeCloseTo(8.27 * zoom, 8);
+    expect(layout.contentHeight).toBe(Math.ceil(article.getBoundingClientRect().top + article.scrollHeight * zoom) + 1);
     expect(doc.documentElement.dataset.pdfPageMode).toBe('single');
     expect(doc.getElementById('end').textContent).toBe('Closing observation.');
   });
@@ -82,9 +84,9 @@ describe('Final PDF print layout', () => {
     const layout = await prepare();
     expect(layout.pageMode).toBe('single');
     expect(layout.contentHeight).toBeLessThanOrEqual(PDF_MAX_SINGLE_PAGE_INCHES * 96);
-    expect(layout.printScale).toBe(0.1);
     const zoom = setStyle.mock.calls.find(([name]) => name === 'zoom')?.[1];
-    expect(Number(zoom)).toBeCloseTo(0.5, 1);
+    expect(Number(zoom)).toBeCloseTo(0.05, 2);
+    expect(layout.paperWidth).toBeCloseTo(8.27 * Number(zoom), 8);
   });
 
   it('allows long quotations to start on the current page while keeping short quotations together', async () => {

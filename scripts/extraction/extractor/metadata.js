@@ -2,8 +2,8 @@
 // Metadata extraction functions for extraction
 // Extracts title, author, and publication date from page
 
-import { cleanHeadingText } from './text-utils.js';
-import { readArticleMetadataText, safeGetComputedStyle } from './dom-utils.js';
+import { cleanHeadingText, looksLikeDate } from './text-utils.js';
+import { INTERFACE_REGIONS, readArticleMetadataText, safeGetComputedStyle } from './dom-utils.js';
 import { isDocumentHeadline } from './reading-context.js';
 import { decodeEntities } from '../../utils/html/tokenizer.js';
 
@@ -146,7 +146,7 @@ function readDateElement(element) {
 }
 
 /** Read publication metadata from the structured record owned by this page. */
-export function readStructuredArticleMetadata(doc, baseUrl) {
+export function readStructuredArticleMetadata(doc, baseUrl, headline = findArticleTitleElement(doc)) {
   const records = [];
   for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
     try {
@@ -229,7 +229,7 @@ export function readStructuredArticleMetadata(doc, baseUrl) {
       if (subject && typeof subject === 'object') inlineSubjects.add(subject);
     }
   }
-  const title = (readArticleMetadataText(doc.querySelector('article h1,main h1,h1')) || doc.title || '').replace(/\s+/g, ' ').trim();
+  const title = ((headline ? readArticleMetadataText(headline) : doc.title) || '').replace(/\s+/g, ' ').trim();
   const candidates = [];
   const seenIds = new Set();
   for (const source of records) {
@@ -280,8 +280,8 @@ export function readStructuredArticleMetadata(doc, baseUrl) {
   return { author: names.join(', '), publishDate: typeof article.datePublished === 'string' ? parseDateToISO(article.datePublished) || '' : '' };
 }
 
-/** Exclude non-rendered author candidates without treating ARIA exposure as visibility. */
-function isAuthorCandidateDisplayed(element) {
+/** Ignore non-rendered metadata without treating ARIA exposure as visibility. */
+function isMetadataCandidateDisplayed(element) {
   for (let node = element; node; node = node.parentElement) {
     const style = safeGetComputedStyle(element.ownerDocument.defaultView, node);
     if (style?.display === 'none' || (!style && node.hasAttribute('hidden'))) return false;
@@ -290,7 +290,7 @@ function isAuthorCandidateDisplayed(element) {
 }
 
 function isArticleAuthorCandidate(element) {
-  if (!isAuthorCandidateDisplayed(element) || element.closest('figure, figcaption')) return false;
+  if (!isMetadataCandidateDisplayed(element) || element.closest('figure, figcaption')) return false;
   for (let node = element; node; node = node.parentElement) {
     const types = (node.getAttribute('itemtype') || '').split(/\s+/);
     if (types.some(type => /^https?:\/\/schema\.org\/(ImageObject|VideoObject|AudioObject)\/?$/.test(type))) return false;
@@ -389,7 +389,7 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
     author: '',
     publishDate: ''
   };
-  const structured = readStructuredArticleMetadata(doc, baseUrl);
+  const structured = readStructuredArticleMetadata(doc, baseUrl, titleElement);
   metadata.author = readHeadlineByline(titleElement, baseUrl);
   
   // Author extraction
@@ -463,9 +463,79 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
 
 /** Return the source heading used to populate the document title. */
 export function findArticleTitleElement(doc) {
+  const isCandidate = heading => !heading.closest(INTERFACE_REGIONS + ',aside,form,figure,blockquote,[role~="complementary"]') &&
+    isMetadataCandidateDisplayed(heading) && isValidArticleTitle(heading);
+  const matchedHeadline = Array.from(doc.querySelectorAll('h1,h2,h3,h4,h5,h6'))
+    .find(heading => isDocumentHeadline(heading) && isCandidate(heading));
+  if (matchedHeadline) return matchedHeadline;
+
   for (const selector of ['article h1', 'main h1', 'h1']) {
-    const heading = doc.querySelector(selector);
-    if (heading && isValidArticleTitle(heading)) return heading;
+    const heading = Array.from(doc.querySelectorAll(selector)).find(isCandidate);
+    if (heading) return heading;
   }
   return null;
+}
+
+/** A rendered article masthead can repeat metadata already used by the export. */
+export function findRepeatedMastheadMetadata(headline, { author, publishDate }) {
+  if (!headline || !isDocumentHeadline(headline)) return { elements: [], authorUrl: '' };
+  const articleHeader = /(?:^|[-_])(?:article|post|entry)[-_]+(?:header|masthead)(?:$|[-_])/i;
+  const ignored = 'figure,figcaption,aside,blockquote,pre,table,ol,ul,form,nav,footer';
+  const anchors = '[id]:not([id=""]),a[name]:not([name=""])';
+  const readingTime = /^(?:\d+\s*(?:min(?:ute)?s?\.?\s+(?:to\s+)?read|min(?:ute)?s?\.?\s+(?:de lectura|de lecture)|мин(?:ут[аы]?)?\.?\s+(?:на\s+)?чтени[яе])|reading time\s*:?\s*\d+\s*min(?:ute)?s?)$/iu;
+  const ageLabel = /^this (?:article|post) is (?:more than |over )?\d+\s+(?:days?|weeks?|months?|years?) old\.?$/i;
+  const isDerivedLabel = text => readingTime.test(text) || Boolean(publishDate && ageLabel.test(text));
+  const candidates = new Set();
+  for (const direction of ['previousElementSibling','nextElementSibling']) {
+    for (let sibling = headline[direction]; sibling; sibling = sibling[direction]) {
+      if (!isDerivedLabel(readArticleMetadataText(sibling))) break;
+      candidates.add(sibling);
+    }
+  }
+  const readingLandmark = 'article,main,body,[role~="article"],[role~="main"],[itemprop~="articleBody"]';
+  for (let parent = headline.parentElement, depth = 0; parent && !parent.matches(readingLandmark); parent = parent.parentElement, depth++) {
+    const declaredHeader = parent.matches('header') || Array.from(parent.classList).some(name =>
+      articleHeader.test(name.replace(/([a-z])([A-Z])/g, '$1-$2')));
+    if (!declaredHeader && depth < 2 && !parent.querySelector(readingLandmark + ',section,figure,h2,h3,h4,h5,h6')) {
+      for (const label of parent.querySelectorAll('p,span')) {
+        if (isDerivedLabel(readArticleMetadataText(label))) candidates.add(label);
+      }
+    }
+    if (!declaredHeader) continue;
+    for (const node of parent.querySelectorAll('time,p,span,div,a[href],[itemprop~="author"]')) candidates.add(node);
+  }
+
+  const normalize = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const authorKey = normalize(author || '');
+  const elements = [];
+  const bylines = [];
+  for (const node of candidates) {
+    if (node.contains(headline) || headline.contains(node) || node.closest(ignored) || node.matches(anchors) ||
+        node.querySelector(`${anchors},${ignored},img,video,picture,iframe,h1,h2,h3,h4,h5,h6`) || !isMetadataCandidateDisplayed(node)) continue;
+    const text = readArticleMetadataText(node);
+    const links = node.matches('a[href]') ? [node] : Array.from(node.querySelectorAll('a[href]'));
+    if (!links.length && (isDerivedLabel(text) || (publishDate && looksLikeDate(text) && parseDateToISO(text) === publishDate))) {
+      elements.push(node);
+      continue;
+    }
+    if (!authorKey || normalize(text.replace(/^by\s+/i, '')) !== authorKey) continue;
+    const hasByline = /^by\s+/i.test(text) || node.matches('[itemprop~="author"],.author,.byline,.meta-author');
+    if (!links.length) {
+      if (hasByline) elements.push(node);
+      continue;
+    }
+    if (links.length !== 1 || normalize(readArticleMetadataText(links[0]).replace(/^by\s+/i, '')) !== authorKey) continue;
+    try {
+      const url = new URL(links[0].getAttribute('href'), node.baseURI);
+      const page = new URL(node.ownerDocument.URL);
+      const authorProfile = links[0].matches('[rel~="author"],[itemprop~="author"]') ||
+        /\/(?:authors?|contributors?|people|person|staff)\/[^/]+/i.test(url.pathname);
+      if (!hasByline && !authorProfile) continue;
+      if (/^https?:$/.test(url.protocol) && !url.username && !url.password &&
+          (url.origin !== page.origin || url.pathname !== page.pathname || url.search !== page.search)) bylines.push({ node, href: url.href });
+    } catch (_) { }
+  }
+  const links = new Set(bylines.map(byline => byline.href));
+  if (links.size === 1) elements.push(...bylines.map(byline => byline.node));
+  return { elements, authorUrl: links.size === 1 ? bylines[0].href : '' };
 }

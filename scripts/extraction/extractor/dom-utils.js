@@ -3,7 +3,7 @@
 // URL handling, DOM order comparison, computed style helpers
 
 /** Regions that own interface text independently of the surrounding article. */
-export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
+export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[role~="slider"],[role~="scrollbar"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
 export const MATHJAX_COMMON_HTML = '.mjx-chtml';
 
 /** An emoji image represents text in the sentence that owns it. */
@@ -85,14 +85,24 @@ export function isPublisherLinkAction(element) {
       const destination = findDestination(rawFragment) || (fragment !== rawFragment ? findDestination(fragment) : null);
       if (destination === doc.body || destination === doc.documentElement || (!destination && /^top$/i.test(fragment))) return true;
     }
-    if (link.closest('[data-preferred-source]') &&
-        ['google.com', 'www.google.com'].includes(target.hostname) && target.pathname === '/preferences/source') return true;
+    if (['google.com', 'www.google.com'].includes(target.hostname) && target.pathname === '/preferences/source') {
+      if (link.closest('[data-preferred-source]')) return true;
+      const normalizeHost = hostname => hostname.toLowerCase().replace(/^www\./, '');
+      const source = target.searchParams.get('q');
+      const actionLabel = /^(?:add (?:us|[^.!?]{1,64}) (?:on|to) Google|(?:follow|prefer) [^.!?]{1,64} on Google)\b/i;
+      const labels = [link.getAttribute('aria-label'), link.textContent,
+        ...Array.from(link.querySelectorAll('span,strong,em'), node => node.textContent)];
+      if (!isEmbedded && (!link.closest('p') || onlyLink) && source &&
+          normalizeHost(source) === normalizeHost(new URL(doc.URL).hostname) &&
+          labels.some(label => actionLabel.test(label?.trim().replace(/\s+/g, ' ') || ''))) return true;
+    }
     const standalone = !link.closest(readingContext);
     const emailShare = standalone && target.protocol === 'mailto:' && !target.pathname &&
       target.searchParams.has('subject') && target.searchParams.has('body');
     const reuseAction = standalone && !link.matches('[rel~="license"]') &&
       /(?:^|[-_\s])syndication(?:$|[-_\s])/i.test(link.getAttribute('data-link-name') || '');
-    const marked = emailShare || reuseAction || link.hasAttribute('data-social-service') ||
+    const labeledShare = standalone && /^(?:share (?:on|via|by))\s+\S/i.test(link.getAttribute('aria-label')?.trim() || '');
+    const marked = emailShare || reuseAction || labeledShare || link.hasAttribute('data-social-service') ||
       /(?:^|\/)(?:share|sharer|shareArticle|intent)(?:[./]|$)/i.test(target.pathname);
     if (!marked || link.querySelector('figure,p,blockquote')) return false;
     const urls = [doc.URL, doc.querySelector('link[rel="canonical"]')?.getAttribute('href')]
@@ -332,6 +342,23 @@ function isHiddenMathSource(source, style) {
   return source.matches('span') && source.firstElementChild?.localName === 'math' &&
     (style?.display === 'none' || /** @type {HTMLElement} */ (source).style.display === 'none' ||
       source.hasAttribute('hidden') || isClippedAccessibilityText(source, style));
+}
+
+/** Read the fallback of an equation which has no rendered MathML or MathJax output. */
+export function readDeferredEquation(element) {
+  const imageInput = element?.matches('img[role~="math"][data-src],img[role~="math"][data-lazy-src]');
+  const source = imageInput ? element.parentElement?.parentElement?.querySelector(':scope > script[type^="math/tex"]') : element;
+  if (!source?.matches('script[type="math/tex"],script[type^="math/tex;"]')) return null;
+  const equation = source.parentElement;
+  const tex = source.textContent.trim();
+  if (!tex || equation.closest('[hidden],[inert],[aria-hidden="true"],pre,code,template') ||
+      equation.querySelector('math,mjx-container,.MathJax,.katex')) return null;
+  const images = equation.querySelectorAll(':scope > * > img[role~="math"]');
+  if (images.length !== 1) return null;
+  const image = images[0];
+  if ((imageInput && image !== element) || !image.matches('[data-src],[data-lazy-src]') ||
+      safeGetComputedStyle(equation.ownerDocument.defaultView, image.parentElement)?.display !== 'none') return null;
+  return { image, tex, display: /;\s*mode\s*=\s*display\b/i.test(source.getAttribute('type')) };
 }
 
 /** A clipped, copy-excluded hint can accompany a visible external link label. */
