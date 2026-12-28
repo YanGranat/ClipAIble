@@ -22,7 +22,7 @@ const sourceFiles = [
   'create-production-archive.js', 'jsconfig.json', 'jsconfig.node.json', 'vitest.config.js', 'THIRD_PARTY_NOTICES.txt'
 ];
 const sourceDirectories = [...runtimeDirectories, 'src', 'tests', 'docs', 'third_party/sources'];
-const buildOnlyFiles = new Set(['scripts/apply-extraction-build.js', 'scripts/extraction/extractor/builder.js']);
+const buildOnlyFiles = new Set(['scripts/apply-extraction-build.js', 'scripts/extraction/extractor/builder.js', 'lib/temml/temml.d.mts']);
 const buildOnlyDirectories = ['scripts/extraction/extractor/', 'scripts/extraction/patterns/', 'scripts/extraction/constants/'];
 const localDirectories = new Set([
   '.git', '.codex', '.claude', '.cursor', '.agent', '.vscode', '.idea', 'node_modules',

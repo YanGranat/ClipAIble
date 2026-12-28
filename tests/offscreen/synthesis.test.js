@@ -104,6 +104,18 @@ describe('Piper synthesis', () => {
     expect(options.state.setLastUsedVoiceId).toHaveBeenCalledWith('en_US-hfc_female-medium');
   });
 
+  it('does not switch to English on a failed phoneme fallback in another language', async () => {
+    const failure = new Error('indices element out of data bounds');
+    const predict = vi.fn().mockRejectedValue(failure);
+    const downloadWithWorker = vi.fn().mockRejectedValue(new Error('Offline'));
+    await expect(synthesizeText({
+      ...params('Sample sentence.', predict), voiceId: 'ru_RU-dmitri-medium', langCode: 'ru',
+      getStoredWithWorker: async () => [], downloadWithWorker
+    })).rejects.toBe(failure);
+    expect(downloadWithWorker).toHaveBeenCalledExactlyOnceWith('ru_RU-denis-medium');
+    expect(predict).toHaveBeenCalledOnce();
+  });
+
   it('repairs a damaged cached voice and retries the same text and voice once', async () => {
     const damaged = Object.assign(new Error('Cached model is invalid'), { code: 'PIPER_MODEL_CACHE_INVALID' });
     const wav = audio();

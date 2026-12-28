@@ -1,5 +1,7 @@
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 import { downloadBlob } from '../api/blob-download.js';
+import { setupOffscreenDocumentUnlocked, withOffscreenDocumentLock } from '../api/offscreen-document.js';
+import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
 // @ts-check
 // Markdown generation module for ClipAIble extension
 
@@ -23,6 +25,23 @@ import { collateLine, isRightToLeftText } from '../offscreen/pdf/core/text-colla
 // Limited to prevent unbounded growth
 const l10nCache = new Map();
 const MAX_L10N_CACHE_SIZE = 20; // Maximum cache entries
+
+async function copyMarkdown(text, runId) {
+  try {
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    await withOffscreenDocumentLock(async () => {
+      await setupOffscreenDocumentUnlocked();
+      if (isCancelled(runId)) return;
+      const result = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'COPY_MARKDOWN', data: { text } });
+      if (!result?.success) throw new Error('Clipboard write failed');
+    });
+  } catch {
+    throw Object.assign(new Error('Clipboard write failed'), { translationKey: 'copyFailed' });
+  }
+}
 
 /**
  * Get localization strings with caching
@@ -119,6 +138,14 @@ export async function generateMarkdown(data, updateState) {
   log('Headings collected for TOC', { count: headings.length });
   
   let markdown = '';
+  const cleanedAuthor = cleanAuthor(author);
+  if (data.copy === 'obsidian') {
+    // JSON strings are valid YAML scalars, even with quotes, colons or line breaks.
+    const fields = { author: cleanedAuthor, date: publishDate, source: localDocumentName(sourceUrl) ?? sourceUrl };
+    const properties = Object.entries(fields).filter(([, value]) => value)
+      .map(([key, value]) => key + ': ' + JSON.stringify(value));
+    if (properties.length) markdown = '---\n' + properties.join('\n') + '\n---\n\n';
+  }
   
   // Add title
   if (title) {
@@ -162,13 +189,12 @@ export async function generateMarkdown(data, updateState) {
   const contentsLabel = l10n.contents || 'Contents';
   
   // Format ISO date to readable format before translation
-  let translatedDate = formatDateForDisplay(publishDate, langCode) || publishDate;
+  const translatedDate = formatDateForDisplay(publishDate, langCode) || publishDate;
   
   
   const metaItems = [];
   // Only show author if it exists and is not empty/anonymous
   // Use centralized validator to check all language variants
-  const cleanedAuthor = cleanAuthor(author);
   if (cleanedAuthor) {
     const byline = data.authorUrl ? htmlToMarkdown(documentByline(cleanedAuthor, data.authorUrl), sourceUrl) : cleanedAuthor;
     metaItems.push(`**${authorLabel}:** ${byline}`);
@@ -188,7 +214,8 @@ export async function generateMarkdown(data, updateState) {
     if (displaySource) metaItems.push(`**${sourceLabel}:** ${displaySource}`);
   }
   
-  if (metaItems.length > 0) {
+  const showMetadata = data.copy !== 'obsidian' && metaItems.length > 0;
+  if (showMetadata) {
     markdown += metaItems.join('  \n') + '\n\n';
   }
   
@@ -217,7 +244,7 @@ export async function generateMarkdown(data, updateState) {
     });
     
     markdown += `## ${contentsLabel}\n\n${tocMarkdown}\n---\n\n`;
-  } else if (metaItems.length > 0 && !generateAbstract) {
+  } else if (showMetadata && !generateAbstract) {
     markdown += '---\n\n';
   }
   
@@ -231,6 +258,12 @@ export async function generateMarkdown(data, updateState) {
   markdown = blocks.filter(Boolean).join('\n\n') + '\n';
 
   log('Markdown generated', { length: markdown.length });
+
+  if (data.copy) {
+    if (isCancelled(data.processingRunId)) throw new Error('Processing cancelled');
+    await copyMarkdown(markdown, data.processingRunId);
+    return markdown;
+  }
   
   if (updateState) updateState({ ...formatStatusUpdate('statusSavingFile', await getUILanguage()), progress: 95 });
   
@@ -263,7 +296,7 @@ export async function generateMarkdown(data, updateState) {
   if (urlApi && urlApi.createObjectURL) {
     const objectUrl = urlApi.createObjectURL(blob);
     try {
-      // Check again before actual download
+      const saveAs = await shouldPromptForDownload();
       if (isCancelled(data.processingRunId)) {
         log('Processing cancelled, skipping Markdown download');
         throw new Error(tSync('statusCancelled', await getUILanguage()));
@@ -271,8 +304,8 @@ export async function generateMarkdown(data, updateState) {
       
       await chrome.downloads.download({
         url: objectUrl,
-        filename: filename,
-        saveAs: true
+        filename,
+        saveAs
       });
       log('Downloading Markdown file', { filename, length: markdown.length });
     } finally {

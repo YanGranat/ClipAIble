@@ -118,7 +118,7 @@ describe('Portable semantic math representation', () => {
       '<span class="mjx-chtml"><span class="mjx-math" aria-label="v_3"><span class="mjx-msub" style="display:block">v3</span></span></span>' +
       ' and <span aria-label="ordinary annotation">recorded</span>.</p>');
     const actual = serializeReadingHtml(dom.window.document.querySelector('p'));
-    expect(actual).toContain('Measured  $v_3$  and');
+    expect(actual).toContain('Measured <span class="math-tex">$v_3$</span> and');
     expect(actual).not.toMatch(/v3|<br/);
     expect(actual).toContain('>recorded</span>.');
   });

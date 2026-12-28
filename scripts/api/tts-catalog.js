@@ -1,6 +1,7 @@
 // @ts-check
 import { SUPERTONIC_DEFAULT_VOICE } from './supertonic-config.js';
 
+export const DEFAULT_AUDIO_PROVIDER = 'offline';
 export const OPENAI_TTS_MODEL = 'gpt-realtime-2.1-mini';
 export const DEFAULT_OPENAI_TTS_VOICE = 'marin';
 export const OPENAI_TTS_VOICES = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse', 'marin', 'cedar'];
@@ -211,7 +212,7 @@ export function getDefaultTtsVoice(provider, qwenModel = DEFAULT_QWEN_TTS_MODEL)
   if (provider === 'google') return DEFAULT_GOOGLE_TTS_VOICE;
   if (provider === 'openrouter') return DEFAULT_OPENROUTER_TTS_VOICE;
   if (provider === 'respeecher') return 'samantha';
-  if (provider === 'offline') return 'en_US-lessac-medium';
+  if (provider === 'offline') return 'auto';
   return DEFAULT_OPENAI_TTS_VOICE;
 }
 

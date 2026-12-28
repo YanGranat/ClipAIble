@@ -1,5 +1,6 @@
 import { fb2ListParagraphs } from './fb2-list.js';
 import { downloadBlob } from '../api/blob-download.js';
+import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 // @ts-check
 // FB2 (FictionBook 2) generation module for ClipAIble extension
@@ -208,7 +209,7 @@ ${generateBinaries(images)}
   if (urlApi && urlApi.createObjectURL) {
     const objectUrl = urlApi.createObjectURL(blob);
     try {
-      // Check again before actual download
+      const saveAs = await shouldPromptForDownload();
       if (isCancelled(data.processingRunId)) {
         log('Processing cancelled, skipping FB2 download');
         throw new Error(tSync('statusCancelled', await getUILanguage()));
@@ -216,8 +217,8 @@ ${generateBinaries(images)}
       
       await chrome.downloads.download({
         url: objectUrl,
-        filename: filename,
-        saveAs: true
+        filename,
+        saveAs
       });
     } finally {
       urlApi.revokeObjectURL(objectUrl);

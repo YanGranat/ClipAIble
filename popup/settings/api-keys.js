@@ -7,7 +7,18 @@ import { t, tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
 import { logError } from '../../scripts/utils/logging.js';
 import { formatModelLabel as formatCatalogModelLabel } from '../../scripts/utils/model-catalog.js';
 import { isApiKeyToken } from '../utils/api-key-validation.js';
-import { getProviderKeyStorageKey } from '../utils/settings-helpers.js';
+import { getProviderKeyStorageKey, readApiKeyDraft } from '../utils/settings-helpers.js';
+
+export function updateGenerationKeyHint(elements, language) {
+  const { generationKeyHint: hint, apiKey: input, apiProviderSelect } = elements;
+  if (!hint || !input || !apiProviderSelect) return;
+  const provider = apiProviderSelect.value;
+  const missing = input.dataset.provider === provider && !readApiKeyDraft(input);
+  hint.hidden = !missing;
+  hint.textContent = missing
+    ? tSync('generationKeyRequired', language, { provider: tSync(provider, language) })
+    : '';
+}
 
 /**
  * Initialize API keys module
@@ -42,6 +53,7 @@ export function initApiKeys(deps) {
     const uiLang = await getUILanguage();
     if (elements.apiProviderSelect.value !== provider) return;
     const locale = UI_LOCALES[uiLang] || UI_LOCALES.en;
+    updateGenerationKeyHint(elements, uiLang);
     
     let labelKey, placeholderKey, placeholderText;
     

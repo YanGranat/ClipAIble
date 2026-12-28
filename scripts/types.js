@@ -267,6 +267,7 @@
 
 /**
  * @typedef {Object} ExtractionResult
+ * @property {Array<ExtractionResult & {sourceUrl: string}>} [chapters] - Ordered articles in an EPUB collection
  * @property {string} title - Extracted title
  * @property {string[]} [titleFragmentIds] - Original fragment identifiers owned by the rendered title
  * @property {string} [author] - Extracted author
@@ -281,6 +282,8 @@
 
 /**
  * @typedef {Object} GenerationData
+ * @property {ExtractionResult['chapters']} [chapters] - Independently extracted EPUB chapters
+ * @property {'markdown'|'obsidian'} [copy] - Clipboard destination for Markdown
  * @property {string} [processingRunId] - Captured document operation identity
  * @property {AIRequestOptions} [aiRequestOptions] - Captured AI operation options
  * @property {AIProvider} [provider] - Selected article provider
@@ -668,7 +671,7 @@
  * @property {string} [stylePreset] - PDF style preset
  */
 
-/** @typedef {GenerationData & PdfStyleOptions} ExtendedGenerationData */
+/** @typedef {GenerationData & PdfStyleOptions & { syntheticTitle?: boolean }} ExtendedGenerationData */
 
 /**
  * @typedef {ProcessingState & {outputFormat?: string}} ExtendedProcessingState
@@ -716,6 +719,9 @@
 
 /**
  * @typedef {Object} ProcessingData
+ * @property {Array<{id: number, url: string}>} [articleTabs] - Selected web pages captured at the time of the command
+ * @property {string} [selectionText] - Plain text captured by the selection command
+ * @property {'markdown'|'obsidian'} [copy] - Clipboard destination for Markdown
  * @property {import('./settings/prompt-catalog.js').PromptOverrides} [promptOverrides] - Captured task prompt overrides
  * @property {string|null} [audioPreparationPrompt] - Custom narration prompt captured at admission
  * @property {string} [processingRunId] - Processing run identity
@@ -1169,10 +1175,14 @@
  */
 
 /**
+ * @typedef {Pick<ProcessingData, 'selectionText'|'copy'|'articleTabs'>} QuickSaveOptions
+ */
+
+/**
  * @typedef {Object} ContextMenuDeps
  * @property {function(): Promise<string>} getUILanguage - Get UI language function
  * @property {function(string): Promise<void>} [updateContextMenuWithLang] - Menu rebuild function
- * @property {function(import('./types.js').ExportFormat, function(import('./types.js').ProcessingData): Promise<boolean>, number?, string?): Promise<void>} handleQuickSave - Handle quick save function (startArticleProcessing is wrapped and takes only ProcessingData)
+ * @property {typeof import('./background/quicksave.js').handleQuickSave} handleQuickSave - Start an export from the current tab
  */
 
 /**

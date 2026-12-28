@@ -7,6 +7,7 @@ import { downloadBlob } from '../api/blob-download.js';
 
 import { log, logWarn, logError } from '../utils/logging.js';
 import { AUDIO_CONFIG, prepareContentForAudio } from './audio-prep.js';
+import { detectLocalLanguage } from '../translation/detection.js';
 import { chunksToSpeech, getAudioExtension, getTtsInputLimit } from '../api/tts.js';
 import { PROCESSING_STAGES, getProcessingState, isCancelled, getScopedUpdateState } from '../state/processing.js';
 import { sanitizeFilename } from '../utils/security.js';
@@ -134,6 +135,10 @@ export async function generateAudio(params, updateState) {
   // Generate TTS instructions
   const instructions = getTTSInstructions(language, params.aiRequestOptions);
   const ttsOptions = buildTTSOptions(params, ttsVoice, ttsFormat, ttsPrompt, instructions);
+  if (provider === 'offline' && (!ttsVoice || ttsVoice === 'auto') && language === 'auto') {
+    const sample = preparedChunks.slice(0, 3).map(chunk => chunk.text).join('\n').slice(0, 10000);
+    ttsOptions.language = await detectLocalLanguage(sample, { unknownLanguage: 'und' });
+  }
 
   // Convert chunks to speech
   const chunksToSpeechStart = Date.now();

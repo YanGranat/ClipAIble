@@ -1,6 +1,6 @@
 // Tests for Markdown generation module
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { generateMarkdown } from '../../scripts/generation/markdown.js';
 
 // Mock dependencies
@@ -57,13 +57,36 @@ global.chrome = {
   }
 };
 
-// Mock URL.createObjectURL
-global.URL = {
-  createObjectURL: vi.fn(() => 'blob:mock-url'),
-  revokeObjectURL: vi.fn()
-};
+// Keep the platform URL parser for source metadata.
+vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
+vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
 describe('generation/markdown', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['markdown', 'obsidian'])('copies %s without creating a download', async copy => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const text = await generateMarkdown({ copy, content: [{ type: 'paragraph', text: 'The body.' }],
+      title: 'Measurements', author: 'Example: Research', publishDate: '2026-03-01',
+      sourceUrl: 'file:///articles/measurements.pdf' });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+    expect(chrome.downloads.download).not.toHaveBeenCalled();
+    expect(text).not.toContain('file:///');
+    expect(text.split('measurements.pdf')).toHaveLength(2);
+    if (copy === 'obsidian') {
+      expect(text).toBe('---\nauthor: "Example: Research"\ndate: "2026-03-01"\nsource: "measurements.pdf"\n---\n\n# Measurements\n\nThe body.\n');
+    } else {
+      expect(text).toMatch(/^# Measurements\n/);
+    }
+  });
+
+  it('reports a failed clipboard write without downloading a replacement', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('Unavailable')) } });
+    await expect(generateMarkdown({ copy: 'markdown', title: 'Report', content: [{ type: 'paragraph', text: 'Text' }] }))
+      .rejects.toMatchObject({ translationKey: 'copyFailed' });
+    expect(chrome.downloads.download).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
   });

@@ -12,7 +12,7 @@ import { CONFIG } from '../../utils/config.js';
 export const DEFAULT_VOICES = {
   'en': 'en_US-lessac-medium',      // Medium quality for English (verified: exists in library)
   'ru': 'ru_RU-dmitri-medium',      // Medium quality for Russian (verified: exists in library)
-  'uk': null,                        // Ukrainian not available - quality too poor, use Respeecher instead
+  'uk': 'uk_UA-ukrainian_tts-medium',
   'de': 'de_DE-thorsten-medium',     // Medium quality for German (verified: exists in library)
   'fr': 'fr_FR-siwis-medium',        // Medium quality for French (verified: exists in library)
   'es': 'es_ES-sharvard-medium',     // Medium quality for Spanish (verified: exists in library)
@@ -33,7 +33,6 @@ export const DEFAULT_VOICES = {
 export const FALLBACK_VOICES = {
   'en': 'en_US-hfc_female-medium',   // Alternative English voice (verified: exists in library)
   'ru': 'ru_RU-denis-medium',         // Alternative Russian voice (verified: exists in library)
-  'uk': null,                         // Ukrainian not available - quality too poor, use Respeecher instead
   'de': 'de_DE-mls-medium',           // Alternative German voice (verified: exists in library)
   'fr': 'fr_FR-mls-medium',           // Alternative French voice (verified: exists in library)
   'es': 'es_MX-claude-high',           // Alternative Spanish voice (high quality, verified: exists in library)

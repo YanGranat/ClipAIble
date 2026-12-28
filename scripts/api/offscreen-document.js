@@ -25,6 +25,9 @@ export async function setupOffscreenDocumentUnlocked() {
   const url = chrome.runtime.getURL('offscreen.html');
   const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] });
   if (contexts.length) return false;
-  await chrome.offscreen.createDocument({ url, reasons: ['BLOBS', 'DOM_SCRAPING'], justification: 'PDF and image processing and speech synthesis require DOM and WASM support.' });
+  await chrome.offscreen.createDocument({
+    url, reasons: ['BLOBS', 'DOM_SCRAPING', 'CLIPBOARD'],
+    justification: 'Process documents, images and speech, and copy Markdown on request.'
+  });
   return true;
 }

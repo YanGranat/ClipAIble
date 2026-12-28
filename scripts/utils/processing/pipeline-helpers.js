@@ -100,7 +100,7 @@ export async function updateProgress(stage, statusKey, progress, options = {}) {
 
 /**
  * Finalize the active export and record its completed download.
- * @param {Pick<import('../../types.js').ProcessingData, 'title'|'url'|'processingRunId'|'outputFormat'>} data
+ * @param {Pick<import('../../types.js').ProcessingData, 'title'|'url'|'processingRunId'|'outputFormat'|'copy'>} data
  * @param {function(): Promise<void>} stopKeepAlive
  */
 export async function finalizeProcessing(data, stopKeepAlive) {
@@ -108,6 +108,14 @@ export async function finalizeProcessing(data, stopKeepAlive) {
   if (isCancelled(processingRunId)) return;
   const { startTime, imageTranslationFailureCount, documentAbstractFailed } = getProcessingState();
   const format = data.outputFormat || 'pdf';
+  if (format === 'markdown' && data.copy) {
+    await completeProcessing(stopKeepAlive, processingRunId, 'copiedToClipboard');
+    const language = await getUILanguageCached();
+    if (!isCancelled(processingRunId) && !isPopupOpen()) {
+      await createNotification(tSync('copiedToClipboard', language)).catch(error => logWarn('Clipboard notification failed', error));
+    }
+    return;
+  }
   const statistics = Promise.resolve().then(() => recordSave({
     title: data.title || '', url: data.url, format,
     processingTime: startTime ? Math.max(Date.now() - startTime, 0) : 0
@@ -315,6 +323,9 @@ export async function detectEffectiveLanguage(
   detectContentLanguage
 ) {
   if (data.language && data.language !== 'auto') return data.language;
+  // Classify the complete narration once, after lists and captions have been projected.
+  if (data.outputFormat === 'audio' && (!data.audioProvider || data.audioProvider === 'offline') &&
+      (!data.audioVoice || data.audioVoice === 'auto')) return 'auto';
   if (result.detectedLanguage) return result.detectedLanguage;
   if (!result.content?.length) return 'auto';
 

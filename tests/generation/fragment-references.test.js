@@ -27,7 +27,7 @@ async function render(format, content, generateToc = false, titleFragmentIds = [
   const data = { ...base, content, generateToc, titleFragmentIds };
   if (format === 'markdown') return { markdown: await generateMarkdown(data) };
   let value, navigation = [];
-  if (format === 'pdf') value = buildHtmlForPdf(content, base.title, base.author, '', sourceUrl, '', 'en', generateToc, false, '', titleFragmentIds);
+  if (format === 'pdf') value = buildHtmlForPdf(content, base.title, base.author, '', sourceUrl, '', 'en', generateToc, false, '', { titleFragmentIds });
   if (format === 'epub') {
     const blob = await generateEpub(data);
     const entries = readZipEntries(await blob.arrayBuffer());

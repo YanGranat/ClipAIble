@@ -65,6 +65,18 @@ async function dispatchMessage(message, messageId, respond) {
     return;
   }
   switch (type) {
+    case 'COPY_MARKDOWN': {
+      const field = document.createElement('textarea');
+      field.value = data.text;
+      document.body.append(field);
+      try {
+        field.select();
+        respond({ success: document.execCommand('copy') });
+      } finally {
+        field.remove();
+      }
+      return;
+    }
     case 'RASTERIZE_IMAGE':
     case 'CANCEL_IMAGE_RASTER':
       respond(await handleImageRasterMessage(message));
@@ -86,6 +98,8 @@ function handleOffscreenMessage(message, sender, sendResponse) {
       !message.type || !isTrustedExtensionSender(sender)) return false;
   const { type, data } = message;
   const messageId = crypto.randomUUID();
+  if (type === 'COPY_MARKDOWN' && (sender.url !== chrome.runtime.getURL('scripts/background.js') ||
+      sender.tab || typeof data?.text !== 'string' || !data.text)) return false;
   let replied = false;
   const respond = result => {
     if (replied) return;

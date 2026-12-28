@@ -2,7 +2,7 @@
 // Audio settings management module
 // Handles TTS provider settings, voice selection, audio UI visibility
 
-import { readStoredAudioSpeed, readStoredVoiceMap } from '../../scripts/utils/storage/audio-preferences.js';
+import { readStoredAudioSpeed, readStoredVoiceMap, serializeVoiceMap } from '../../scripts/utils/storage/audio-preferences.js';
 import { logWarn } from '../../scripts/utils/logging.js';
 import { CONFIG } from '../../scripts/utils/config.js';
 import {
@@ -10,7 +10,7 @@ import {
   QWEN_TTS_MODELS, QWEN_AUDIO_VOICES, QWEN_LEGACY_VOICES, getDefaultTtsVoice, getElevenLabsCapabilities,
   isQwenAudioModel, isQwenVoiceCompatible, isSupportedGoogleTtsModel, resolveGoogleTtsModel, resolveGoogleTtsVoice
 } from '../../scripts/api/tts-catalog.js';
-import { normalizePiperVoiceId } from '../../scripts/api/piper-voices-mapping.js';
+import { normalizePiperVoiceId, PIPER_VOICE_IDS } from '../../scripts/api/piper-voices-mapping.js';
 import { resolveSupertonicVoice, SUPER_OUTPUT_VOICES, SUPERTONIC_MAX_SPEED, SUPERTONIC_MIN_SPEED } from '../../scripts/api/supertonic-config.js';
 import { tSync } from '../../scripts/locales.js';
 import { initSupertonicControls } from './supertonic.js';
@@ -124,8 +124,7 @@ export function initAudio(deps) {
     }
     audioVoiceMap.current[provider] = voice;
     debouncedSaveSettings(STORAGE_KEYS.AUDIO_VOICE, voice);
-    // CRITICAL: Save in correct format { current: { provider: voice } }
-    debouncedSaveSettings(STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP, { current: { ...audioVoiceMap.current } });
+    debouncedSaveSettings(STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP, serializeVoiceMap(audioVoiceMap.current));
   }
 
   /**
@@ -233,80 +232,15 @@ export function initAudio(deps) {
       }
       saveAudioVoice(provider, elements.audioVoice.value);
     } else if (provider === 'offline') {
-      // Piper TTS: use hardcoded voices list (same as other providers)
-      // All supported voices from PIPER_VOICES_MAPPING for supported languages
-      const offlineVoices = [
-        // English GB
-        { id: 'en_GB-alan-medium', name: 'en_GB-alan-medium' },
-        { id: 'en_GB-alba-medium', name: 'en_GB-alba-medium' },
-        { id: 'en_GB-aru-medium', name: 'en_GB-aru-medium' },
-        { id: 'en_GB-cori-medium', name: 'en_GB-cori-medium' },
-        { id: 'en_GB-cori-high', name: 'en_GB-cori-high' },
-        { id: 'en_GB-jenny_dioco-medium', name: 'en_GB-jenny_dioco-medium' },
-        { id: 'en_GB-northern_english_male-medium', name: 'en_GB-northern_english_male-medium' },
-        { id: 'en_GB-semaine-medium', name: 'en_GB-semaine-medium' },
-        { id: 'en_GB-vctk-medium', name: 'en_GB-vctk-medium' },
-        // English US
-        { id: 'en_US-amy-medium', name: 'en_US-amy-medium' },
-        { id: 'en_US-arctic-medium', name: 'en_US-arctic-medium' },
-        { id: 'en_US-bryce-medium', name: 'en_US-bryce-medium' },
-        { id: 'en_US-hfc_female-medium', name: 'en_US-hfc_female-medium' },
-        { id: 'en_US-hfc_male-medium', name: 'en_US-hfc_male-medium' },
-        { id: 'en_US-joe-medium', name: 'en_US-joe-medium' },
-        { id: 'en_US-john-medium', name: 'en_US-john-medium' },
-        { id: 'en_US-kristin-medium', name: 'en_US-kristin-medium' },
-        { id: 'en_US-kusal-medium', name: 'en_US-kusal-medium' },
-        { id: 'en_US-l2arctic-medium', name: 'en_US-l2arctic-medium' },
-        { id: 'en_US-lessac-medium', name: 'en_US-lessac-medium' },
-        { id: 'en_US-lessac-high', name: 'en_US-lessac-high' },
-        { id: 'en_US-libritts-high', name: 'en_US-libritts-high' },
-        { id: 'en_US-libritts_r-medium', name: 'en_US-libritts_r-medium' },
-        { id: 'en_US-ljspeech-medium', name: 'en_US-ljspeech-medium' },
-        { id: 'en_US-ljspeech-high', name: 'en_US-ljspeech-high' },
-        { id: 'en_US-norman-medium', name: 'en_US-norman-medium' },
-        { id: 'en_US-ryan-medium', name: 'en_US-ryan-medium' },
-        { id: 'en_US-ryan-high', name: 'en_US-ryan-high' },
-        // Russian
-        { id: 'ru_RU-denis-medium', name: 'ru_RU-denis-medium' },
-        { id: 'ru_RU-dmitri-medium', name: 'ru_RU-dmitri-medium' },
-        { id: 'ru_RU-irina-medium', name: 'ru_RU-irina-medium' },
-        { id: 'ru_RU-ruslan-medium', name: 'ru_RU-ruslan-medium' },
-        // German
-        { id: 'de_DE-mls-medium', name: 'de_DE-mls-medium' },
-        { id: 'de_DE-thorsten-medium', name: 'de_DE-thorsten-medium' },
-        { id: 'de_DE-thorsten-high', name: 'de_DE-thorsten-high' },
-        { id: 'de_DE-thorsten_emotional-medium', name: 'de_DE-thorsten_emotional-medium' },
-        // French
-        { id: 'fr_FR-mls-medium', name: 'fr_FR-mls-medium' },
-        { id: 'fr_FR-siwis-medium', name: 'fr_FR-siwis-medium' },
-        { id: 'fr_FR-tom-medium', name: 'fr_FR-tom-medium' },
-        { id: 'fr_FR-upmc-medium', name: 'fr_FR-upmc-medium' },
-        // Spanish ES
-        { id: 'es_ES-davefx-medium', name: 'es_ES-davefx-medium' },
-        { id: 'es_ES-sharvard-medium', name: 'es_ES-sharvard-medium' },
-        // Spanish MX
-        { id: 'es_MX-ald-medium', name: 'es_MX-ald-medium' },
-        { id: 'es_MX-claude-high', name: 'es_MX-claude-high' },
-        // Italian
-        { id: 'it_IT-paola-medium', name: 'it_IT-paola-medium' },
-        // Portuguese BR
-        { id: 'pt_BR-faber-medium', name: 'pt_BR-faber-medium' },
-        // Portuguese PT
-        { id: 'pt_PT-tugão-medium', name: 'pt_PT-tugão-medium' },
-        // Chinese
-        { id: 'zh_CN-huayan-medium', name: 'zh_CN-huayan-medium' }
-      ];
-      
-      offlineVoices.forEach(voice => {
-        const option = document.createElement('option');
-        option.value = voice.id;
-        option.textContent = voice.id; // Display voice ID directly
-        elements.audioVoice.appendChild(option);
-      });
-      
+      const automatic = new Option(tSync('piperAutomaticVoice', document.documentElement.lang), 'auto');
+      automatic.dataset.i18n = 'piperAutomaticVoice';
+      elements.audioVoice.add(automatic);
+      for (const voice of PIPER_VOICE_IDS) elements.audioVoice.add(new Option(voice, voice));
       const normalizedVoice = normalizePiperVoiceId(currentValue);
       restoreTtsSelect(elements.audioVoice, normalizedVoice || getDefaultTtsVoice(provider));
-      if (!currentValue || normalizedVoice !== currentValue) saveAudioVoice(provider, elements.audioVoice.value);
+      if (audioVoiceMap.current?.offline && normalizedVoice !== audioVoiceMap.current.offline) {
+        saveAudioVoice(provider, elements.audioVoice.value);
+      }
     } else if (provider === 'supertonic') {
       for (const voice of SUPER_OUTPUT_VOICES) elements.audioVoice.add(new Option(voice.name, voice.id));
       const selected = resolveSupertonicVoice(currentValue);

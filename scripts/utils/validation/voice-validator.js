@@ -40,7 +40,7 @@ export class VoiceValidator {
     // Validate offline voice format (must contain _ and -)
     if (provider === 'offline') {
       const voiceStr = String(voice || '');
-      if (voiceStr && !voiceStr.includes('_') && !voiceStr.includes('-')) {
+      if (voiceStr && voiceStr !== 'auto' && !voiceStr.includes('_') && !voiceStr.includes('-')) {
         logWarn('Invalid offline voice format', { voice, provider });
         return defaultVoice;
       }

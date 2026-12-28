@@ -88,6 +88,10 @@ export function initOrchestration(deps) {
   });
   
   
+  if (data.selectionText !== undefined || data.articleTabs) {
+    return handleStandardArticleProcessing(data, stopKeepAlive, continueProcessingPipeline, extractFromPageInlined);
+  }
+
   // Check if this is a PDF page
   // Get tab URL to check for Chrome PDF viewer
   let tabUrl = null;

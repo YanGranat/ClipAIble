@@ -1,13 +1,13 @@
 # Documentation
 
-- [Usage and development](../README.md)
+- [Usage and development](guide.md)
 - [Technical overview](technical-overview.md)
 - [Permissions](../PERMISSIONS.md)
 - [Privacy policy](../PRIVACY.md) ([web page](privacy-policy.html))
 - [Tests](../tests/README.md)
 - [Third-party source](../third_party/sources/README.md)
 
-## Translated guides
+## Quick start guides
 
 - [Deutsch](README.de.md)
 - [Español](README.es.md)

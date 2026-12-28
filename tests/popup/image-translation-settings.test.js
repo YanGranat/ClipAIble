@@ -102,10 +102,10 @@ it('keeps Google model names in English and persists the selection from the visi
   const ui = initUI({ elements, formatTime: () => '', startTimerDisplay: vi.fn(), currentStartTime: { current: null }, timerInterval: { current: null } });
   await ui.applyLocalization();
   const options = [...control.querySelectorAll('[role="option"]')];
-  expect(options.map(option => option.textContent)).toEqual(['Gemini Nano Banana 2.1', 'Gemini 3.1 Flash Lite Image', 'Gemini 3 Pro Image']);
+  expect(options.map(option => option.textContent)).toEqual(['Gemini Nano Banana 3', 'Gemini Nano Banana 2.1', 'Gemini 3.1 Flash Lite Image', 'Gemini 3 Pro Image']);
   expect(document.querySelector('label[for="geminiImageModel"]').textContent).toBe(tSync('imageTranslationModel', 'ru'));
   control.querySelector('[role="combobox"]').click();
-  options[1].click();
+  control.querySelector('[data-value="gemini-3.1-flash-lite-image"]').click();
   await vi.waitFor(() => expect(saves).toHaveBeenCalledExactlyOnceWith('gemini_image_model', 'gemini-3.1-flash-lite-image'));
   expect(control.querySelector('.custom-select-value').textContent).toBe('Gemini 3.1 Flash Lite Image');
 });
@@ -179,7 +179,7 @@ it('restores the provider choice with the real settings facade and keeps Gemini 
   await settings.loadSettings();
   expect(elements.imageTranslationProvider.value).toBe('gemini');
   expect(stored.image_translation_provider).toBeUndefined();
-  expect(elements.geminiImageModel.value).toBe('gemini-3-pro-image');
+  expect(elements.geminiImageModel.value).toBe('gemini-nano-banana-3');
   expect(stored.gemini_image_model).toBeUndefined();
   const providerControl = initCustomSelect('imageTranslationProvider');
   const modelControl = initCustomSelect('geminiImageModel');

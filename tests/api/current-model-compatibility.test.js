@@ -103,7 +103,7 @@ describe('current first-party model requests', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('/gemini-4-carbon:generateContent');
   });
 
-  it('uses the stable Pro image editor and selects the final image', async () => {
+  it('uses Nano Banana 3 by default and selects the final image', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [
       { thought: true, inlineData: { mimeType: 'image/png', data: 'aW50ZXJuYWw=' } },
       { inlineData: { mimeType: 'image/png', data: editedPng } }
@@ -111,12 +111,12 @@ describe('current first-party model requests', () => {
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close() {} })));
     expect(await translateImageWithGemini(image, 'French', key)).toBe(editedImage);
-    expect(GEMINI_IMAGE_MODEL).toBe('gemini-3-pro-image');
-    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-3-pro-image:generateContent');
+    expect(GEMINI_IMAGE_MODEL).toBe('gemini-nano-banana-3');
+    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-nano-banana-3:generateContent');
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).generationConfig.responseModalities).toEqual(['TEXT', 'IMAGE']);
   });
 
-  it.each(['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'])('uses native DeepSeek Flash vision and sends the edit to %s', async geminiImageModel => {
+  it.each(['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'])('uses native DeepSeek Flash vision and sends the edit to %s', async geminiImageModel => {
     const detectionEndpoint = 'https://api.deepseek.com/v1/chat/completions';
     const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${geminiImageModel}:generateContent`;
     const fetchMock = vi.fn(async url => {

@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: Guarda artículos en PDF, EPUB, Markdown y audio"
+  },
   "extensionDescription": {
-    "message": "Guarda artículos, PDF y subtítulos como PDF, EPUB, FB2, Markdown o audio. Traduce el texto de artículos e imágenes."
+    "message": "Guarda artículos en PDF, EPUB, FB2, Markdown o audio sin cuenta ni clave de API. Traducción con IA opcional."
+  },
+  "saveCurrentPage": {
+    "message": "Guardar la página actual en el formato elegido"
   }
 }

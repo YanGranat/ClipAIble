@@ -18,18 +18,18 @@ import { requirePrivacyConsent } from '../privacy-consent.js';
  * @param {function(import('../types.js').ProcessingData): Promise<boolean>} startArticleProcessing - Function to start article processing (already wrapped with extractFromPageInlined)
  * @param {number} [tabId] - Optional tab ID from context menu (if not provided, will use active tab)
  * @param {string} [expectedUrl] - Page URL at click time
+ * @param {import('../types.js').QuickSaveOptions} [options]
  * @returns {Promise<void>}
  */
-export async function handleQuickSave(outputFormat, startArticleProcessing, tabId = null, expectedUrl = null) {
+export async function handleQuickSave(outputFormat, startArticleProcessing, tabId = null, expectedUrl = null, options = {}) {
   try {
     await requirePrivacyConsent();
     log('Quick save triggered', { outputFormat, tabId });
     if (getProcessingState().isProcessing) {
-      log('Already processing, ignoring quick save');
-      return;
+      throw Object.assign(new Error('Already processing'), { translationKey: 'errorProcessingNotStarted' });
     }
 
-    const processingData = await prepareQuickSaveProcessingData(outputFormat, tabId, expectedUrl);
+    const processingData = await prepareQuickSaveProcessingData(outputFormat, tabId, expectedUrl, options);
     const started = await startArticleProcessing(processingData);
     if (started === false && !getProcessingState().error) {
       throw Object.assign(new Error(tSync('errorProcessingNotStarted', 'en')), {
@@ -37,7 +37,7 @@ export async function handleQuickSave(outputFormat, startArticleProcessing, tabI
       });
     }
     
-    if (started && getProcessingState().isProcessing) {
+    if (started && !options.copy && getProcessingState().isProcessing) {
       try { await showQuickSaveNotification(outputFormat, createNotification); }
       catch (error) { logWarn('Quick save notification failed', error); }
     }

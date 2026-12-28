@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: Статті у PDF, EPUB, Markdown та аудіо"
+  },
   "extensionDescription": {
-    "message": "Зберігайте статті, PDF і субтитри як PDF, EPUB, FB2, Markdown або аудіо. Перекладайте текст статей і написи на зображеннях."
+    "message": "Зберігайте статті у PDF, EPUB, FB2, Markdown або аудіо без облікового запису чи API-ключа. За бажанням увімкніть переклад ШІ."
+  },
+  "saveCurrentPage": {
+    "message": "Зберегти поточну сторінку у вибраному форматі"
   }
 }

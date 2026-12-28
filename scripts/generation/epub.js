@@ -1,4 +1,5 @@
 import { downloadBlob } from '../api/blob-download.js';
+import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // EPUB generation module for ClipAIble extension
@@ -20,6 +21,7 @@ import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
 import { buildTocStructure, renderTocAsHtml } from './toc-builder.js';
+import { renderDocumentMath } from './math.js';
 import { encodeFragmentIdentifier } from './source-fragments.js';
 import { normalizeXmlCharacters, escapeXml, isNativePdfContent, protectXmlLiteralText, serializeXmlInline } from './xml.js';
 
@@ -52,13 +54,13 @@ import { normalizeXmlCharacters, escapeXml, isNativePdfContent, protectXmlLitera
 export async function generateEpub(data, updateState) {
   const { 
     content, title, author = '', sourceUrl = '', publishDate = '', 
-    generateToc = false, generateAbstract = false, abstract = '', language = 'en'
+    generateToc = false, generateAbstract = false, language = 'en'
   } = data;
   
   log('=== EPUB GENERATION START ===');
   log('Input', { title, author, contentItems: content?.length, generateToc });
   
-  if (!content || content.length === 0) {
+  if (data.chapters?.length ? data.chapters.some(chapter => !chapter.content?.length) : !content?.length) {
     // Normalize error with context for better logging and error tracking
     const noContentError = new Error('No content provided for EPUB generation');
     const normalized = await handleError(noContentError, {
@@ -85,16 +87,27 @@ export async function generateEpub(data, updateState) {
   
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingEpub', await getUILanguage()), progress: 82 });
   
-  // Filter out paragraph elements that contain <figure> HTML when followed by image
-  const { content: filteredContent, titleId } = prepareDocumentContent(content, title, sourceUrl, { tableCellFragmentTargets: true, titleFragmentIds: data.titleFragmentIds });
-  if (filteredContent.length !== content.length) {
-    log('Filtered figure-in-paragraph duplicates', {
-      originalCount: content.length,
-      filteredCount: filteredContent.length,
-      removedCount: content.length - filteredContent.length
+  const collection = data.chapters?.length > 1;
+  const articles = data.chapters?.length ? data.chapters : [{ ...data, detectedLanguage: language }];
+  const chapters = articles.map((article, index) => {
+    const prepared = prepareDocumentContent(article.content, article.title, article.sourceUrl, {
+      tableCellFragmentTargets: true, titleFragmentIds: article.titleFragmentIds
     });
-  }
-  
+    const headings = [];
+    prepared.content.forEach((item, position) => {
+      if (item.type !== 'heading' || !(item.level >= 1)) return;
+      const text = documentPlainText(item, article.sourceUrl);
+      if (text) headings.push({ text, level: item.level, id: item.id || `heading-${position}` });
+    });
+    const id = collection ? `chapter-${index + 1}` : 'content';
+    return { ...article, ...prepared, headings, id, file: id + '.xhtml', hasMath: false };
+  });
+  const filteredContent = chapters.flatMap(chapter => chapter.content);
+  const headings = collection
+    ? chapters.map(chapter => ({ text: chapter.title, id: chapter.file, level: 1 }))
+    : chapters[0].headings;
+  const showContents = collection || (generateToc && headings.length > 1);
+
   const zip = new ZipWriter();
   
   // Generate unique identifier for the book
@@ -104,42 +117,20 @@ export async function generateEpub(data, updateState) {
   // Only use author if it exists and is not empty/anonymous
   // Use centralized validator to check all language variants
   const safeAuthor = cleanAuthor(author);
-  // Format ISO date to readable format using language code
-  const pubDate = formatDateForDisplay(publishDate, langCode) || publishDate || '';
   
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingEpub', await getUILanguage()), progress: 85 });
   
-  // 1. mimetype (must be first, uncompressed)
+  // EPUB requires the mimetype entry first and uncompressed.
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   
-  // 2. META-INF/container.xml
   zip.file('META-INF/container.xml', normalizeXmlCharacters(generateContainerXml()));
   
-  // 3. Collect headings for TOC (preserve original IDs for internal links)
-  // Include all headings starting from level 1 (same as PDF/Markdown)
-  if (generateToc) {
-    log('📑 Collecting headings for EPUB table of contents');
-  }
-  const headings = [];
-  filteredContent.forEach((item, index) => {
-    if (item.type === 'heading' && item.level >= 1) {
-      const text = documentPlainText(item, sourceUrl);
-      if (text) {
-        // Use original id from page (e.g. "TradRevi") or generate fallback
-        const originalId = item.id || `heading-${index}`;
-        headings.push({ text, level: item.level, id: originalId });
-      }
-    }
-  });
-  
-  // 4. Embed images FIRST (sets _epubSrc on items)
+  // Embed all chapter images in a single namespace before rendering the pages.
   const imageCount = filteredContent.filter(item => item.type === 'image').length;
   if (imageCount > 0) {
     log(`🖼️ Loading and embedding ${imageCount} images for EPUB`);
   }
   if (updateState) {
-    const uiLang = await getUILanguage();
-    const loadingStatus = tSync('stageLoadingImages', uiLang);
     updateState({ stage: PROCESSING_STAGES.LOADING_IMAGES.id, ...formatStatusUpdate('stageLoadingImages', await getUILanguage()), progress: 87 });
   }
   const imageManifest = await embedEpubImages(zip, filteredContent, updateState, { processingRunId: data.processingRunId });
@@ -147,30 +138,26 @@ export async function generateEpub(data, updateState) {
     log(`✅ Images embedded: ${imageManifest.length} images added to EPUB`);
   }
   
-  // 5. Generate content XHTML (uses _epubSrc for images)
+  // Each chapter has its own source URL and fragment identifiers.
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingEpub', await getUILanguage()), progress: 90 });
-  const contentXhtml = generateContentXhtml(filteredContent, safeTitle, safeAuthor, pubDate, sourceUrl, headings, language, generateAbstract, abstract, titleId, data.authorUrl);
-  zip.file('OEBPS/content.xhtml', normalizeXmlCharacters(contentXhtml));
-  
-  // 6. Generate TOC navigation (only if more than 1 heading)
-  if (generateToc && headings.length > 1) {
-    log(`📑 Generating EPUB table of contents: ${headings.length} headings`);
+  for (const chapter of chapters) {
+    const lang = chapter.detectedLanguage || language;
+    const date = formatDateForDisplay(chapter.publishDate, lang) || chapter.publishDate || '';
+    const xhtml = generateContentXhtml(chapter.content, chapter.title || safeTitle, cleanAuthor(chapter.author),
+      date, chapter.sourceUrl, chapter.headings, lang, generateAbstract, chapter.abstract, chapter.titleId, chapter.authorUrl);
+    chapter.hasMath = xhtml.includes('<math ');
+    zip.file('OEBPS/' + chapter.file, normalizeXmlCharacters(xhtml));
   }
-  const navXhtml = generateNavXhtml(safeTitle, headings, generateToc && headings.length > 1, langCode);
+
+  const destination = id => collection ? id : 'content.xhtml#' + encodeFragmentIdentifier(id);
+  const navXhtml = generateNavXhtml(safeTitle, headings, showContents, langCode, destination);
   zip.file('OEBPS/nav.xhtml', normalizeXmlCharacters(navXhtml));
-  
-  // 7. Generate NCX for EPUB 2 compatibility
-  const tocNcx = generateTocNcx(bookId, safeTitle, headings, generateToc && headings.length > 1);
+  const tocNcx = generateTocNcx(bookId, safeTitle, headings, showContents, destination);
   zip.file('OEBPS/toc.ncx', normalizeXmlCharacters(tocNcx));
-  if (generateToc && headings.length > 1) {
-    log('✅ EPUB table of contents generated');
-  }
-  
-  // 8. Generate styles
   zip.file('OEBPS/style.css', generateEpubStyles());
-  
-  // 9. Generate content.opf (package file with image manifest)
-  let contentOpf = generateContentOpf(bookId, safeTitle, safeAuthor, langCode, publishDate, sourceUrl, generateToc);
+
+  let contentOpf = generateContentOpf(bookId, safeTitle, safeAuthor, langCode, publishDate,
+    collection ? '' : sourceUrl, showContents, chapters);
   if (imageManifest.length > 0) {
     contentOpf = addImagesToOpf(contentOpf, imageManifest);
   }
@@ -213,7 +200,7 @@ export async function generateEpub(data, updateState) {
   if (urlApi && urlApi.createObjectURL) {
     const objectUrl = urlApi.createObjectURL(epubBlob);
     try {
-      // Check again before actual download
+      const saveAs = await shouldPromptForDownload();
       if (isCancelled(data.processingRunId)) {
         log('Processing cancelled, skipping EPUB download');
         throw new Error(tSync('statusCancelled', await getUILanguage()));
@@ -221,8 +208,8 @@ export async function generateEpub(data, updateState) {
       
       await chrome.downloads.download({
         url: objectUrl,
-        filename: filename,
-        saveAs: true
+        filename,
+        saveAs
       });
     } finally {
       urlApi.revokeObjectURL(objectUrl);
@@ -266,13 +253,16 @@ function generateContainerXml() {
 /**
  * Generate content.opf (package document)
  */
-function generateContentOpf(bookId, title, author, lang, pubDate, sourceUrl, generateToc) {
+function generateContentOpf(bookId, title, author, lang, pubDate, sourceUrl, generateToc, chapters) {
   const escapedTitle = escapeXml(title);
   const escapedAuthor = escapeXml(author);
   const escapedSource = escapeXml(localDocumentName(sourceUrl) ?? sourceUrl);
   
-  // Content always first, then nav (TOC) if enabled
   const navInSpine = generateToc ? '\n    <itemref idref="nav"/>' : '';
+  const pages = chapters.map(chapter =>
+    `    <item id="${chapter.id}" href="${chapter.file}" media-type="application/xhtml+xml"${chapter.hasMath ? ' properties="mathml"' : ''}/>`
+  ).join('\n');
+  const readingOrder = chapters.map(chapter => `    <itemref idref="${chapter.id}"/>`).join('\n');
   const direction = getDocumentDirection(lang);
   
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -283,17 +273,17 @@ function generateContentOpf(bookId, title, author, lang, pubDate, sourceUrl, gen
 ${author ? `    <dc:creator>${escapedAuthor}</dc:creator>` : ''}
     <dc:language>${escapeXml(getDocumentLanguageTag(lang))}</dc:language>
 ${/^\d{4}(?:-\d{2})?(?:-\d{2})?(?:T.*)?$/.test(pubDate) && !isNaN(Date.parse(pubDate)) ? `    <dc:date>${escapeXml(pubDate)}</dc:date>` : ''}
-    <dc:source>${escapedSource}</dc:source>
+${escapedSource ? `    <dc:source>${escapedSource}</dc:source>` : ''}
     <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}</meta>
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    <item id="content" href="content.xhtml" media-type="application/xhtml+xml"/>
+${pages}
     <item id="style" href="style.css" media-type="text/css"/>
   </manifest>
-  <spine toc="ncx"${direction === 'rtl' ? ' page-progression-direction="rtl"' : ''}>
-    <itemref idref="content"/>${navInSpine}
+  <spine toc="ncx"${direction === 'rtl' ? ' page-progression-direction="rtl"' : ''}>${navInSpine}
+${readingOrder}
   </spine>
 </package>`;
 }
@@ -313,7 +303,7 @@ function addImagesToOpf(opf, imageManifest) {
 /**
  * Generate navigation document (EPUB 3)
  */
-function generateNavXhtml(title, headings, generateToc, language = 'en') {
+function generateNavXhtml(title, headings, generateToc, language, destination) {
   const escapedTitle = escapeXml(title);
   const langCode = language || 'auto';
   const l10n = getDocumentLocalization(langCode);
@@ -322,7 +312,7 @@ function generateNavXhtml(title, headings, generateToc, language = 'en') {
   let tocHtml = '';
   if (generateToc && headings.length > 1) {
     const tocListHtml = renderTocAsHtml(buildTocStructure(headings).items, escapeXml, escapeXml,
-      'ol', '', (id, text) => `<a href="content.xhtml#${escapeXml(encodeFragmentIdentifier(id))}">${escapeXml(text)}</a>`);
+      'ol', '', (id, text) => `<a href="${escapeXml(destination(id))}">${escapeXml(text)}</a>`);
     tocHtml = `    <nav epub:type="toc" id="toc">
       <h2>${escapeXml(contentsLabel)}</h2>${tocListHtml}
     </nav>`;
@@ -353,7 +343,7 @@ ${tocHtml}
 /**
  * Generate NCX table of contents (EPUB 2 compatibility)
  */
-function generateTocNcx(bookId, title, headings, generateToc) {
+function generateTocNcx(bookId, title, headings, generateToc, destination) {
   const escapedTitle = escapeXml(title);
   
   let navPoints = '';
@@ -361,7 +351,7 @@ function generateTocNcx(bookId, title, headings, generateToc) {
     navPoints = headings.map((h, i) => `
     <navPoint id="navpoint-${i + 1}" playOrder="${i + 1}">
       <navLabel><text>${escapeXml(h.text)}</text></navLabel>
-      <content src="content.xhtml#${escapeXml(encodeFragmentIdentifier(h.id))}"/>
+      <content src="${escapeXml(destination(h.id))}"/>
     </navPoint>`).join('');
   } else {
     navPoints = `
@@ -490,7 +480,7 @@ function generateContentXhtml(content, title, author, pubDate, sourceUrl, headin
   ${headerHtml}
   ${abstractHtml}
   <main class="article-content">
-${contentHtml}
+${renderDocumentMath(contentHtml)}
   </main>
 </body>
 </html>`;

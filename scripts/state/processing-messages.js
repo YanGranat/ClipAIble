@@ -15,7 +15,7 @@ export function getProcessingPhase(state) {
   if (state.isProcessing) return 'running';
   if (state.isCancelled) return 'cancelled';
   if (state.error) return 'failed';
-  return state.statusTranslationKey === 'statusDone' ? 'complete' : 'idle';
+  return state.statusTranslationKey === 'statusDone' || state.statusTranslationKey === 'copiedToClipboard' ? 'complete' : 'idle';
 }
 
 /** @param {unknown} value @returns {ProcessingSnapshot|null} */

@@ -128,6 +128,14 @@ describe('utils/pipeline-helpers', () => {
     });
   });
 
+  it('finishes clipboard operations without recording a saved file', async () => {
+    const { recordSave } = await import('../../scripts/stats/index.js');
+    const stop = vi.fn();
+    await finalizeProcessing({ outputFormat: 'markdown', copy: 'obsidian', processingRunId: 'copy-run' }, stop);
+    expect(mocks.mockCompleteProcessing).toHaveBeenCalledWith(stop, 'copy-run', 'copiedToClipboard');
+    expect(recordSave).not.toHaveBeenCalled();
+  });
+
   describe('updateProgress', () => {
     it('should update progress with localized status', async () => {
       const { PROCESSING_STAGES } = await import('../../scripts/state/processing.js');

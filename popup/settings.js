@@ -3,7 +3,7 @@
 // Facade module that imports and combines all settings submodules
 // Handles settings loading, saving, API keys, models, UI updates, etc.
 
-import { readStoredVoiceId, readStoredVoiceMap } from '../scripts/utils/storage/audio-preferences.js';
+import { readAudioPreferences } from '../scripts/utils/storage/audio-preferences.js';
 import { decryptApiKey, maskApiKey, readIsolatedOpenRouterKeys } from '../scripts/utils/encryption.js';
 import { OPENROUTER_KEY_STORAGE_FIELDS, OPENROUTER_KEYS_SEPARATED } from '../scripts/utils/storage/openrouter-key-slots.js';
 import { t, tSync, getUILanguage, UI_LOCALES } from '../scripts/locales.js';
@@ -19,7 +19,7 @@ import { refreshCustomSelectSelection } from './utils/custom-select.js';
 import { ELEMENT_IDS, STORAGE_KEYS } from './constants.js';
 
 // Import submodules
-import { initApiKeys } from './settings/api-keys.js';
+import { initApiKeys, updateGenerationKeyHint } from './settings/api-keys.js';
 import { initModels } from './settings/models.js';
 import { initStyles } from './settings/styles.js';
 import { initAudio, restoreGoogleTtsPreferences, restoreTtsSelect } from './settings/audio.js';
@@ -144,6 +144,7 @@ export function initSettings(deps) {
         STORAGE_KEYS.PDF_OCR,
         STORAGE_KEYS.PDF_OCR_LANGUAGE,
         STORAGE_KEYS.USE_CACHE,
+        STORAGE_KEYS.SAVE_TO_DOWNLOADS,
         STORAGE_KEYS.ENABLE_CACHE,
         STORAGE_KEYS.ENABLE_STATS,
         STORAGE_KEYS.OUTPUT_FORMAT,
@@ -276,6 +277,10 @@ export function initSettings(deps) {
         refreshCustomSelectSelection(elements.pdfOcrLanguage);
       }
       
+      if (elements.saveToDownloads) {
+        elements.saveToDownloads.checked = result[STORAGE_KEYS.SAVE_TO_DOWNLOADS] === true;
+      }
+
       // Default: enabled (true) - cache selectors by default
       // Explicitly check for boolean false to distinguish from undefined/null
       // CRITICAL FIX: Preserve current checkbox state if storage value is undefined/null
@@ -536,13 +541,9 @@ export function initSettings(deps) {
       if (elements.uiLanguageSelect) elements.uiLanguageSelect.value = await getUILanguage();
       
       // Load audio settings
-      if (result[STORAGE_KEYS.AUDIO_PROVIDER]) {
-        elements.audioProvider.value = String(result[STORAGE_KEYS.AUDIO_PROVIDER]);
-      } else {
-        elements.audioProvider.value = 'openai'; // Default
-      }
-
-      audioVoiceMap.current = readStoredVoiceMap(result[STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP]);
+      const audio = readAudioPreferences(result);
+      elements.audioProvider.value = audio.provider;
+      audioVoiceMap.current = audio.voices;
 
       // Load and mask ElevenLabs API key
       if (result[STORAGE_KEYS.STORAGE_ELEVENLABS_API_KEY]) {
@@ -746,10 +747,6 @@ export function initSettings(deps) {
         elements.googleTtsPrompt.value = String(result[STORAGE_KEYS.GOOGLE_TTS_PROMPT] || '');
       }
       
-      const initialProvider = elements.audioProvider.value || 'openai';
-      const legacyVoice = readStoredVoiceId(result[STORAGE_KEYS.AUDIO_VOICE]);
-      if (!audioVoiceMap.current[initialProvider] && legacyVoice) audioModule.saveAudioVoice(initialProvider, legacyVoice);
-
       audioModule.restoreAudioSpeed(result[STORAGE_KEYS.AUDIO_SPEED] ?? 1);
       
       // Update voice list based on provider (AFTER loading audio_voice from storage)
@@ -806,6 +803,7 @@ export function initSettings(deps) {
     // From models module
     updateModelList: modelsModule.updateModelList,
     refreshLocalization(language) {
+      updateGenerationKeyHint(elements, language);
       modelsModule.refreshModelLabels(language);
       audioModule.refreshLocalization();
     },

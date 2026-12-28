@@ -4,9 +4,10 @@ import { GEMINI_IMAGE_MODEL } from '../utils/model-catalog.js';
 export const IMAGE_TRANSLATION_PROVIDERS = Object.freeze(['gemini', 'openai', 'openrouter']);
 export const DEFAULT_IMAGE_TRANSLATION_PROVIDER = 'gemini';
 export const GEMINI_IMAGE_MODELS = Object.freeze({
+  [GEMINI_IMAGE_MODEL]: 'Gemini Nano Banana 3',
   'gemini-nano-banana-2.1': 'Gemini Nano Banana 2.1',
   'gemini-3.1-flash-lite-image': 'Gemini 3.1 Flash Lite Image',
-  [GEMINI_IMAGE_MODEL]: 'Gemini 3 Pro Image'
+  'gemini-3-pro-image': 'Gemini 3 Pro Image'
 });
 export const OPENAI_IMAGE_TRANSLATION_MODEL = 'gpt-image-2.6-sunburst';
 export const OPENAI_IMAGE_DETECTION_MODEL = 'gpt-6-luna-none';

@@ -1,12 +1,16 @@
 # Privacy Policy for ClipAIble
 
-Last updated: November 2026
+Last updated: December 2026
 
 ClipAIble processes selected web pages, video subtitles, and PDFs in the browser and through the external services used by enabled features.
 
 ClipAIble uses this data to provide and support the features described in this policy. Its use of user data complies with the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
 
 The extension shows a data notice and asks for your agreement before processing a source. It stores your response on this device.
+
+When you export a selection, ClipAIble uses the selected text and the page address. Translation and cloud narration use the selected text. The copy commands write the result to your system clipboard with your permission. ClipAIble does not read the clipboard or add copied items to save history.
+
+The EPUB collection command reads the article tabs you select in one window. It extracts each article locally in its original language and retrieves its illustrations from the source sites.
 
 ## Local data
 

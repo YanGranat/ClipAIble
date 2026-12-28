@@ -11,7 +11,7 @@ export function supportsDocumentAbstract(mode, format) {
 }
 
 export function supportsCustomNarration(format, audioProvider) {
-  return format === 'audio' && !isLocalSpeechProvider(audioProvider);
+  return format === 'audio' && Boolean(audioProvider) && !isLocalSpeechProvider(audioProvider);
 }
 
 /** @returns {Promise<import('../types.js').LocalizedMessage|null>} */
@@ -47,7 +47,7 @@ export function getImageRequirementIssue(data) {
 
 /** @returns {import('../types.js').LocalizedMessage|null} */
 export function getAudioVoiceIssue(data) {
-  if (data.outputFormat === 'audio' && (!data.audioProvider || data.audioProvider === 'openai')) {
+  if (data.outputFormat === 'audio' && data.audioProvider === 'openai') {
     const voice = data.audioVoice === undefined ? DEFAULT_OPENAI_TTS_VOICE : data.audioVoice;
     if (!OPENAI_TTS_VOICES.includes(voice)) return { key: 'errorOpenaiVoiceUnavailable', params: { voice: String(voice) } };
   }
@@ -56,8 +56,8 @@ export function getAudioVoiceIssue(data) {
 
 /** @returns {import('../types.js').LocalizedMessage|null} */
 export function getAudioRequirementIssue(data, openaiKey) {
-  if (data.outputFormat !== 'audio' || isLocalSpeechProvider(data.audioProvider)) return null;
-  const provider = data.audioProvider || 'openai';
+  if (data.outputFormat !== 'audio' || !data.audioProvider || isLocalSpeechProvider(data.audioProvider)) return null;
+  const provider = data.audioProvider;
   const voiceIssue = getAudioVoiceIssue(data);
   if (voiceIssue) return voiceIssue;
   const providers = {

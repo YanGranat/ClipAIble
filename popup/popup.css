@@ -817,6 +817,14 @@ body[data-theme="light"] .btn-secondary:hover {
   margin-top: 0;
 }
 
+.generation-key-hint {
+  color: var(--text-secondary);
+  text-align: center;
+  text-wrap: balance;
+  font-size: var(--font-md);
+  line-height: 1.4;
+}
+
 /* Summary button - less prominent than save button */
 .btn-summary {
   width: 100%;
@@ -1844,6 +1852,7 @@ body[data-theme="light"] .setting-item select option:hover {
 }
 
 .checkbox-label input[type="checkbox"] {
+  flex-shrink: 0;
   width: 16px;
   height: 16px;
   accent-color: #4f8cff;
@@ -1857,6 +1866,10 @@ body[data-theme="light"] .checkbox-label input[type="checkbox"] {
 .checkbox-text {
   font-size: 13px;
   color: #e8e8e8;
+}
+
+#useCacheGroup .checkbox-text {
+  text-wrap: balance;
 }
 
 body[data-theme="light"] .checkbox-text {

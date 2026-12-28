@@ -5,6 +5,11 @@ import { log, logWarn } from '../../utils/logging.js';
 import { normalizeSpeechText } from '../../utils/audio-text.js';
 
 const MAX_SENTENCE_LENGTH = 200;
+const UKRAINIAN_DIGITS = ['нуль', 'один', 'два', 'три', 'чотири', "п'ять", 'шість', 'сім', 'вісім', "дев'ять"];
+const UKRAINIAN_LETTERS = [
+  'ей', 'бі', 'сі', 'ді', 'і', 'еф', 'джі', 'ейч', 'ай', 'джей', 'кей', 'ел', 'ем',
+  'ен', 'оу', 'пі', 'к’ю', 'ар', 'ес', 'ті', 'ю', 'ві', 'дабл ю', 'ікс', 'вай', 'зет'
+];
 const RUSSIAN_DECIMAL = /(?<![\p{L}\p{N}.,(\[])(?<![(\[][+−-])(\d+),(\d+)(?:[ \t]*(%|°[CС]))?(?![\p{L}\p{N}]|[.,]\d)/gu;
 
 /** Preserve leading zeroes and units Piper can mispronounce in Russian decimals. */
@@ -16,6 +21,18 @@ function normalizeRussianDecimals(text) {
     if (unit) return spoken + ' градуса Цельсия';
     return spoken;
   });
+}
+
+/** The Ukrainian text model has no digits or Latin letters in its vocabulary. */
+function spellUkrainianSymbols(text) {
+  return text
+    .replace(/[−-](?=\d)/g, ' мінус ')
+    .replace(/(\d)[,.](?=\d)/g, '$1 кома ')
+    .replace(/%/g, ' відсотків ')
+    .replace(/[a-z0-9]+/gi, token => ' ' + [...token.toLowerCase()].map(character =>
+      UKRAINIAN_DIGITS[character] || UKRAINIAN_LETTERS[character.charCodeAt(0) - 97]).join(' ') + ' ')
+    .replace(/[ \t]+([.,!?;:])/g, '$1')
+    .replace(/[ \t]+/g, ' ').trim();
 }
 
 /**
@@ -35,7 +52,9 @@ export function sanitizeText(text, langCode, messageId) {
   log(`[ClipAIble TTS] Text sanitization start`, { messageId, ...beforeStats });
   
   const normalized = normalizeSpeechText(text);
-  const sanitized = langCode === 'ru' ? normalizeRussianDecimals(normalized) : normalized;
+  let sanitized = normalized;
+  if (langCode === 'ru') sanitized = normalizeRussianDecimals(normalized);
+  if (langCode === 'uk') sanitized = spellUkrainianSymbols(normalized);
 
   const afterStats = {
     length: sanitized.length,

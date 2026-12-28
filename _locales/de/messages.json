@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: Artikel als PDF, EPUB, Markdown und Audio speichern"
+  },
   "extensionDescription": {
-    "message": "Webartikel, PDFs und Videountertitel als PDF, EPUB, FB2, Markdown oder Audio speichern. Text und Bildbeschriftungen übersetzen."
+    "message": "Artikel als PDF, EPUB, FB2, Markdown oder Audio speichern. Ohne Konto oder API-Schlüssel. KI-Übersetzung auf Wunsch."
+  },
+  "saveCurrentPage": {
+    "message": "Aktuelle Seite im gewählten Format speichern"
   }
 }

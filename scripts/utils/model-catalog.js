@@ -47,7 +47,7 @@ export function parseModelSelection(value) {
   return { apiModel, reasoningEffort };
 }
 
-export const GEMINI_IMAGE_MODEL = 'gemini-3-pro-image';
+export const GEMINI_IMAGE_MODEL = 'gemini-nano-banana-3';
 
 /** @returns {ModelMetadata} */
 function model(provider, apiModel, options = {}) {

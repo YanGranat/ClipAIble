@@ -1,4 +1,5 @@
 import { buildTocStructure, renderTocAsHtml } from './toc-builder.js';
+import { renderDocumentMath } from './math.js';
 import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // HTML builder for PDF generation
@@ -55,11 +56,11 @@ function getLocalization(language) {
  * @param {boolean} generateToc - Whether to generate TOC
  * @param {boolean} generateAbstract - Whether to generate abstract
  * @param {string} abstract - Abstract text
- * @param {string[]} [titleFragmentIds] - Source targets owned by the document title
- * @param {string} [authorUrl] - Source link owned by the author's byline
+ * @param {Pick<import('../types.js').ExtendedGenerationData, 'titleFragmentIds'|'authorUrl'|'syntheticTitle'>} [metadata] - Header links and title origin
  * @returns {string} HTML document
  */
-export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', publishDate = '', language = 'auto', generateToc = false, generateAbstract = false, abstract = '', titleFragmentIds = [], authorUrl = '') {
+export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', publishDate = '', language = 'auto', generateToc = false, generateAbstract = false, abstract = '', metadata = {}) {
+  const { titleFragmentIds = [], authorUrl = '', syntheticTitle = false } = metadata;
   const prepared = prepareDocumentContent(content, title, sourceUrl, { titleFragmentIds, tableCellFragmentTargets: true });
   const titleAnchor = prepared.titleId ? ` id="${escapeAttr(prepared.titleId)}"` : '';
   content = prepared.content;
@@ -247,7 +248,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   }
 
   // Count words in content
-  const wordCount = countWords(content, title, language);
+  const wordCount = countWords(content, syntheticTitle ? '' : title, language);
   
   // Build meta info block
   const metaItems = [];
@@ -330,7 +331,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
     ${abstractHtml}
     ${tocHtml}
     <div class="article-content">
-      ${contentHtml}
+      ${renderDocumentMath(contentHtml)}
     </div>
   </article>
 </body>
@@ -375,7 +376,7 @@ function countWords(content, title, language) {
     
     if (typeof obj === 'object') {
       if (obj.text && typeof obj.text === 'string') {
-        const clean = stripHtmlAndEntities(obj.text);
+        const clean = obj.format === 'text' ? obj.text : stripHtmlAndEntities(obj.text);
         if (clean) collected.push(clean);
       } else if (obj.html && typeof obj.html === 'string') {
         const clean = stripHtmlAndEntities(obj.html);

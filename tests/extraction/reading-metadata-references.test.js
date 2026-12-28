@@ -128,7 +128,7 @@ describe('Rendered mathematics with canonical source notation', () => {
     const dom = page('<article><h1>Calibration relationships</h1><p>The first scale is <span class="MathJax" id="formula-main-Frame"><nobr aria-hidden="true">r3</nobr><span class="MJX_Assistive_MathML"><math><msup><mi>r</mi><mn>3</mn></msup></math></span></span><script type="math/tex" id="formula-main">r^3</script>, and the second is <span class="MathJax" id="formula-other-Frame"><nobr aria-hidden="true">p/q</nobr><span class="MJX_Assistive_MathML"><math><mfrac><mi>p</mi><mi>q</mi></mfrac></math></span></span><script type="math/tex" id="formula-other">\\frac{p}{q}</script>.</p></article>');
     const before = dom.window.document.body.innerHTML, result = await extract(dom);
     const paragraph = result.content.find(item => item.type === 'paragraph');
-    expect(paragraph.text).toBe('The first scale is <span class="math">r<sup>3</sup></span>, and the second is  $\\frac{p}{q}$ .');
+    expect(paragraph.text).toBe('The first scale is <span class="math">r<sup>3</sup></span>, and the second is <span class="math-tex">$\\frac{p}{q}$</span>.');
     expect(paragraph.text).not.toContain('MathJax');
     expect(dom.window.document.body.innerHTML).toBe(before);
   });

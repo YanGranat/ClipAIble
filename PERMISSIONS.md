@@ -12,7 +12,8 @@ ClipAIble declares the following Chrome extension permissions.
 | `debugger` | Generate PDF documents through Chrome's debugging and print interfaces. |
 | `alarms` | Schedule background processing checks. |
 | `notifications` | Report processing completion and errors. |
-| `contextMenus` | Add save actions to the page context menu. |
+| `contextMenus` | Offer save and copy actions for a page or selected text, and combine selected article tabs into an EPUB. |
+| `clipboardWrite` (optional) | Copy Markdown to the clipboard when you choose a copy command. |
 | `offscreen` | Run PDF processing and local OCR, local speech synthesis, image conversion, and download preparation in a hidden extension document. |
 | `webNavigation` | Inspect the selected tab's frames to identify Chrome's PDF viewer and locate the PDF's source URL. |
 | `<all_urls>` host access | Extract page content, retrieve source images and PDFs, download voice models, and contact configured AI and TTS services. |

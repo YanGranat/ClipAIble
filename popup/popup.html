@@ -140,7 +140,8 @@
       </svg>
 
       <!-- Summary Section -->
-      <button id="generateSummaryBtn" class="btn btn-summary" data-i18n="generateSummary">Generate Summary</button>
+      <p id="generationKeyHint" class="generation-key-hint" role="status" hidden></p>
+      <button id="generateSummaryBtn" class="btn btn-summary" data-i18n="generateSummary" aria-describedby="generationKeyHint">Generate Summary</button>
       <div id="summaryContainer" class="summary-container hidden">
         <div class="summary-header">
           <button id="summaryToggle" class="summary-toggle" aria-expanded="false" aria-controls="summaryContent">
@@ -159,7 +160,7 @@
       </div>
 
       <!-- Key theses Section -->
-      <button id="generateKeyThesesBtn" class="btn btn-summary" data-i18n="generateKeyTheses">Key claims</button>
+      <button id="generateKeyThesesBtn" class="btn btn-summary" data-i18n="generateKeyTheses" aria-describedby="generationKeyHint">Key claims</button>
       <div id="keyThesesContainer" class="summary-container hidden">
         <div class="summary-header">
           <button id="keyThesesToggle" class="summary-toggle" aria-expanded="false" aria-controls="keyThesesContent">
@@ -297,9 +298,15 @@
         <div class="setting-item" id="useCacheGroup">
           <label class="checkbox-label">
             <input type="checkbox" id="useCache">
-            <span class="checkbox-text" data-i18n="useCachedSelectors">Use cached selectors</span>
+            <span class="checkbox-text" data-i18n="useCachedSelectors">Reuse the site layout found earlier</span>
           </label>
-          <p class="setting-hint" data-i18n="useCachedSelectorsHint">Skip AI for sites you've saved before</p>
+          <p class="setting-hint" data-i18n="useCachedSelectorsHint">Use saved rules to find the article on this site.</p>
+        </div>
+        <div class="setting-item">
+          <label class="checkbox-label">
+            <input type="checkbox" id="saveToDownloads">
+            <span class="checkbox-text" data-i18n="saveToDownloads">Save directly to Downloads without asking</span>
+          </label>
         </div>
         <!-- Audio Settings (Hidden by default) -->
         <div class="setting-item hidden" id="audioProviderGroup">
@@ -606,7 +613,7 @@
         <div class="setting-item hidden" id="audioVoiceGroup">
           <label for="audioVoice" data-i18n="voice">Voice</label>
           <select id="audioVoice">
-            <option value="marin">Marin</option>
+            <option value="auto" data-i18n="piperAutomaticVoice">Automatic (article language)</option>
           </select>
         </div>
         <div class="setting-item hidden" id="audioSpeedGroup">

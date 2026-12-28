@@ -26,11 +26,82 @@ beforeEach(() => {
 afterEach(() => { createObjectURL.mockRestore(); revokeObjectURL.mockRestore(); });
 
 describe('document content integrity', () => {
+  it('counts literal words in a selection but excludes the generated header from its length', () => {
+    const content = [{ type: 'paragraph', format: 'text', text: 'Measure <x> twice.' }];
+    const render = metadata => new JSDOM(buildHtmlForPdf(content, 'Field report', '', '', '', '', 'en', false, false, '', metadata)).window.document;
+    const selection = render({ syntheticTitle: true });
+    expect(selection.querySelector('h1').textContent).toBe('Field report');
+    expect(selection.querySelector('.word-count').textContent).toBe('3 words');
+    expect(render({}).querySelector('.word-count').textContent).toBe('5 words');
+  });
+  it('keeps distinct sources, languages and local links for chapters with identical anchors', async () => {
+    const chapters = ['en', 'de'].map((detectedLanguage, index) => ({
+      title: 'Chapter ' + (index + 1), detectedLanguage, sourceUrl: 'https://example.org/' + index,
+      content: [
+        { type: 'heading', id: 'notes', level: 2, text: 'Notes' },
+        { type: 'paragraph', html: '<a href="#notes">See notes</a> for ' + detectedLanguage }
+      ]
+    }));
+    const epub = await generateEpub({ title: 'Two articles', chapters, content: [], generateToc: true });
+    const entries = readZipEntries(await epub.arrayBuffer());
+    const xml = file => new JSDOM(entries['OEBPS/' + file].toString('utf8'), { contentType: 'application/xml' }).window.document;
+    const opf = xml('content.opf');
+    expect([...opf.querySelectorAll('spine itemref')].map(node => node.getAttribute('idref'))).toEqual(['nav', 'chapter-1', 'chapter-2']);
+    expect([...xml('nav.xhtml').querySelectorAll('nav a')].map(node => node.getAttribute('href')))
+      .toEqual(['chapter-1.xhtml', 'chapter-2.xhtml']);
+    for (const [index, chapter] of chapters.entries()) {
+      const file = opf.querySelector('#chapter-' + (index + 1)).getAttribute('href');
+      const document = xml(file);
+      expect(document.documentElement.getAttribute('xml:lang')).toBe(chapter.detectedLanguage);
+      expect(document.querySelector('h1').textContent).toBe(chapter.title);
+      expect(document.querySelector('.source a').getAttribute('href')).toBe(chapter.sourceUrl);
+      expect(document.querySelectorAll('#notes')).toHaveLength(1);
+      expect(document.querySelector('main a').getAttribute('href')).toBe('#notes');
+    }
+  });
+  it('puts the chapter links first when the EPUB has a table of contents and marks typeset math', async () => {
+    const content = [
+      { type: 'heading', level: 2, text: 'Input', id: 'input' },
+      { type: 'paragraph', html: 'Scale <span class="math-tex">$\\frac{a}{\\sqrt{b}}$</span>.' },
+      { type: 'heading', level: 2, text: 'Result', id: 'result' },
+      { type: 'paragraph', html: '<code>$x$</code> and $4 or $6 remain literal.' }
+    ];
+    const epub = await generateEpub({ ...base, content, generateToc: true });
+    expect(await generateMarkdown({ ...base, content })).toContain('Scale $\\frac{a}{\\sqrt{b}}$.');
+    const entries = readZipEntries(await epub.arrayBuffer());
+    const xml = name => new JSDOM(entries['OEBPS/' + name].toString('utf8'), { contentType: 'application/xml' }).window.document;
+    const opf = xml('content.opf');
+    expect([...opf.querySelectorAll('spine itemref')].map(item => item.getAttribute('idref'))).toEqual(['nav', 'content']);
+    expect(opf.querySelector('#content').getAttribute('properties')).toBe('mathml');
+    expect([...xml('nav.xhtml').querySelectorAll('nav a')].map(link => link.getAttribute('href')))
+      .toEqual(['content.xhtml#input', 'content.xhtml#result']);
+    const pdf = new JSDOM(buildHtmlForPdf(content, base.title, '', '')).window.document;
+    for (const doc of [pdf, xml('content.xhtml')]) {
+      const fractions = doc.getElementsByTagNameNS('http://www.w3.org/1998/Math/MathML', 'mfrac');
+      expect(fractions).toHaveLength(1);
+      expect(fractions[0].children[1].localName).toBe('msqrt');
+      expect(doc.querySelector('code').textContent).toBe('$x$');
+      expect(doc.body.textContent).toContain('$4 or $6');
+    }
+    const short = await generateEpub({ ...base, content: content.slice(2), generateToc: true });
+    const metadata = epubEntry(await short.arrayBuffer(), 'OEBPS/content.opf');
+    expect(metadata).not.toContain('idref="nav"');
+    expect(metadata).not.toContain('properties="mathml"');
+  });
+
+  it('keeps malformed and external math commands as passive text', () => {
+    const html = buildHtmlForPdf([{ type: 'paragraph', html:
+      '<span class="math-tex">$\\frac{1}$</span> <span class="math-tex">$\\href{https://example.org}{test}$</span>' }], base.title, '', '');
+    const body = new JSDOM(html).window.document.querySelector('.article-content');
+    expect(body.textContent).toContain('\\frac{1}');
+    expect(body.querySelector('a, img, script')).toBeNull();
+  });
+
   it('renders the source author profile on the byline in all document formats', async () => {
     const authorUrl = 'https://example.org/author/avery?edition=field&year=2024';
     const content = [{ type: 'paragraph', text: 'The first measurement was confirmed.' }];
     const data = { ...base, authorUrl, content };
-    const pdf = buildHtmlForPdf(content, base.title, base.author, '', base.sourceUrl, '', 'en', false, false, '', [], authorUrl);
+    const pdf = buildHtmlForPdf(content, base.title, base.author, '', base.sourceUrl, '', 'en', false, false, '', { authorUrl });
     const markdown = await generateMarkdown(data);
     const epub = await generateEpub(data);
     const fb2 = await generateFb2(data);

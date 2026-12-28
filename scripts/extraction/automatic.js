@@ -4077,6 +4077,13 @@ var clipaibleArticleExtractor = (() => {
       if (script?.tagName === "SCRIPT" && /^math\/tex(?:;|$)/i.test(script.getAttribute("type") || "")) {
         latex = script.textContent || "";
       }
+      if (!latex && mathEl.hasAttribute("data-mw")) {
+        try {
+          const source = JSON.parse(mathEl.getAttribute("data-mw"))?.body?.extsrc;
+          if (typeof source === "string") latex = source.trim();
+        } catch {
+        }
+      }
       const img = mathEl.querySelector("img");
       if (!latex && img && img.alt) {
         latex = img.alt;
@@ -4111,8 +4118,10 @@ var clipaibleArticleExtractor = (() => {
         mathEl.replaceWith(wrapper);
       } else if (latex || commonSource) {
         const cleanedLatex = cleanLatexFormula(latex || commonSource);
-        const textNode = container.ownerDocument.createTextNode(` $${cleanedLatex}$ `);
-        mathEl.replaceWith(textNode);
+        const notation = container.ownerDocument.createElement("span");
+        notation.className = "math-tex";
+        notation.textContent = `$${cleanedLatex}$`;
+        mathEl.replaceWith(notation);
       } else {
         const presentation = semanticMath?.namespaceURI === MATHML ? presentationMathText(semanticMath) : (commonVisual || mathEl.querySelector("mjx-math,.katex-html") || mathEl).textContent;
         mathEl.replaceWith(container.ownerDocument.createTextNode(presentation || ""));

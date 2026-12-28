@@ -1,9 +1,9 @@
 // @ts-check
 // Voice selection logic for Piper TTS
 
-import { log, logError, logWarn } from '../../utils/logging.js';
+import { log, logWarn } from '../../utils/logging.js';
 import { DEFAULT_VOICES, FALLBACK_VOICES } from '../utils/constants.js';
-import { findVoiceIdByName, normalizePiperVoiceId } from '../../api/piper-voices-mapping.js';
+import { findVoiceIdByName, normalizePiperVoiceId, PIPER_VOICE_IDS } from '../../api/piper-voices-mapping.js';
 
 // Re-export for convenience
 export { DEFAULT_VOICES, FALLBACK_VOICES };
@@ -31,7 +31,7 @@ export function normalizeLanguageCode(language) {
  * @returns {string} Base language code (e.g., 'en')
  */
 export function getBaseLangCode(language) {
-  let langCode = language.split('-')[0].toLowerCase();
+  let langCode = language.split(/[-_]/)[0].toLowerCase();
   if (langCode === 'ua') {
     langCode = 'uk';
   }
@@ -54,61 +54,29 @@ export function isValidVoiceFormat(voiceId) {
  * @param {string} params.langCode - Language code
  * @param {string} params.messageId - Message ID for logging
  * @param {function(): Promise<any[]>} params.getVoicesWithWorker - Function to get voices
- * @returns {Promise<{voiceId: string, isFallback: boolean}>} Selected voice
+ * @param {function(): Promise<string[]>} params.getStoredWithWorker - Downloaded voice IDs
+ * @returns {Promise<{voiceId: string, downloaded?: boolean}>} Selected voice
  */
-export async function selectVoice({ requestedVoice, langCode, messageId, getVoicesWithWorker }) {
+export async function selectVoice({ requestedVoice, langCode, messageId, getVoicesWithWorker, getStoredWithWorker }) {
   requestedVoice = normalizePiperVoiceId(requestedVoice);
-  let voiceId = null;
-  let isFallback = false;
-  
-  const defaultVoiceForLang = DEFAULT_VOICES[langCode];
-  const defaultVoiceEn = DEFAULT_VOICES['en'];
-  
-  log(`[ClipAIble TTS] Voice selection start`, {
-    messageId,
-    requestedVoice,
-    langCode,
-    defaultVoiceForLang,
-    defaultVoiceEn
-  });
-  
-  // Check if voice is already a valid voice ID format
-  if (requestedVoice && requestedVoice !== '0' && requestedVoice !== '') {
-    if (isValidVoiceFormat(requestedVoice)) {
-      voiceId = requestedVoice;
-      log(`[ClipAIble TTS] Using requested voice directly`, { messageId, voiceId });
-    } else {
-      // Try to find voice by name using mapping
-      voiceId = await findVoiceByNameOrIndex({
-        requestedVoice,
-        langCode,
-        messageId,
-        getVoicesWithWorker
-      });
-      
-      if (!voiceId) {
-        // Fallback to default
-        voiceId = defaultVoiceForLang || defaultVoiceEn || 'en_US-lessac-medium';
-        isFallback = true;
-        log(`[ClipAIble TTS] Voice not found, using default`, { messageId, voiceId });
-      }
-    }
-  } else {
-    // No voice specified, use default
-    voiceId = defaultVoiceForLang || defaultVoiceEn || 'en_US-lessac-medium';
-    log(`[ClipAIble TTS] No voice specified, using default`, { messageId, voiceId });
+  if (requestedVoice && requestedVoice !== 'auto' && requestedVoice !== '0') {
+    const voiceId = isValidVoiceFormat(requestedVoice) ? requestedVoice
+      : await findVoiceByNameOrIndex({ requestedVoice, langCode, messageId, getVoicesWithWorker });
+    if (voiceId) return { voiceId };
   }
-  
-  // Final validation
-  if (!voiceId || voiceId === 'undefined' || voiceId.trim() === '') {
-    voiceId = DEFAULT_VOICES['en'] || 'en_US-lessac-medium';
-    isFallback = true;
-    logWarn(`[ClipAIble TTS] Invalid voiceId, forced to English`, { messageId, voiceId });
+
+  const candidates = PIPER_VOICE_IDS.filter(id => id.startsWith(langCode + '_'));
+  if (!candidates.length) {
+    const unknown = !langCode || ['auto', 'unknown', 'und'].includes(langCode);
+    throw Object.assign(new Error('No matching Piper voice'), {
+      translationKey: unknown ? 'errorPiperUnknownLanguage' : 'errorPiperUnsupportedLanguage',
+      translationParams: unknown ? {} : { language: langCode }
+    });
   }
-  
-  log(`[ClipAIble TTS] Voice selection complete`, { messageId, voiceId, isFallback });
-  
-  return { voiceId, isFallback };
+  const preferred = DEFAULT_VOICES[langCode] || candidates[0];
+  const stored = await getStoredWithWorker();
+  const voiceId = stored.includes(preferred) ? preferred : candidates.find(id => stored.includes(id)) || preferred;
+  return { voiceId, downloaded: stored.includes(voiceId) };
 }
 
 /**

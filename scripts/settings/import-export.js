@@ -14,6 +14,7 @@ import { OPENROUTER_TTS_MODELS, getOpenRouterTtsModel, findOpenRouterTtsVoice, r
 import { OPENROUTER_SPEECH_SETTINGS_KEY, readOpenRouterSpeechProfiles } from '../api/openrouter-speech-options.js';
 import { DEFAULT_PDF_OCR_LANGUAGE, PDF_OCR_LANGUAGE_LABELS } from '../offscreen/pdf/ocr-languages.js';
 import { OPENROUTER_KEY_SLOTS } from '../utils/storage/openrouter-key-slots.js';
+import { SAVE_TO_DOWNLOADS } from '../utils/storage/download-preferences.js';
 
 /** Keep missing and empty settings unchanged when transferring a backup. */
 function transferSetting(key, value) {
@@ -87,6 +88,7 @@ const STORAGE_KEYS_TO_EXPORT = [
   'openai_instructions',
   
   // Output settings
+  SAVE_TO_DOWNLOADS,
   'generate_toc',
   'generate_abstract',
   'page_mode',
@@ -375,6 +377,7 @@ async function importSettingsLocked(jsonData, options) {
     
     // Boolean settings that must be validated
     const BOOLEAN_KEYS = [
+      SAVE_TO_DOWNLOADS,
       'generate_toc',
       'generate_abstract',
       'translate_images',

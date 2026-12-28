@@ -40,25 +40,26 @@ export async function handlePiperTTS(messageId, data, respond, context) {
   let stored = false;
   try {
     assertCurrent();
-    const language = options.language === 'auto' ? detectLanguage(text) : options.language || 'en';
+    const language = !options.language || options.language === 'auto' ? detectLanguage(text) : options.language;
     const langCode = getBaseLangCode(normalizeLanguageCode(language));
-    const { voiceId } = await selectVoice({
-      requestedVoice: options.voice ?? null, langCode, messageId, getVoicesWithWorker
+    const { voiceId, downloaded } = await selectVoice({
+      requestedVoice: options.voice ?? null, langCode, messageId, getVoicesWithWorker, getStoredWithWorker
     });
     assertCurrent();
     await handleVoiceSwitching({ newVoiceId: voiceId, messageId, state, initTTSWorker });
     const downloadedVoiceId = await ensureVoiceDownloaded({
-      voiceId, messageId, getStoredWithWorker, downloadWithWorker
+      voiceId, messageId, downloaded, getStoredWithWorker, downloadWithWorker
     });
     assertCurrent();
-    const sanitizedText = sanitizeText(text, langCode, messageId);
+    const voiceLanguage = getBaseLangCode(voiceId);
+    const sanitizedText = sanitizeText(text, voiceLanguage, messageId);
     if (!sanitizedText.trim()) {
       respond({ success: false, translationKey: 'errorTtsNoText' });
       return;
     }
     const blob = await synthesizeText({
       text: sanitizedText, speed: options.speed ?? 1, processingRunId, piperProgress, voiceId: downloadedVoiceId,
-      langCode, messageId, predictWithWorker, getStoredWithWorker, downloadWithWorker, removeWithWorker, state, assertCurrent
+      langCode: voiceLanguage, messageId, predictWithWorker, getStoredWithWorker, downloadWithWorker, removeWithWorker, state, assertCurrent
     });
     assertCurrent();
     if (!(blob instanceof Blob) || !blob.size) {

@@ -15,6 +15,7 @@ import { setupTtsKeyHandlers } from './handlers/tts-keys.js';
 import { CONFIG } from '../scripts/utils/config.js';
 import { getProviderKeyStorageKey, readSavedKeyMask } from './utils/settings-helpers.js';
 import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
+import { updateGenerationKeyHint } from './settings/api-keys.js';
 
 /**
  * @typedef {Object} WindowWithModules
@@ -277,6 +278,7 @@ export function initHandlers(deps) {
     elements.apiKey?.addEventListener('input', () => {
       keyDraftRevision++;
       elements.apiKey.dataset.provider = elements.apiProviderSelect?.value || '';
+      updateGenerationKeyHint(elements, document.documentElement.lang);
     });
     elements.apiProviderSelect?.addEventListener('change', async () => {
       const provider = elements.apiProviderSelect.value;
@@ -297,6 +299,7 @@ export function initHandlers(deps) {
         delete input.dataset.provider;
         delete input.dataset.encrypted;
         delete input.dataset.decrypted;
+        updateGenerationKeyHint(elements, document.documentElement.lang);
       }
 
       try {
@@ -345,6 +348,23 @@ export function initHandlers(deps) {
     }
     elements.pdfOcrLanguage?.addEventListener('change', () => {
       debouncedSaveSettings(STORAGE_KEYS.PDF_OCR_LANGUAGE, normalizePdfOcrLanguage(elements.pdfOcrLanguage.value));
+    });
+
+    let downloadPreferenceRevision = 0;
+    elements.saveToDownloads?.addEventListener('change', async () => {
+      const checkbox = elements.saveToDownloads;
+      const revision = ++downloadPreferenceRevision;
+      const key = STORAGE_KEYS.SAVE_TO_DOWNLOADS;
+      try {
+        await chrome.storage.local.set({ [key]: checkbox.checked });
+      } catch (error) {
+        logError('Failed to save download preference', error);
+        const saved = await chrome.storage.local.get([key]).catch(() => ({}));
+        const message = await t('downloadPreferenceSaveFailed');
+        if (revision !== downloadPreferenceRevision) return;
+        checkbox.checked = saved[key] === true;
+        showToast(message, 'error', { key: 'downloadPreferenceSaveFailed' });
+      }
     });
 
     if (elements.useCache) {

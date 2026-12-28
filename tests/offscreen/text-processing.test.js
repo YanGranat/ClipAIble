@@ -6,6 +6,11 @@ vi.mock('../../scripts/utils/logging.js', () => ({
 
 import { splitIntoSentences, sanitizeText } from '../../scripts/offscreen/tts/text-processing.js';
 describe('Piper text preservation', () => {
+  it('spells numbers and Latin abbreviations that the Ukrainian text model cannot encode', () => {
+    const text = 'ID 01. Зміна −0,05%.';
+    expect(sanitizeText(text, 'uk')).toBe("ай ді нуль один. Зміна мінус нуль кома нуль п'ять відсотків.");
+    expect(sanitizeText(text, 'en')).toBe(text);
+  });
   it('normalizes typography without deleting letters or mathematical symbols', () => {
     expect(sanitizeText('“Don’t” erase café or naïve names. № 7: €12 + £3 = ¥15 ± 2°.', 'en'))
       .toBe('"Don\'t" erase café or naïve names. № 7: €12 + £3 = ¥15 ± 2°.');

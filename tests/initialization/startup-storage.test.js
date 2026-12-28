@@ -14,6 +14,32 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it.each([
+  { audio_voice_map: { current: { offline: 'en_US-lessac-medium' } } },
+  { audio_voice_map: { offline: 'en_GB-alan-medium' } },
+  { audio_voice: 'en_US-ljspeech-high' }
+])('migrates a saved English Piper voice once and preserves subsequent manual choices', async old => {
+  Object.assign(data, { audio_provider: 'offline' }, old);
+  await initializeDefaultSettings();
+  expect(data.audio_voice_map).toEqual({ current: { offline: 'auto' }, version: 2 });
+  expect(data.audio_voice).toBe('auto');
+  data.audio_voice_map.current.offline = data.audio_voice = 'en_US-amy-medium';
+  await initializeDefaultSettings();
+  expect(data.audio_voice_map.current.offline).toBe('en_US-amy-medium');
+  expect(data.audio_voice).toBe('en_US-amy-medium');
+});
+
+it('preserves the other active provider, its voice and non-English Piper preferences', async () => {
+  Object.assign(data, { audio_provider: 'openai', audio_voice: 'marin',
+    audio_voice_map: { current: { offline: 'en_US-amy-medium', openai: 'marin' } } });
+  await initializeDefaultSettings();
+  expect(data).toMatchObject({ audio_provider: 'openai', audio_voice: 'marin',
+    audio_voice_map: { current: { offline: 'auto', openai: 'marin' } } });
+  data.audio_voice_map = { current: { offline: 'fr_FR-siwis-medium' } };
+  await initializeDefaultSettings();
+  expect(data.audio_voice_map.current.offline).toBe('fr_FR-siwis-medium');
+});
+
 it('propagates a failed migration read so startup can be retried', async () => {
   const error = new Error('Storage unavailable');
   storage.get.mockRejectedValueOnce(error);

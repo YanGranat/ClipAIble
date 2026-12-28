@@ -8,6 +8,7 @@ import { encryptApiKey, isMaskedKey, withApiKeyStorageLock } from '../utils/encr
 import { OPENROUTER_KEY_SLOTS, OPENROUTER_KEY_STORAGE_FIELDS, planOpenRouterKeySeparation } from '../utils/storage/openrouter-key-slots.js';
 import { protectStoredStats } from '../stats/index.js';
 import { migratePiperTransferStorage } from './piper-transfer-migration.js';
+import { planPiperVoiceMigration } from '../utils/storage/audio-preferences.js';
 
 /**
  * Migrate existing plain text API keys to encrypted format
@@ -101,12 +102,16 @@ export async function initializeDefaultSettings() {
     await chrome.storage.local.remove(['lastSubtitles', 'pendingSubtitles']);
     const result = await chrome.storage.local.get([
       'use_selector_cache',
+      'audio_provider', 'audio_voice', 'audio_voice_map',
       'enable_selector_caching',
       'transcribe_if_no_subtitles',
       'cobalt_api_url',
       'transcription_settings_cleaned'
     ]);
     
+    const voiceMigration = planPiperVoiceMigration(result);
+    if (voiceMigration) await chrome.storage.local.set(voiceMigration);
+
     // If use_selector_cache is undefined or null, set it to true (default: enabled)
     // Only set if it's truly undefined/null, not if it's explicitly false
     if (result.use_selector_cache === undefined || result.use_selector_cache === null) {

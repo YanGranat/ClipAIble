@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportSettings, importSettings } from '../../scripts/settings/import-export.js';
 import { withPromptStorageLock } from '../../scripts/settings/prompt-catalog.js';
+import { readAudioPreferences } from '../../scripts/utils/storage/audio-preferences.js';
 import { addToSelectorCache, cacheSelectors, clearSelectorCache, getCachedSelectors, invalidateCache, markCacheSuccess } from '../../scripts/cache/selectors.js';
 
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
@@ -18,6 +19,29 @@ beforeEach(() => {
   chrome.storage.local.remove.mockImplementation(async (keys) => {
     for (const key of keys) delete stored[key];
   });
+});
+
+it('round trips direct downloads and rejects non-boolean opt-ins', async () => {
+  stored = { save_to_downloads: true };
+  const backup = await exportSettings();
+  stored = {};
+  await importSettings(backup.data);
+  expect(stored.save_to_downloads).toBe(true);
+  await importSettings(JSON.stringify({ settings: { save_to_downloads: false } }), { overwriteExisting: true });
+  expect(stored.save_to_downloads).toBe(false);
+  const result = await importSettings(JSON.stringify({ settings: { save_to_downloads: 'true' } }), { overwriteExisting: true });
+  expect(stored.save_to_downloads).toBe(false);
+  expect(result.warningTranslations).toContainEqual({ key: 'warningImportBoolean', params: { setting: 'save_to_downloads' } });
+});
+
+it('distinguishes a historical Piper recording preference from an explicit choice in a new backup', async () => {
+  stored = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_US-amy-medium' }, version: 2 } };
+  const backup = await exportSettings();
+  stored = {};
+  await importSettings(backup.data);
+  expect(readAudioPreferences(stored).voices.offline).toBe('en_US-amy-medium');
+  await importSettings(JSON.stringify({ settings: { audio_voice_map: { offline: 'en_US-amy-medium' } } }), { overwriteExisting: true });
+  expect(readAudioPreferences(stored).voices.offline).toBe('auto');
 });
 
 it('round-trips OpenRouter preferences while excluding all three credentials', async () => {

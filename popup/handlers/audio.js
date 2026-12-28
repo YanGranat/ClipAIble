@@ -1,6 +1,7 @@
 // @ts-check
 // Audio handlers (provider, voice, speed, provider-specific settings)
 import { readSelectedVoice } from '../utils/dom-helpers.js';
+import { DEFAULT_AUDIO_PROVIDER } from '../../scripts/api/tts-catalog.js';
 
 /**
  * Setup audio-related handlers
@@ -28,7 +29,7 @@ export function setupAudioHandlers(deps) {
   }
 
   elements.audioVoice?.addEventListener('change', () => {
-    const provider = elements.audioProvider?.value || 'openai';
+    const provider = elements.audioProvider?.value || DEFAULT_AUDIO_PROVIDER;
     if (elements.audioVoice.dataset.provider !== provider) return;
     const voiceId = readSelectedVoice(elements.audioVoice, provider);
     if (voiceId) settingsModule?.saveAudioVoice(provider, voiceId);

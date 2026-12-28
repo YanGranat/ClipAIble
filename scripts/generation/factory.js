@@ -14,7 +14,7 @@ import { log, logError, logDebug } from '../utils/logging.js';
 import { TTSApiKeyManager } from '../utils/api-key-manager.js';
 import { VoiceValidator } from '../utils/voice-validator.js';
 import { CONFIG } from '../utils/config.js';
-import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_OPENAI_TTS_VOICE, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { DEFAULT_AUDIO_PROVIDER, DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
 
 /**
  * @typedef {import('../types.js').GenerationData} GenerationData
@@ -96,6 +96,7 @@ export class DocumentGeneratorFactory {
         await updateProgress(PROCESSING_STAGES.GENERATING, 'statusGeneratingMarkdown', 65, progressOptions);
         const markdownResult = await generateMarkdown({
           ...commonParams,
+          copy: data.copy,
           apiKey: data.apiKey,
           model: data.model
         }, onUpdate);
@@ -105,7 +106,7 @@ export class DocumentGeneratorFactory {
 
       case 'epub': {
         await updateProgress(PROCESSING_STAGES.GENERATING, 'statusGeneratingEpub', 65, progressOptions);
-        const epubResult = await generateEpub(commonParams, onUpdate);
+        const epubResult = await generateEpub({ ...commonParams, chapters: result.chapters }, onUpdate);
         log('✅ EPUB document generated successfully');
         return epubResult;
       }
@@ -128,6 +129,7 @@ export class DocumentGeneratorFactory {
         await updateProgress(PROCESSING_STAGES.GENERATING, 'statusGeneratingPdf', 65, progressOptions);
         const pdfResult = await generatePdf({
           ...commonParams,
+          syntheticTitle: data.selectionText !== undefined,
           apiKey: data.apiKey,
           model: data.model,
           stylePreset: data.stylePreset || 'dark',
@@ -171,7 +173,7 @@ export class DocumentGeneratorFactory {
     await updateProgress(PROCESSING_STAGES.GENERATING, 'statusGeneratingAudio', 65, { processingRunId: data.processingRunId });
     
     // Get TTS API key based on provider
-    const ttsProvider = data.audioProvider || 'openai';
+    const ttsProvider = data.audioProvider || DEFAULT_AUDIO_PROVIDER;
     logDebug('[ClipAIble Background] TTS provider determined', {
       timestamp: Date.now(),
       ttsProvider,
@@ -194,47 +196,6 @@ export class DocumentGeneratorFactory {
       // TTSApiKeyManager already provides localized error messages
       throw error;
     }
-    
-    if (ttsProvider === 'offline') {
-      log('[ClipAIble Background] === OFFLINE TTS DETECTED ===', {
-        timestamp: Date.now(),
-        tabId: data.tabId,
-        hasTabId: !!data.tabId,
-        audioVoice: data.audioVoice,
-        audioVoiceType: typeof data.audioVoice,
-        audioProvider: data.audioProvider
-      });
-      
-      // CRITICAL: Log voice received from popup for offline TTS
-      log(`[ClipAIble Background] ===== OFFLINE TTS VOICE FROM POPUP ===== VOICE="${String(data.audioVoice || '')}" =====`, {
-        timestamp: Date.now(),
-        audioVoice: data.audioVoice,
-        VOICE_STRING: `VOICE="${String(data.audioVoice || '')}"`,
-        audioVoiceType: typeof data.audioVoice,
-        audioVoiceStr: String(data.audioVoice || ''),
-        isNumeric: /^\d+$/.test(String(data.audioVoice || '')),
-        isValidFormat: data.audioVoice && (String(data.audioVoice).includes('_') || String(data.audioVoice).includes('-')),
-        willCauseReset: /^\d+$/.test(String(data.audioVoice || '')) || (data.audioVoice && !String(data.audioVoice).includes('_') && !String(data.audioVoice).includes('-'))
-      });
-    }
-    
-    // DETAILED LOGGING: Voice received in factory
-    log('[ClipAIble Background] ===== VOICE IN FACTORY =====', {
-      timestamp: Date.now(),
-      ttsProvider,
-      audioVoice: data.audioVoice,
-      audioVoiceType: typeof data.audioVoice,
-      audioVoiceString: String(data.audioVoice || ''),
-      isNumeric: /^\d+$/.test(String(data.audioVoice || '')),
-      hasUnderscore: data.audioVoice && String(data.audioVoice).includes('_'),
-      hasDash: data.audioVoice && String(data.audioVoice).includes('-'),
-      isValidFormat: data.audioVoice && (String(data.audioVoice).includes('_') || String(data.audioVoice).includes('-')),
-      googleTtsVoice: data.googleTtsVoice,
-      defaultVoice: DEFAULT_OPENAI_TTS_VOICE,
-      VOICE_STRING: `VOICE="${String(data.audioVoice || '')}"`,
-      source: 'factory',
-      willBePassedToGenerateAudio: true
-    });
     
     const openRouterSpeech = ttsProvider === 'openrouter'
       ? resolveOpenRouterTtsSelection(data.openrouterTtsModel, data.openrouterTtsVoice) : null;

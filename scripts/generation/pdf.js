@@ -202,8 +202,7 @@ export async function generatePdf(data, updateState) {
       generateToc,
       generateAbstract,
       abstract,
-      data.titleFragmentIds,
-      data.authorUrl
+      { titleFragmentIds: data.titleFragmentIds, authorUrl: data.authorUrl, syntheticTitle: data.syntheticTitle }
     );
     log('HTML built', { length: htmlContent.length, tocEnabled: generateToc });
 

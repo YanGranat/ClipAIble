@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: 웹 문서를 PDF, EPUB, Markdown, 오디오로 저장"
+  },
   "extensionDescription": {
-    "message": "웹 기사, PDF, 동영상 자막을 PDF, EPUB, FB2, Markdown 또는 오디오로 저장하세요. 기사와 이미지 속 텍스트도 번역할 수 있습니다."
+    "message": "계정이나 API 키 없이 웹 문서를 PDF, EPUB, FB2, Markdown 또는 오디오로 저장하세요. 필요할 때 AI 번역을 사용할 수 있습니다."
+  },
+  "saveCurrentPage": {
+    "message": "현재 페이지를 선택한 형식으로 저장"
   }
 }

@@ -1,5 +1,6 @@
 // @ts-check
 import { OPENROUTER_KEY_SLOTS } from '../scripts/utils/storage/openrouter-key-slots.js';
+import { SAVE_TO_DOWNLOADS } from '../scripts/utils/storage/download-preferences.js';
 
 export const ELEMENT_IDS = {
   STATUS_TEXT: 'statusText',
@@ -54,6 +55,7 @@ export const STORAGE_KEYS = {
   PDF_OCR: 'pdf_ocr',
   PDF_OCR_LANGUAGE: 'pdf_ocr_language',
   USE_CACHE: 'use_selector_cache',
+  SAVE_TO_DOWNLOADS,
   ENABLE_CACHE: 'enable_selector_caching',
   ENABLE_STATS: 'enable_statistics',
   OUTPUT_FORMAT: 'output_format',

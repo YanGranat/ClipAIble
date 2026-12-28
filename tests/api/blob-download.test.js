@@ -9,7 +9,7 @@ let listeners;
 beforeEach(() => {
   vi.clearAllMocks(); owner.controller = new AbortController(); listeners = new Set();
   putDownload.mockResolvedValue(); removeDownload.mockResolvedValue();
-  vi.stubGlobal('chrome', { runtime: {
+  vi.stubGlobal('chrome', { storage: { local: { get: vi.fn(async () => ({})) } }, runtime: {
     getURL: path => `chrome-extension://sample/${path}`,
     sendMessage: vi.fn(async message => ({ success: true, url: `blob:chrome-extension://sample/${message.data.operationId}` }))
   }, downloads: {
@@ -18,6 +18,22 @@ beforeEach(() => {
   } });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([[undefined, true], [false, true], ['true', true], [true, false]])(
+  'respects the file picker preference %j for a background download', async (setting, saveAs) => {
+    chrome.storage.local.get.mockResolvedValue({ save_to_downloads: setting });
+    chrome.downloads.search.mockResolvedValue([{ id: 7, state: 'complete' }]);
+    await downloadBlob(new Blob(['sample']), 'example.pdf', 'owner-a');
+    expect(chrome.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ saveAs }));
+  }
+);
+
+it('opens the file picker if reading the download preference fails', async () => {
+  chrome.storage.local.get.mockRejectedValueOnce(new Error('Storage unavailable'));
+  chrome.downloads.search.mockResolvedValue([{ id: 7, state: 'complete' }]);
+  await downloadBlob(new Blob(['sample']), 'example.epub', 'owner-a');
+  expect(chrome.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ saveAs: true }));
+});
 
 it('keeps the Blob alive after download admission and releases it only on completion', async () => {
   const pending = downloadBlob(new Blob(['sample']), 'example.wav', 'owner-a');

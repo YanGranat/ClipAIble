@@ -158,16 +158,18 @@ it('restores provider-specific choices across switches and migrates only the inv
   expect(elements.audioVoice.value).toBe('fr_FR-mls-medium');
 });
 
-it('restores a real Piper voice from an old numeric preference and saves the actual voice ID', () => {
+it('resets a numeric Piper preference to automatic and saves later manual choices', () => {
   voices.current.offline = '0';
   elements.audioProvider.value = 'offline';
   audio.updateAudioProviderUI();
-  expect(elements.audioVoice.value).toBe('en_US-lessac-medium');
-  expect(voices.current.offline).toBe('en_US-lessac-medium');
+  expect(elements.audioVoice.value).toBe('auto');
+  expect(elements.audioVoice.options[0].textContent).toBe('Automatic (article language)');
+  expect(voices.current.offline).toBe('auto');
   setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, settingsModule: audio });
   elements.audioVoice.value = 'en_GB-alan-medium';
   elements.audioVoice.dispatchEvent(new dom.window.Event('change'));
   expect(voices.current.offline).toBe('en_GB-alan-medium');
+  expect(saves).toHaveBeenCalledWith('audio_voice_map', { version: 2, current: { offline: 'en_GB-alan-medium' } });
 });
 
 it('keeps unavailable saved OpenAI voices visible without replacing preferences', () => {

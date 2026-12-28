@@ -76,6 +76,14 @@ describe('packaged Piper SDK build adapter', () => {
     expect(retry.voiceId).toBe('en_US-hfc_female-medium');
     expect(create).toHaveBeenCalledTimes(4);
     expect(release).toHaveBeenCalledTimes(2);
+    Object.assign(config, {
+      phoneme_type: 'text', num_symbols: 30,
+      phoneme_id_map: { '^': [1], '_': [0], '$': [2], 'a': [4], 'e': [5], '\u0301': [6], ' ': [3] }
+    });
+    const textVoice = await context.Piper.TtsSession.create({ voiceId: 'uk_UA-ukrainian_tts-medium' });
+    await textVoice.predict('A É');
+    expect(feeds.at(-1).input.data).toEqual([1, 4, 0, 3, 0, 5, 0, 6, 0, 2]);
+    await expect(textVoice.predict('***')).rejects.toThrow('cannot read this text');
   });
 
   it('fails the build when the supported SDK resource contract changes', async () => {

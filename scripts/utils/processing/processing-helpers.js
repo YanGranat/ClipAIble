@@ -200,6 +200,31 @@ export async function handleStandardArticleProcessing(
 ) {
   (async () => {
     try {
+      if (data.articleTabs) {
+        const chapters = [];
+        for (const tab of data.articleTabs) {
+          if (isCancelled(data.processingRunId)) return;
+          const page = await extractPageContent(tab.id, 'automatic', tab.url);
+          if (page.sourceContentType === 'application/pdf' || detectVideoPlatform(page.url)) {
+            throw quickSaveError('selectArticleTabs', await getUILanguageCached());
+          }
+          const chapterData = { ...data, ...page, articleTabs: undefined };
+          if (await stopForUnavailablePage(chapterData, stopKeepAlive)) return;
+          const article = await processWithoutAI(chapterData, extractFromPageInlined);
+          chapters.push({ ...article, sourceUrl: page.url });
+        }
+        const result = { title: data.title, content: [], chapters, detectedLanguage: chapters[0]?.detectedLanguage };
+        await handleProcessingResult(data, result, stopKeepAlive, continueProcessingPipeline);
+        return;
+      }
+      if (data.selectionText !== undefined) {
+        const content = data.selectionText.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean)
+          .map(text => /** @type {const} */ ({ type: 'paragraph', format: 'text', text }));
+        if (!content.length) throw quickSaveError('errorNoContentExtracted', await getUILanguageCached());
+        const title = data.outputFormat === 'audio' ? '' : data.title;
+        await handleProcessingResult(data, { title, content }, stopKeepAlive, continueProcessingPipeline);
+        return;
+      }
       if (await stopForUnavailablePage(data, stopKeepAlive)) return;
 
       let result;
@@ -335,11 +360,12 @@ export async function extractPageContent(tabId = null, mode = 'automatic', expec
  * @param {import('../../types.js').ExportFormat} outputFormat - Output format
  * @param {number} [tabId] - Source tab
  * @param {string} [expectedUrl] - URL captured with the click
+ * @param {import('../../types.js').QuickSaveOptions} [options] - Native menu action
  * @returns {Promise<import('../../types.js').ProcessingData>} Processing data
  * @throws {Error} If settings loading fails
  * @throws {Error} If quick save data preparation fails
  */
-export async function prepareQuickSaveProcessingData(outputFormat, tabId, expectedUrl) {
+export async function prepareQuickSaveProcessingData(outputFormat, tabId, expectedUrl, options = {}) {
   // CRITICAL: Use static import - dynamic import() is disallowed in Service Worker
   // Load settings with error handling
   let settings;
@@ -358,6 +384,26 @@ export async function prepareQuickSaveProcessingData(outputFormat, tabId, expect
     throw new Error(tSync('errorValidation', uiLang) + ': Invalid settings data. Please try again.');
   }
   
+  if (options.articleTabs) {
+    const language = await getUILanguageCached();
+    if (options.articleTabs.length < 2 || outputFormat !== 'epub') throw quickSaveError('selectArticleTabs', language);
+    const local = { ...settings, extraction_mode: 'automatic', pdf_language: 'auto', translate_images: false, pdf_ocr: false };
+    const title = tSync('articleCollection', language, { count: options.articleTabs.length });
+    const data = await prepareQuickSaveData(local, 'epub', tabId, '', '', title);
+    return { ...data, url: expectedUrl, articleTabs: options.articleTabs, generateToc: true };
+  }
+  if (options.selectionText !== undefined) {
+    if (!options.selectionText.trim()) throw quickSaveError('errorNoContentExtracted', await getUILanguageCached());
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab?.url) throw quickSaveError('errorTabClosedDuringProcessing', await getUILanguageCached());
+    if (expectedUrl) checkSourceUrl(expectedUrl, tab.url);
+    const selectionSettings = { ...settings, extraction_mode: 'automatic', translate_images: false, pdf_ocr: false };
+    const title = tSync('menuSelection', await getUILanguageCached());
+    // The source URL is attribution only. It must not trigger PDF or video extraction.
+    const data = await prepareQuickSaveData(selectionSettings, outputFormat, tabId, '', '', title, 'text/plain');
+    return { ...data, url: tab.url, selectionText: options.selectionText, copy: options.copy };
+  }
+
   const pageData = await extractPageContent(tabId, readQuickSaveExtractionMode(settings), expectedUrl);
   const processingData = await prepareQuickSaveData(
     settings,
@@ -368,7 +414,7 @@ export async function prepareQuickSaveProcessingData(outputFormat, tabId, expect
     pageData.title,
     pageData.sourceContentType
   );
-  return { ...processingData, sourceContentType: pageData.sourceContentType, sourceHtmlLength: pageData.sourceHtmlLength };
+  return { ...processingData, copy: options.copy, sourceContentType: pageData.sourceContentType, sourceHtmlLength: pageData.sourceHtmlLength };
 }
 
 /**

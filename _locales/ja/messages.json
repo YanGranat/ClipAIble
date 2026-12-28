@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: 記事を PDF、EPUB、Markdown、音声で保存"
+  },
   "extensionDescription": {
-    "message": "ウェブ記事、PDF、動画の字幕をPDF、EPUB、FB2、Markdown、音声として保存できます。記事や画像内のテキストも翻訳できます。"
+    "message": "ウェブ記事を PDF、EPUB、FB2、Markdown、音声で保存。アカウントや API キーは不要です。必要に応じて AI 翻訳も使えます。"
+  },
+  "saveCurrentPage": {
+    "message": "現在のページを選択した形式で保存"
   }
 }

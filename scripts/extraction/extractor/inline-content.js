@@ -134,7 +134,15 @@ export function processMathElements(container, runtimeInputs = new Map()) {
       latex = script.textContent || '';
     }
 
-    // 1. Try img alt attribute (Wikipedia uses this)
+    // Prefer the original expression over a flattened image label.
+    if (!latex && mathEl.hasAttribute('data-mw')) {
+      try {
+        const source = JSON.parse(mathEl.getAttribute('data-mw'))?.body?.extsrc;
+        if (typeof source === 'string') latex = source.trim();
+      } catch {
+        // Fall through to the presentation and accessible text.
+      }
+    }
     const img = mathEl.querySelector('img');
     if (!latex && img && img.alt) {
       latex = img.alt;
@@ -177,8 +185,10 @@ export function processMathElements(container, runtimeInputs = new Map()) {
     } else if (latex || commonSource) {
       // Clean and wrap in markdown math delimiters
       const cleanedLatex = cleanLatexFormula(latex || commonSource);
-      const textNode = container.ownerDocument.createTextNode(` $${cleanedLatex}$ `);
-      mathEl.replaceWith(textNode);
+      const notation = container.ownerDocument.createElement('span');
+      notation.className = 'math-tex';
+      notation.textContent = `$${cleanedLatex}$`;
+      mathEl.replaceWith(notation);
     } else {
       const presentation = semanticMath?.namespaceURI === MATHML
         ? presentationMathText(semanticMath)

@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: Статьи в PDF, EPUB, Markdown и аудио"
+  },
   "extensionDescription": {
-    "message": "Сохраняйте статьи, PDF и субтитры как PDF, EPUB, FB2, Markdown или аудио. Переводите текст статей и надписи на изображениях."
+    "message": "Сохраняйте статьи в PDF, EPUB, FB2, Markdown или аудио без аккаунта и API-ключа. При желании включите перевод с ИИ."
+  },
+  "saveCurrentPage": {
+    "message": "Сохранить текущую страницу в выбранном формате"
   }
 }

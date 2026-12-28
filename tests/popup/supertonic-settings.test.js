@@ -57,7 +57,7 @@ describe('Supertonic settings', () => {
     expect(getSupertonicModelStatus).toHaveBeenCalledOnce();
     selectProvider('offline');
     expect(elements.supertonicModelGroup.classList.contains('hidden')).toBe(true);
-    expect(elements.audioVoice.value).toBe('en_US-lessac-medium');
+    expect(elements.audioVoice.value).toBe('auto');
   });
 
   it('uses only its own ten voices, preserves the saved voice, and applies the supported speed range', () => {

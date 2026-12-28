@@ -3,9 +3,8 @@
 import { log } from '../../utils/logging.js';
 
 /** A worker download resolves after the requested model and configuration are stored. */
-export async function ensureVoiceDownloaded({ voiceId, messageId, getStoredWithWorker, downloadWithWorker }) {
-  const stored = await getStoredWithWorker();
-  if (stored.includes(voiceId)) return voiceId;
+export async function ensureVoiceDownloaded({ voiceId, messageId, downloaded = undefined, getStoredWithWorker, downloadWithWorker }) {
+  if (downloaded ?? (await getStoredWithWorker()).includes(voiceId)) return voiceId;
 
   let lastPercent = -1;
   await downloadWithWorker(voiceId, (loaded, total) => {
@@ -15,6 +14,11 @@ export async function ensureVoiceDownloaded({ voiceId, messageId, getStoredWithW
       log('Piper voice download progress', { messageId, voiceId, percent });
       lastPercent = percent;
     }
+  }).catch(error => {
+    if (error.name === 'AbortError') throw error;
+    throw Object.assign(new Error('Piper voice download failed', { cause: error }), {
+      translationKey: 'errorPiperVoiceDownload', translationParams: { voice: voiceId }
+    });
   });
   return voiceId;
 }

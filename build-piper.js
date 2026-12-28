@@ -29,7 +29,7 @@ export function patchPiperTtsSource(source, filename) {
   replaceOnce(/async predict\(text\) \{/,
     'async predict(text, speed = 1) { if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid speech speed");', 'speed input');
   replaceOnce(/    const input = JSON\.stringify\(\[\{ text: text\.trim\(\) \}\]\);\s+const phonemeIds = await new Promise\(async \(resolve\) => \{[\s\S]*?\n    \}\);(?=\n    const speakerId)/,
-    '    const phonemeIds = await readPiperPhonemes(__privateGet(this, _createPiperPhonemize).bind(this), text, __privateGet(this, _modelConfig).espeak.voice, __privateGet(this, _wasmPaths));', 'phonemizer completion');
+    '    const phonemeIds = await readPiperPhonemes(__privateGet(this, _createPiperPhonemize).bind(this), text, __privateGet(this, _modelConfig), __privateGet(this, _wasmPaths));', 'phonemizer completion');
   replaceOnce(/static async create\(options\) \{\s+const session = new _TtsSession\(options\);\s+await session\.waitReady;\s+return session;\s+\}/,
     `static async create(options) {
       const previous = _TtsSession._instance;
@@ -81,7 +81,20 @@ export function patchPiperTtsSource(source, filename) {
   return source;
 }
 
-async function readPiperPhonemes(createPhonemizer, text, voice, wasmPaths) {
+async function readPiperPhonemes(createPhonemizer, text, config, wasmPaths) {
+  // Text models consume Unicode code points in the voice's own vocabulary.
+  if (config.phoneme_type === 'text') {
+    const map = config.phoneme_id_map;
+    const ids = [...map['^']];
+    const normalized = text.trim().toLowerCase().normalize('NFD').replace(/[’ʼ]/g, "'").replace(/\s+/g, ' ');
+    for (const symbol of normalized) {
+      if (symbol === '^' || symbol === '$' || symbol === '_' || !Object.hasOwn(map, symbol)) continue;
+      ids.push(...map[symbol], ...map['_']);
+    }
+    if (ids.length === map['^'].length) throw new Error('The voice cannot read this text');
+    return ids.concat(map['$']);
+  }
+  const voice = config.espeak.voice;
   let phonemeIds;
   const phonemizer = await createPhonemizer({
     print: output => { phonemeIds = JSON.parse(output).phoneme_ids; },
@@ -133,6 +146,14 @@ async function writePiperBlob(url, blob) {
 
 function validatePiperConfig(value) {
   const config = JSON.parse(value);
+  if (config.phoneme_type === 'text') {
+    const map = config.phoneme_id_map;
+    if (!['^', '_', '$'].every(key => Array.isArray(map?.[key])) ||
+        !Object.values(map).every(ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 16 &&
+          ids.every(id => Number.isSafeInteger(id) && id >= 0 && id < config.num_symbols))) {
+      throw new Error('Invalid speech model vocabulary');
+    }
+  }
   if (typeof config.espeak?.voice !== 'string' || !config.espeak.voice ||
       !Number.isFinite(config.audio?.sample_rate) || config.audio.sample_rate <= 0 ||
       !['noise_scale', 'length_scale', 'noise_w'].every(name => Number.isFinite(config.inference?.[name])) ||

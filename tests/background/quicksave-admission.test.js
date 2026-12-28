@@ -54,7 +54,7 @@ describe('Quick Save admission', () => {
     mocks.notice.mockRejectedValueOnce(failure);
     const clickedUrl = 'https://example.org/article';
     await handleQuickSave('markdown', start, 8, clickedUrl);
-    expect(mocks.prepare).toHaveBeenCalledWith('markdown', 8, clickedUrl);
+    expect(mocks.prepare).toHaveBeenCalledWith('markdown', 8, clickedUrl, {});
     expect(start).toHaveBeenCalledOnce();
     expect(mocks.notice).toHaveBeenCalledOnce();
     expect(mocks.error).not.toHaveBeenCalled();

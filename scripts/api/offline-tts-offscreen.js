@@ -17,19 +17,6 @@ function assertCurrentRun(processingRunId, signal) {
 }
 
 export const OFFLINE_TTS_CONFIG = {
-  DEFAULT_VOICES: {
-    'en': 'en_US-lessac-medium',      // Medium quality for English (verified: exists in library)
-    'ru': 'ru_RU-dmitri-medium',      // Medium quality for Russian (verified: exists in library)
-    'uk': null,                        // Ukrainian not available - quality too poor, use Respeecher instead
-    'de': 'de_DE-thorsten-medium',     // Medium quality for German (verified: exists in library)
-    'fr': 'fr_FR-siwis-medium',        // Medium quality for French (verified: exists in library)
-    'es': 'es_ES-sharvard-medium',      // Medium quality for Spanish (verified: exists in library)
-    'it': 'it_IT-paola-medium',        // Medium quality for Italian (verified: exists in library) - NOTE: riccardo only has x_low which is filtered
-    'pt': 'pt_BR-faber-medium',        // Medium quality for Portuguese (verified: exists in library)
-    'zh': 'zh_CN-huayan-medium',       // Medium quality for Chinese (verified: exists in library)
-    'ja': null,                         // Japanese not available in library
-    'ko': null                          // Korean not available in library
-  },
   DEFAULT_SPEED: 1.0,
   DEFAULT_PITCH: 1.0,
   DEFAULT_VOLUME: 1.0,

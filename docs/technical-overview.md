@@ -24,6 +24,10 @@ For web articles:
 - **AI Selector** uses cached CSS selectors when available and enabled. Otherwise, it asks the selected AI provider for selectors. ClipAIble extracts the matching content locally.
 - **AI Extract** asks the provider to produce structured content from page HTML, using chunks for large inputs.
 
+The context menu accepts either a full page or a selection. For a selection, Chrome supplies plain text. ClipAIble treats each nonempty line as a paragraph and keeps the source URL for attribution. The keyboard shortcut uses the current page and the output format saved by the popup.
+
+The Markdown generator can download a file or write to the clipboard. The copy commands request the optional `clipboardWrite` permission. **Copy for Obsidian** puts available source metadata in YAML at the start of the note.
+
 For PDFs, Automatic parses the text layer and layout with PDF.js. OCR renders every page with PDF.js and recognizes text on the device with a bundled Tesseract worker. **Source Language** selects the bundled recognition model or the default combined model set. **Target Language** controls optional translation of the recognized text. AI modes render pages with PDF.js and send them to an image-capable AI model. To open a local PDF, ClipAIble uses direct file access if Chrome allows it. Otherwise, the popup asks you to choose the matching PDF. See the [PDF module](../scripts/offscreen/pdf/README.md).
 
 YouTube and Vimeo exports use the selected article AI provider to turn available subtitles into an article, regardless of the extraction mode. The output generators create PDF, EPUB, FB2, Markdown, or audio.

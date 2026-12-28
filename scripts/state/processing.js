@@ -667,7 +667,7 @@ export async function cancelProcessing(stopKeepAlive, expectedRunId) {
  * Complete processing successfully
  * @param {import('../types.js').StopKeepAliveFunction} stopKeepAlive - Function to stop keep-alive
  */
-export async function completeProcessing(stopKeepAlive, runId) {
+export async function completeProcessing(stopKeepAlive, runId, statusKey = 'statusDone') {
   const ownerRunId = runId ?? processingRunId;
   if (!isCurrentProcessingRun(ownerRunId)) return;
   if (processingController.signal.aborted) return;
@@ -680,8 +680,8 @@ export async function completeProcessing(stopKeepAlive, runId) {
     isProcessing: false,
     inactivityDeadlineAt: null,
     progress: 100,
-    status: tSync('statusDone', uiLang),
-    statusTranslationKey: 'statusDone',
+    status: tSync(statusKey, uiLang),
+    statusTranslationKey: statusKey,
     statusTranslationParams: {}
   };
   clearDecryptedKeyCache();

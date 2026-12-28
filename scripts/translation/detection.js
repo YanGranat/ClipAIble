@@ -85,9 +85,10 @@ export function detectSourceLanguage(content) {
 /**
  * Detect language from text using character analysis (offline fallback)
  * @param {string} text - Text to analyze
- * @returns {string} Language code (defaults to 'en' if uncertain)
+ * @param {string} [unknownLanguage] - Result for text with no recognizable language
+ * @returns {string} Language code
  */
-export function detectLanguageByCharacters(text) {
+export function detectLanguageByCharacters(text, unknownLanguage = 'en') {
   const textPreview = text && text.length > 500 ? text.substring(0, 500) + '...' : text;
   log('🔍 LANGUAGE DETECTION: Starting character-based language detection', {
     textLength: text?.length || 0,
@@ -98,10 +99,10 @@ export function detectLanguageByCharacters(text) {
   
   if (!text || text.length === 0) {
     log('⚠️ LANGUAGE DETECTION: Empty text, using default', {
-      detectedLanguage: 'en',
+      detectedLanguage: unknownLanguage,
       reason: 'empty text'
     });
-    return 'en';
+    return unknownLanguage;
   }
   
   // Use sample for pattern matching (first 10k chars for better accuracy)
@@ -127,7 +128,7 @@ export function detectLanguageByCharacters(text) {
     if (hebrewMatch.length > latinMatch.length) return 'he';
     if (ukrainianMatch.length > 0) return 'ua';
     if (cyrillicMatch.length > 0) return 'ru';
-    return 'en';
+    return unknownLanguage;
   }
   
   const totalLetters = cyrillicMatch.length + latinMatch.length + chineseMatch.length + 
@@ -148,11 +149,11 @@ export function detectLanguageByCharacters(text) {
   
   if (totalLetters < 20) {
     log('⚠️ LANGUAGE DETECTION: Too few letters for character-based detection, using default', { 
-      detectedLanguage: 'en', 
+      detectedLanguage: unknownLanguage,
       reason: 'too few letters',
       totalLetters
     });
-    return 'en';
+    return unknownLanguage;
   }
   
   // Check for specific scripts (CJK, Arabic) - these have unique character sets
@@ -245,15 +246,15 @@ export function detectLanguageByCharacters(text) {
   const minThreshold = Math.max(10, Math.floor(sample.length / 1000));
   
   if (maxMatches < minThreshold) {
-    log('🌍 LANGUAGE DETECTION: Defaulting to English (no significant language patterns)', { 
-      detectedLanguage: 'en', 
+    log('No significant language patterns', {
+      detectedLanguage: unknownLanguage,
       reason: 'mostly latin but no significant language patterns found', 
       maxMatches, 
       minThreshold,
       matchCounts,
       cyrillicRatio 
     });
-    return 'en';
+    return unknownLanguage;
   }
   
   log('🌍 LANGUAGE DETECTION: Language detected from character patterns', { 
@@ -290,7 +291,7 @@ export async function detectLocalLanguage(text, options = {}) {
   }
   await checkDetectionOwner(options);
   const browserLanguage = browserResult?.isReliable && normalizeDetectedLanguage(browserResult.languages[0]?.language);
-  const detected = browserLanguage || detectLanguageByCharacters(text);
+  const detected = browserLanguage || detectLanguageByCharacters(text, options.unknownLanguage);
   const declared = getDocumentLanguageTag(options.declaredLanguage);
   if (declared !== 'und') {
     const declaredLocale = new Intl.Locale(declared);

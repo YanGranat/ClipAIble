@@ -6,6 +6,37 @@ import { initApiKeys } from '../../popup/settings/api-keys.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('shows the active provider requirement before generation and responds to a draft or saved key', async () => {
+  document.body.innerHTML = '<select id="apiProviderSelect"><option>openai</option><option>claude</option></select>' +
+    '<input id="apiKey" data-provider="openai"><label id="apiKeyLabel"></label><p id="generationKeyHint" hidden></p>';
+  const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
+  const api = initApiKeys({ elements, showToast: vi.fn() });
+  const noop = vi.fn();
+  initHandlers({ elements, STORAGE_KEYS, STYLE_PRESETS: {}, settingsModule: api,
+    log: noop, logError: noop, logWarn: noop, showToast: noop, t: async key => key,
+    decryptApiKey: async value => value, maskApiKey: () => '****saved', debouncedSaveSettings: noop }).setupEventListeners();
+  const { generationKeyHint: hint, apiKey, apiProviderSelect } = elements;
+  await api.updateApiProviderUI();
+  expect(hint.hidden).toBe(false);
+  expect(hint.textContent).toContain('OpenAI');
+  apiKey.value = 'draft';
+  apiKey.dispatchEvent(new Event('input'));
+  expect(hint.hidden).toBe(true);
+  expect(hint.textContent).toBe('');
+  apiKey.value = ' ';
+  apiKey.dispatchEvent(new Event('input'));
+  expect(hint.hidden).toBe(false);
+  await chrome.storage.local.set({ openai_api_key: 'saved' });
+  apiProviderSelect.value = 'claude';
+  apiProviderSelect.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(hint.textContent).toContain('Claude'));
+  apiProviderSelect.value = 'openai';
+  apiProviderSelect.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(apiKey.value).toBe('****saved'));
+  expect(hint.hidden).toBe(true);
+  expect(hint.textContent).toBe('');
+});
+
 it('does not let an earlier provider load replace the current key presentation', async () => {
   document.body.innerHTML = '<select id="provider"><option>openai</option><option>claude</option></select><input id="key">';
   const provider = document.getElementById('provider');

@@ -9,7 +9,7 @@ import { log } from '../../utils/logging.js';
  * @returns {string} Language code (en, ru, uk, de, fr, es, it, pt, zh)
  */
 export function detectLanguage(text) {
-  if (!text || text.length === 0) return 'en';
+  if (!text || text.length === 0) return 'und';
   
   const sample = text.substring(0, 1000);
   let cyrillicCount = 0;
@@ -30,6 +30,7 @@ export function detectLanguage(text) {
     return ukMarkers > ruMarkers && ukMarkers > 3 ? 'uk' : 'ru';
   }
   
+  if (/[\u3040-\u30ff]/.test(sample)) return 'ja';
   if (cjkCount > total * 0.1) return 'zh';
   
   // Check for other languages
@@ -45,7 +46,7 @@ export function detectLanguage(text) {
   };
   
   let maxMatches = 0;
-  let lang = 'en';
+  let lang = 'und';
   
   // Count matches for each language
   const matchCounts = {};
@@ -59,10 +60,9 @@ export function detectLanguage(text) {
   }
   
   // Require minimum threshold to avoid false positives
-  // If no language has significant matches, default to English
   const minThreshold = Math.max(3, Math.floor(sample.length / 200)); // At least 3 matches or 0.5% of text
   if (maxMatches < minThreshold) {
-    lang = 'en';
+    lang = 'und';
   }
   
   // Log language detection for debugging

@@ -155,6 +155,9 @@ export function initState(deps) {
     }
 
     if (phase === 'complete' || (phase === 'idle' && !state.phase && state.status && state.status === await translate('statusDone'))) {
+      if (state.statusTranslationKey === 'copiedToClipboard') {
+        return { kind: 'ready', text: await translate('copiedToClipboard'), translation: { key: 'copiedToClipboard' } };
+      }
       const issue = await readReadinessIssue();
       if (issue) return presentReadinessIssue(issue);
       const format = state.outputFormat || elements.mainFormatSelect?.value;

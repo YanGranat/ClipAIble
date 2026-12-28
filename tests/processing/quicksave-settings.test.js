@@ -54,6 +54,26 @@ it('retains the key requirement for selector extraction', async () => {
   await expect(prepare({ extraction_mode: 'selector' })).rejects.toThrow('No API key');
 });
 
+it('starts automatic audio in Piper without a key before the first popup opens', async () => {
+  await expect(prepare({}, 'audio')).resolves.toMatchObject({
+    audioProvider: 'offline', audioVoice: 'auto', apiKey: '', audioPreparationPrompt: null
+  });
+});
+
+it('migrates the saved English Piper voice on quick save and honors later manual choices', async () => {
+  const settings = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_GB-alan-medium' } } };
+  await expect(prepare(settings, 'audio')).resolves.toMatchObject({ audioVoice: 'auto' });
+  settings.audio_voice_map.version = 2;
+  await expect(prepare(settings, 'audio')).resolves.toMatchObject({ audioVoice: 'en_GB-alan-medium' });
+  await expect(prepare({ audio_provider: 'offline', audio_voice: 'marin' }, 'audio')).resolves.toMatchObject({ audioProvider: 'offline', audioVoice: 'auto' });
+});
+
+it('restores a legacy OpenAI choice on a profile without an explicit provider ID', async () => {
+  await expect(prepare({ audio_voice: 'marin' }, 'audio')).resolves.toMatchObject({ audioProvider: 'openai', audioVoice: 'marin' });
+  await expect(prepare({ audio_voice_map: { current: { openai: 'coral' } } }, 'audio'))
+    .resolves.toMatchObject({ audioProvider: 'openai', audioVoice: 'coral' });
+});
+
 it('uses only the speech key for automatic narration of an article in its original language', async () => {
   const settings = { extraction_mode: 'automatic', api_provider: 'openrouter', audio_provider: 'openrouter',
     openrouter_tts_api_key: 'synthetic-speech-key' };
@@ -111,7 +131,7 @@ it.each(['markdown', 'audio'])('does not enable image editing for hidden %s quic
 
 it('preserves default Gemini settings and leaves automatic language images unchanged', async () => {
   await expect(prepare({ extraction_mode: 'automatic', translate_images: true, pdf_language: 'fr', google_api_key: 'synthetic-google-key', openai_api_key: 'synthetic-text-key' }))
-    .resolves.toMatchObject({ imageTranslationProvider: 'gemini', geminiImageModel: 'gemini-3-pro-image', imageApiKey: 'synthetic-google-key', translateImages: true });
+    .resolves.toMatchObject({ imageTranslationProvider: 'gemini', geminiImageModel: 'gemini-nano-banana-3', imageApiKey: 'synthetic-google-key', translateImages: true });
   await expect(prepare({ extraction_mode: 'automatic', translate_images: true, pdf_language: 'auto', openai_api_key: 'synthetic-image-key' }))
     .resolves.toMatchObject({ translateImages: false, imageApiKey: null });
 });

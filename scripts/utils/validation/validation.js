@@ -18,13 +18,13 @@ export async function validateImageTranslation(data, stopKeepAlive) {
 }
 
 export async function validateAudioApiKeys(data, stopKeepAlive) {
-  if (data.outputFormat !== 'audio' || data.audioProvider === 'offline') return true;
+  if (data.outputFormat !== 'audio' || !data.audioProvider || data.audioProvider === 'offline') return true;
   const localIssue = await getLocalModelIssue(data);
   if (localIssue) return reportRequirementIssue(localIssue, data, stopKeepAlive);
   const voiceIssue = getAudioVoiceIssue(data);
   if (voiceIssue) return reportRequirementIssue(voiceIssue, data, stopKeepAlive);
   let openaiKey;
-  if (!data.audioProvider || data.audioProvider === 'openai') {
+  if (data.audioProvider === 'openai') {
     try {
       openaiKey = (await chrome.storage.local.get(['openai_api_key'])).openai_api_key;
     } catch (error) {

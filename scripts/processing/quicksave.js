@@ -15,6 +15,7 @@ import {
 } from '../utils/storage/settings-helpers.js';
 import { CONFIG, STYLE_PRESETS } from '../utils/config.js';
 import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, resolveGoogleTtsModel, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { readAudioProvider } from '../utils/storage/audio-preferences.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, isImageTranslationEnabled, readGeminiImageModel, readOpenRouterImageModel } from '../api/image-translation-catalog.js';
 import { requiresTextModel, supportsCustomNarration, supportsDocumentAbstract } from './export-requirements.js';
 import { AUDIO_PREPARATION_PROMPT_KEY, readPromptOverrides } from '../settings/prompt-catalog.js';
@@ -73,7 +74,7 @@ export async function prepareQuickSaveData(settings, outputFormat, tabId, html, 
   const useOcr = settings.pdf_ocr === true && detectPdfPage(url, url, sourceContentType);
   const mode = useOcr ? 'ocr' : readQuickSaveExtractionMode(settings);
   const language = settings.pdf_language || 'auto';
-  const audioProvider = String(settingsObj.audio_provider || 'openai');
+  const audioProvider = readAudioProvider(settingsObj);
   const audioPreparationPrompt = supportsCustomNarration(outputFormat, audioProvider) ? readPromptOverrides(settings).audioPreparation ?? null : null;
   
   // Get and decrypt API key

@@ -4,7 +4,7 @@
 import { log, logError, logWarn } from '../../utils/logging.js';
 import { concatenateWav } from '../../utils/wav.js';
 import { splitIntoSentences, checkMemory } from './text-processing.js';
-import { DEFAULT_VOICES, FALLBACK_VOICES } from './voice-selection.js';
+import { FALLBACK_VOICES } from './voice-selection.js';
 
 function reportProgress(processingRunId, sentenceIndex, totalSentences, piperProgress) {
   if (!processingRunId) return;
@@ -245,13 +245,7 @@ async function tryFallbackVoice({
   getStoredWithWorker,
   downloadWithWorker
 }) {
-  let fallbackVoiceId = FALLBACK_VOICES[langCode];
-  
-  if (!fallbackVoiceId || fallbackVoiceId === currentVoiceId) {
-    if (langCode !== 'en') {
-      fallbackVoiceId = FALLBACK_VOICES['en'];
-    }
-  }
+  const fallbackVoiceId = FALLBACK_VOICES[langCode];
   
   if (!fallbackVoiceId || fallbackVoiceId === currentVoiceId) {
     return null;
@@ -264,12 +258,7 @@ async function tryFallbackVoice({
     try {
       await downloadWithWorker(fallbackVoiceId);
     } catch (error) {
-      // Try English default as last resort
-      const englishFallback = DEFAULT_VOICES['en'] || 'en_US-lessac-medium';
-      if (englishFallback !== fallbackVoiceId) {
-        await downloadWithWorker(englishFallback);
-        return englishFallback;
-      }
+      if (error.name === 'AbortError') throw error;
       return null;
     }
   }

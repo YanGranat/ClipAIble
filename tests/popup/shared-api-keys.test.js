@@ -23,6 +23,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('refreshes the generation hint when a shared text key is removed or saved in another field', () => {
+  elements.apiProviderSelect.value = 'openai';
+  elements.apiKey.dataset.provider = 'openai';
+  changed({ openai_api_key: {} }, 'local');
+  expect(elements.generationKeyHint.hidden).toBe(false);
+  expect(elements.generationKeyHint.textContent).toContain('OpenAI');
+  changed({ openai_api_key: { newValue: 'ENC:sample' } }, 'local');
+  expect(elements.generationKeyHint.hidden).toBe(true);
+  expect(elements.generationKeyHint.textContent).toBe('');
+});
+
 it('saves the inline key to the existing encrypted OpenAI slot and leaves the DeepSeek draft alone', async () => {
   elements.apiProviderSelect.value = 'deepseek';
   elements.apiKey.dataset.provider = 'deepseek';

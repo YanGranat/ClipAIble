@@ -72,6 +72,28 @@ describe('Offscreen message routing', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([true, false])('copies text only for the background worker and removes the field (success %s)', success => {
+    const field = { select: vi.fn(), remove: vi.fn() };
+    const reply = vi.fn();
+    const message = { target: 'offscreen', type: 'COPY_MARKDOWN', data: { text: '# Sample' } };
+    const prev = globalThis.document;
+    const dom = { createElement: vi.fn(() => field), body: { append: vi.fn() }, execCommand: vi.fn(() => success) };
+    try {
+      vi.stubGlobal('document', dom);
+      expect(listener(message, { ...trustedSender, tab: { id: 17 } }, reply)).toBe(false);
+      expect(listener(message, { ...trustedSender, url: chrome.runtime.getURL('popup/popup.html') }, reply)).toBe(false);
+      expect(dom.createElement).not.toHaveBeenCalled();
+      expect(listener(message, trustedSender, reply)).toBe(true);
+      expect(field.value).toBe('# Sample');
+      expect(field.select).toHaveBeenCalledOnce();
+      expect(dom.execCommand).toHaveBeenCalledWith('copy');
+      expect(reply).toHaveBeenCalledExactlyOnceWith({ success });
+      expect(field.remove).toHaveBeenCalledOnce();
+    } finally {
+      vi.stubGlobal('document', prev);
+    }
+  });
+
   it('releases resources on cancellation of the active run', async () => {
     start();
     const reply = vi.fn();

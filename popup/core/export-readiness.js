@@ -1,6 +1,6 @@
 // @ts-check
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, readGeminiImageModel, readOpenRouterImageModel, isImageTranslationEnabled } from '../../scripts/api/image-translation-catalog.js';
-import { DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_OPENROUTER_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice } from '../../scripts/api/tts-catalog.js';
+import { DEFAULT_AUDIO_PROVIDER, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_OPENROUTER_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice } from '../../scripts/api/tts-catalog.js';
 import { getImageRequirementIssue, getAudioRequirementIssue, getLocalModelIssue, requiresTextModel, supportsCustomNarration, supportsDocumentAbstract } from '../../scripts/processing/export-requirements.js';
 import { AUDIO_PREPARATION_PROMPT_KEY, readPromptOverrides } from '../../scripts/settings/prompt-catalog.js';
 import { isProviderModelReady, resolveProviderApiKey, readApiKeyDraft } from '../utils/settings-helpers.js';
@@ -25,7 +25,7 @@ export function readExportOptions(elements, getProviderFromModel) {
   const mode = elements.modeSelect?.value || 'automatic';
   const language = elements.languageSelect?.value || 'auto';
   const outputFormat = elements.mainFormatSelect?.value || 'pdf';
-  const audioProvider = elements.audioProvider?.value || 'openai';
+  const audioProvider = elements.audioProvider?.value || DEFAULT_AUDIO_PROVIDER;
   const imageTranslationProvider = elements.imageTranslationProvider?.value || DEFAULT_IMAGE_TRANSLATION_PROVIDER;
   const geminiImageModel = readGeminiImageModel(elements.geminiImageModel?.value);
   const translateImages = mode !== 'ocr' && isImageTranslationEnabled({ translateImages: elements.translateImages?.checked, language, outputFormat });

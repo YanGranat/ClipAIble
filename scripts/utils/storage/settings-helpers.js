@@ -3,8 +3,8 @@
 
 // @ts-check
 
-import { getDefaultTtsVoice } from '../../api/tts-catalog.js';
-import { readStoredAudioSpeed, readStoredVoiceId, readStoredVoiceMap } from './audio-preferences.js';
+import { DEFAULT_AUDIO_PROVIDER, getDefaultTtsVoice } from '../../api/tts-catalog.js';
+import { readAudioPreferences, readStoredAudioSpeed, readStoredVoiceId } from './audio-preferences.js';
 import { resolveStoredModelSelection } from '../model-catalog.js';
 import { decryptApiKey } from '../security/encryption.js';
 import { VoiceValidator } from '../validation/voice-validator.js';
@@ -66,11 +66,10 @@ export async function getDecryptedProviderApiKey(provider, settings) {
  * @returns {string} Voice string
  */
 export function getVoiceFromSettings(audioProvider, settings) {
-  const provider = audioProvider || 'openai';
+  const provider = audioProvider || DEFAULT_AUDIO_PROVIDER;
   const defaultVoice = getDefaultTtsVoice(provider, settings.qwen_model);
-  const voiceMap = readStoredVoiceMap(settings.audio_voice_map);
-  const legacyVoice = !settings.audio_provider || settings.audio_provider === provider ? readStoredVoiceId(settings.audio_voice) : '';
-  const voice = Object.hasOwn(voiceMap, provider) ? voiceMap[provider] : legacyVoice;
+  const { voices } = readAudioPreferences({ ...settings, audio_provider: settings.audio_provider || provider });
+  const voice = Object.hasOwn(voices, provider) ? voices[provider] : '';
   const googleVoice = readStoredVoiceId(settings.google_tts_voice);
   return VoiceValidator.validate(provider, voice, googleVoice, defaultVoice);
 }

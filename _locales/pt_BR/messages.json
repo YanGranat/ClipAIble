@@ -1,5 +1,11 @@
 {
+  "extensionName": {
+    "message": "ClipAIble: Salve artigos em PDF, EPUB, Markdown e áudio"
+  },
   "extensionDescription": {
-    "message": "Salve artigos, PDFs e legendas em PDF, EPUB, FB2, Markdown ou áudio. Traduza o texto dos artigos e das imagens."
+    "message": "Salve artigos em PDF, EPUB, FB2, Markdown ou áudio sem conta nem chave de API. Tradução por IA opcional."
+  },
+  "saveCurrentPage": {
+    "message": "Salvar a página atual no formato escolhido"
   }
 }

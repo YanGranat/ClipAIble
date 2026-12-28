@@ -2,6 +2,7 @@
 import { isMaskedKey } from '../../scripts/utils/security/encryption.js';
 import { STORAGE_KEYS } from '../constants.js';
 import { setApiKeyVisibility } from '../handlers/api-keys.js';
+import { updateGenerationKeyHint } from './api-keys.js';
 
 function isReplaceable(input) {
   return !input.value || isMaskedKey(input.value);
@@ -46,6 +47,7 @@ export function initSharedApiKeys(elements) {
         showMask(input, saved);
         if (saved) input.dataset.encrypted = saved;
         setApiKeyVisibility(input, elements.toggleApiKey, false);
+        updateGenerationKeyHint(elements, document.documentElement.lang);
       }
     }
   });

@@ -4,6 +4,7 @@ import { putDownload, removeDownload, pruneExpiredDownloads } from './download-s
 import { getProcessingSignal } from '../state/processing.js';
 import { CONFIG } from '../utils/config.js';
 import { logWarn } from '../utils/logging.js';
+import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
 
 function saveFileError(message, code) {
   return Object.assign(new Error(message), { code, translationKey: 'errorSaveFileFailed' });
@@ -36,6 +37,8 @@ export async function downloadBlob(blob, filename, processingRunId) {
     if (!response?.success || typeof response.url !== 'string' || !response.url.startsWith(`blob:${chrome.runtime.getURL('')}`)) {
       throw saveFileError('Download URL unavailable', 'DOWNLOAD_UNAVAILABLE');
     }
+    const saveAs = await shouldPromptForDownload();
+    check();
     return new Promise((resolve, reject) => {
       let terminal;
       const inspect = item => {
@@ -46,7 +49,7 @@ export async function downloadBlob(blob, filename, processingRunId) {
       };
       listener = delta => { if (downloadId === undefined) terminal = delta; else inspect(delta); };
       chrome.downloads.onChanged.addListener(listener);
-      chrome.downloads.download({ url: response.url, filename, saveAs: true }).then(async id => {
+      chrome.downloads.download({ url: response.url, filename, saveAs }).then(async id => {
         downloadId = id;
         if (finished || signal?.aborted) { await chrome.downloads.cancel(id).catch(() => {}); return; }
         inspect(terminal);

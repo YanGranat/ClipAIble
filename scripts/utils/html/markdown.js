@@ -228,6 +228,11 @@ export function richMarkdown(value, sourceUrl = '') {
     if (typeof node === 'string') return markdownText(node);
     if (depth > 64) return flattenedText(node);
     if (node.name === 'ul' || node.name === 'ol') return '\n\n' + renderList(node, '', depth) + '\n\n';
+    if (node.name === 'span' && node.attrs.some(attr => attr.name === 'class' && attr.value === 'math-tex') &&
+        node.children.length === 1 && typeof node.children[0] === 'string') {
+      const formula = decodeEntities(node.children[0]);
+      if (/^\$[^$\r\n]+\$$/.test(formula) && !/<\/?[a-z!]/i.test(formula)) return formula;
+    }
     if (node.name === 'code') {
       const code = flattenedText(node, true).replace(/\r\n?|\n/g, ' ');
       if (!code) return '';
