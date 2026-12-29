@@ -48,7 +48,7 @@ export function iterItemsToLines(items, xTolerance = 3, yTolerance = 3, prelimin
   }
   
   // Group items by Y-coordinate using cluster_objects
-  const yClusters = clusterObjects(items, item => item.y, yTolerance, 'Y-coordinate line grouping');
+  const yClusters = clusterObjects(items, item => item.baseline ?? item.y, yTolerance, 'Y-coordinate line grouping');
   
   log(`[PDF v3] iterItemsToLines: Y-clusters created - totalClusters=${yClusters.length}`);
   

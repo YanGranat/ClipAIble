@@ -1,6 +1,6 @@
 // @ts-check
 
-import { getDefaultModel, getModelMetadata } from '../utils/model-catalog.js';
+import { getDefaultModel, getModelMetadata, getRequestReasoningEffort } from '../utils/model-catalog.js';
 import { makeChatImageMessage, postChatCompletion, readChatCompletion, unwrapChatJson } from './chat-completions.js';
 import { createProviderResponseError } from './provider-response.js';
 
@@ -25,10 +25,9 @@ export function parseModelConfig(model) {
 export function getOpenAIRequestConfig(model, { maxTokens, temperature, shortResponse = false, reasoningEffort: requestedEffort } = {}) {
   const selected = typeof model === 'string' && model ? model : getDefaultModel('openai');
   const metadata = getModelMetadata('openai', selected, { strict: true });
-  const { modelName, reasoningEffort } = parseModelConfig(selected);
-  const supportsReasoning = Boolean(metadata?.reasoningEfforts || reasoningEffort);
-  const selectedEffort = requestedEffort && metadata?.reasoningEfforts?.includes(requestedEffort) ? requestedEffort : reasoningEffort;
-  const effort = shortResponse && metadata?.reasoningEfforts?.includes('none') ? 'none' : selectedEffort;
+  const modelName = metadata?.apiModel || selected;
+  const effort = getRequestReasoningEffort(metadata, { shortResponse, reasoningEffort: requestedEffort });
+  const supportsReasoning = Boolean(metadata?.reasoningEfforts || effort);
   /** @type {{model: string, reasoning_effort?: string, max_tokens?: number, max_completion_tokens?: number, temperature?: number, response_format?: {type: 'json_object'}}} */
   const parameters = { model: modelName };
   if (effort) parameters.reasoning_effort = effort;

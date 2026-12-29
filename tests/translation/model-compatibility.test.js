@@ -69,6 +69,8 @@ describe('translation model request compatibility', () => {
 
   it.each([
     ['claude-sonnet-5-5', 'between_tools', 10],
+    ['claude-sonnet-5-6', undefined, 50000],
+    ['claude-opus-5-6', undefined, 50000],
     ['claude-haiku-5-5', 'disabled', 10],
     ['claude-opus-5-5', undefined, 50000]
   ])('uses supported short-language detection settings for %s', async (model, thinkingType, maxTokens) => {
@@ -84,11 +86,20 @@ describe('translation model request compatibility', () => {
     else expect(['disabled', 'between_tools']).not.toContain(body.thinking?.type);
   });
 
-  it('reads all Gemini language-detection answer parts', async () => {
-    const fetchMock = vi.fn(async () => response('gemini', 'fr'));
+  it.each([
+    ['gemini-4-hydrogen', 'low'], ['gemini-4-carbon', 'low'], ['gemini-helium', 'minimal']
+  ])('uses supported thinking levels for %s language and image classification', async (model, thinkingLevel) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response('gemini', 'fr'))
+      .mockResolvedValueOnce(response('gemini', 'yes'));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await detectContentLanguage([{ text: 'The source paragraph is in English.' }], key, 'gemini-4-hydrogen')).toBe('fr');
-    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-4-hydrogen:generateContent');
+    expect(await detectContentLanguage([{ text: 'The source paragraph is in English.' }], key, model)).toBe('fr');
+    expect(await detectImageText(image, 'French', key, model)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toContain('/' + model + ':generateContent');
+      expect(JSON.parse(init.body).generationConfig).toEqual({ thinkingConfig: { thinkingLevel } });
+    }
   });
 
   it.each([
@@ -151,7 +162,7 @@ describe('translation model request compatibility', () => {
   });
 
   it.each([
-    ['gpt-6.1-sol', false], ['gpt-6.1-terra', true], ['gpt-6-luna', true], ['gpt-6-astra', false]
+    ['gpt-6.1-sol', false], ['gpt-6.1-terra', true], ['gpt-6-luna', true], ['gpt-6-astra', false], ['gpt-6.3-astra', false]
   ])('uses a supported short OpenAI classification budget for %s', async (model, optionalReasoning) => {
     const fetchMock = vi.fn(async () => response('openai', 'fr'));
     vi.stubGlobal('fetch', fetchMock);
@@ -166,7 +177,7 @@ describe('translation model request compatibility', () => {
     } else {
       expect(body).not.toHaveProperty('max_completion_tokens');
       expect(body).not.toHaveProperty('temperature');
-      expect(body.reasoning_effort).not.toBe('none');
+      expect(body.reasoning_effort).toBe('low');
     }
   });
 

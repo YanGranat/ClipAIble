@@ -4,6 +4,21 @@ import { callWithRetry } from '../../scripts/utils/retry.js';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it.each([
+  { headers: { 'xi-api-key': 'synthetic-key' } },
+  { method: 'POST', body: 'Sample text', headers: { 'x-goog-api-key': 'synthetic-key' } },
+  { method: 'POST', body: 'Sample text', headers: { Authorization: 'Bearer synthetic-key' } },
+  {}
+])('confines provider requests to the selected endpoint (%#)', async options => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('Complete')));
+  const endpoint = 'https://api.example.org/request';
+  const response = await fetchBufferedResponse(endpoint, { ...options, redirect: 'follow', credentials: 'include' });
+  expect(await response.text()).toBe('Complete');
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({
+    ...options, redirect: 'error', credentials: 'omit'
+  }));
+});
+
 describe('non-streaming response deadlines', () => {
   it('does not schedule a transport retry after the operation was cancelled', async () => {
     vi.useFakeTimers();

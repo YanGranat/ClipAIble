@@ -7,6 +7,12 @@ import { isYouTubeContentSender } from '../utils/security/message-sender.js';
 import { isValidMessageSize } from '../utils/security/security.js';
 import { callWithRetry } from '../utils/retry.js';
 
+// Only extension-defined failure messages may leave a page execution context.
+function subtitleExtractionError(failure) {
+  const unavailable = 'No subtitles found. Make sure subtitles are enabled for this video.';
+  return new Error(failure === unavailable || failure?.message === unavailable ? unavailable : 'Subtitle extraction failed.');
+}
+
 /** Read one request's fallback payload in the page's MAIN world. */
 function readPendingYouTubeSubtitlesInlined(requestId, removeOnly = false) {
   const element = document.getElementById(`ClipAIblePendingSubtitles-${requestId}`);
@@ -31,7 +37,7 @@ function readPendingYouTubeSubtitlesInlined(requestId, removeOnly = false) {
 export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', detectedVideoLanguage = 'unknown') {
   const requestId = crypto.randomUUID();
   const storageKey = `pendingSubtitles-${requestId}`;
-  log('[YouTube subtitles] START', { tabId, targetLanguage, detectedVideoLanguage });
+  log('[YouTube subtitles] Starting extraction');
   logDebug('[YouTube subtitles] CONFIG', {
     VIDEO_SUBTITLES_TIMEOUT: CONFIG.VIDEO_SUBTITLES_TIMEOUT,
     VIDEO_SUBTITLES_CHECK_INTERVAL: CONFIG.VIDEO_SUBTITLES_CHECK_INTERVAL,
@@ -70,84 +76,18 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
       if (!message || !isYouTubeContentSender(sender) || !isValidMessageSize(message) ||
           sender.tab.id !== tabId || message.requestId !== requestId ||
           (message.result && message.result.requestId !== requestId)) return false;
-      // Check both action and type to catch messages in different formats
-      // CRITICAL: Check all possible message formats
-      const isYouTubeSubtitlesResult = 
-        message.action === 'youtubeSubtitlesResult' || 
-        (message.type === 'ClipAIbleYouTubeSubtitles' && message.action === 'youtubeSubtitlesResult') ||
-        (message.type === 'ClipAIbleYouTubeSubtitles' && !message.action) || // Fallback for messages without action
-        (message.type === 'ClipAIbleYouTubeSubtitles' && message.result) || // If result exists, this is our message
-        (message.type === 'ClipAIbleYouTubeSubtitles' && message.error); // If error exists, this is also our message
-      
-      // CRITICAL: Ignore other messages (getState, etc.)
-      if (!isYouTubeSubtitlesResult) {
-        // Not our message, don't handle
-        return false;
+      if (message.action !== 'youtubeSubtitlesResult' || resolved) return false;
+      resolved = true;
+      cleanup();
+      if (message.error) {
+        reject(subtitleExtractionError(message.error));
+      } else if (message.result?.subtitles?.length) {
+        resolve(message.result);
+      } else {
+        reject(new Error('No subtitles found. Make sure subtitles are enabled for this video.'));
       }
-      
-      if (isYouTubeSubtitlesResult) {
-        log('[YouTube subtitles] Message received', {
-          hasError: !!message.error,
-          hasResult: !!message.result,
-          resultSubtitleCount: message.result?.subtitles?.length ?? 0,
-          messageKeys: Object.keys(message || {})
-        });
-
-        if (resolved) {
-          logDebug('[YouTube subtitles] Ignoring duplicate message (already resolved)');
-          return true;
-        }
-
-        resolved = true;
-        cleanup();
-
-        if (message.pageLogs && Array.isArray(message.pageLogs)) {
-          log('[YouTube subtitles] Page script logs (from MAIN world):');
-          message.pageLogs.forEach((line, i) => {
-            log(`  [page ${i + 1}] ${line}`);
-          });
-        }
-
-        try {
-          if (message.error) {
-            if (message.debug && typeof message.debug === 'object') {
-              log('[YouTube subtitles] Debug (why each method failed)', message.debug);
-            }
-            logError('[YouTube subtitles] Error in subtitle extraction', message.error);
-            reject(new Error(message.error));
-          } else if (message.result) {
-            if (!message.result.subtitles || message.result.subtitles.length === 0) {
-              logError('[YouTube subtitles] No subtitles in result', {
-                hasMetadata: !!message.result.metadata,
-                metadataTitle: message.result.metadata?.title
-              });
-              reject(new Error('No subtitles found. Make sure subtitles are enabled for this video.'));
-            } else {
-              log('[YouTube subtitles] SUCCESS from message', {
-                count: message.result.subtitles.length,
-                title: message.result.metadata?.title
-              });
-              resolve(message.result);
-            }
-          } else {
-            logError('[YouTube subtitles] No result in message', { messageKeys: Object.keys(message || {}) });
-            reject(new Error('Subtitle extraction returned no result'));
-          }
-        } catch (error) {
-          logError('[YouTube subtitles] Exception while processing result', error);
-          reject(error);
-        }
-
-        try {
-          sendResponse({ success: true, received: true });
-        } catch (e) {
-          // ignore
-        }
-        return true;
-      }
-      
-      // Not our message, don't handle
-      return false;
+      try { sendResponse({ success: true, received: true }); } catch {}
+      return true;
     };
     
     chrome.runtime.onMessage.addListener(messageListener);
@@ -164,8 +104,8 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
           contentScriptAvailable = true;
           log('Content script is available and responding', { timestamp: pingResult.timestamp });
         }
-      } catch (pingError) {
-        logWarn('Content script not available, attempting to inject it programmatically', pingError);
+      } catch {
+        logWarn('Content script unavailable, attempting to inject it');
         try {
           await chrome.scripting.executeScript({
             target: { tabId },
@@ -178,8 +118,8 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
             contentScriptAvailable = true;
             log('Content script responding after programmatic injection');
           }
-        } catch (injectError) {
-          logWarn('Failed to inject content script programmatically', injectError);
+        } catch {
+          logWarn('Could not inject the subtitle bridge');
         }
         if (!contentScriptAvailable) {
           log('Continuing with inlined script only (result will be returned via executeScript return value)');
@@ -188,25 +128,6 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
       
       // Inject and execute script in page context
       if (resolved) return;
-      log('Executing subtitle extraction script in page context', { 
-        tabId, 
-        contentScriptAvailable,
-        funcType: typeof extractYouTubeSubtitlesInlined,
-        funcName: extractYouTubeSubtitlesInlined?.name || 'unknown'
-      });
-      
-      // CRITICAL: Check that function can be serialized
-      try {
-        // Attempt function serialization for verification
-        const funcString = extractYouTubeSubtitlesInlined.toString();
-        log('Function can be serialized', { 
-          funcLength: funcString.length,
-          funcStartsWith: funcString.substring(0, 50)
-        });
-      } catch (serializeError) {
-        logError('Function serialization check failed', serializeError);
-      }
-      
       chrome.scripting.executeScript({
         target: { tabId },
         world: 'MAIN',
@@ -221,15 +142,6 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
           requestId
         ]
       }).then(results => {
-      log('[YouTube subtitles] executeScript resolved', {
-        hasResults: !!results,
-        resultsLength: results?.length ?? 0,
-        firstResultKeys: results?.[0] ? Object.keys(results[0]) : [],
-        hasResultResult: !!results?.[0]?.result,
-        resultSubtitleCount: results?.[0]?.result?.subtitles?.length ?? 0,
-        hasError: !!(results?.[0] && 'error' in results[0] && results[0].error)
-      });
-
       if (results?.[0]?.result?.requestId === requestId && results[0].result.subtitles?.length > 0 && !resolved) {
         resolved = true;
         cleanup();
@@ -268,17 +180,11 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
                   return;
                 }
               }
-            } catch (domError) {
-              logDebug('[YouTube subtitles] DOM fallback check error', domError);
-            }
+            } catch { /* No fallback is available. */ }
             if (!resolved) {
               resolved = true;
               cleanup();
-              logError('[YouTube subtitles] Script returned no results', {
-                results: results,
-                resultsType: typeof results,
-                resultsIsArray: Array.isArray(results)
-              });
+              logError('[YouTube subtitles] Script returned no results');
               reject(new Error('Failed to execute subtitle extraction script - no results returned'));
             }
           })();
@@ -287,9 +193,7 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
       }
       
       if ('error' in results[0] && results[0].error) {
-        log('[YouTube subtitles] executeScript returned error in results[0]', {
-          errorMessage: (/** @type {{message?: unknown}} */ (results[0].error))?.message ?? String(results[0].error)
-        });
+        const failure = subtitleExtractionError(results[0].error);
         if (!resolved) {
           (async () => {
             try {
@@ -314,22 +218,11 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
                   return;
                 }
               }
-            } catch (domError) {
-              logDebug('[YouTube subtitles] DOM fallback error (error branch)', domError);
-            }
+            } catch { /* No fallback is available. */ }
             if (!resolved) {
               resolved = true;
               cleanup();
-              /** @type {any} */
-              const errorObj = ('error' in results[0] ? results[0].error : null);
-              logError('[YouTube subtitles] Subtitle script error', {
-                error: errorObj,
-                errorMessage: errorObj?.message || String(errorObj),
-                errorName: errorObj?.name,
-                errorStack: errorObj?.stack,
-                frameId: results[0].frameId
-              });
-              reject(new Error(`Subtitle extraction failed: ${errorObj?.message || errorObj}`));
+              reject(failure);
             }
           })();
         }
@@ -400,20 +293,12 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
               }
             }
           }
-        } catch (domError) {
-          logError('DOM check failed in catch block', domError);
-        }
+          } catch { /* No fallback is available. */ }
         
         // If DOM is empty or check failed - continue with reject
         resolved = true;
         cleanup();
-        logError('Script execution failed (catch block)', {
-          error: error,
-          errorMessage: error?.message || String(error),
-          errorStack: error?.stack,
-          errorName: error?.name
-        });
-        reject(error);
+          reject(subtitleExtractionError(error));
       }
     });
     })(); // End of async IIFE
@@ -436,10 +321,6 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
           // Check if this is recent (within last 60 seconds - same as timeout)
           const age = Date.now() - (pendingData.timestamp || 0);
           if (age < 60000) {
-            // Check if this is from injected script direct storage (source: 'injected_script_direct')
-            const isDirectStorage = pendingData.source === 'injected_script_direct';
-            
-            
             resolved = true;
             cleanup();
             
@@ -455,7 +336,6 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
               reject(new Error('No subtitles found in pendingSubtitles'));
             }
             return;
-          } else {
           }
         }
         
@@ -490,8 +370,8 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
         } catch (domError) {
           // Ignore DOM fallback errors (element may not exist)
         }
-      } catch (error) {
-        logError('Failed to check storage for pendingSubtitles', error);
+      } catch {
+        logWarn('Could not check pending subtitle storage');
       }
     };
     
@@ -537,11 +417,10 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
                   metadata: domData.metadata || {}
                 });
                 return; // CRITICAL: exit from timeout, don't continue with reject
-              } else {
               }
             }
-          } catch (domCheckError) {
-            logError('Failed to check DOM fallback during timeout', domCheckError);
+          } catch {
+            logWarn('Could not read pending subtitles during timeout');
           }
         }
         
@@ -562,7 +441,7 @@ export async function extractYouTubeSubtitles(tabId, targetLanguage = 'auto', de
 /**
  * Inline function to extract YouTube subtitles
  * Runs in page context (MAIN world) - can fetch without CORS issues
- * Sends result back via chrome.runtime.sendMessage
+ * Returns the result to executeScript and notifies an active content bridge.
  * Fetch and parsing happens here (in page context)
  * @param {boolean} contentScriptAvailable - Whether content script is loaded and responding
  * @param {number} waitInterval - Wait interval for checking ytInitialPlayerResponse (ms)
@@ -575,16 +454,17 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
   // CRITICAL: executeScript waits for Promise if function returns Promise
   // Therefore return Promise so executeScript waits for result
   return (async () => {
-    /** @type {{ method1?: string, method2?: string, method3?: string, method4?: string, method5?: string, final?: string }} */
-    const debug = {};
-    /** @type {string[]} */
-    const pageLogs = [];
-    const pageLog = (msg) => {
-      pageLogs.push(msg);
-      try { console.log('[ClipAIble:page]', msg); } catch (_) {}
+    // The isolated bridge can forward a result when executeScript loses its reply.
+    // Do not broadcast diagnostics, URLs or exception text to page listeners.
+    const deliver = payload => {
+      if (!contentScriptAvailable) return;
+      try {
+        document.dispatchEvent(new CustomEvent('ClipAIbleSubtitleMessage', {
+          detail: { type: 'ClipAIbleYouTubeSubtitles', action: 'youtubeSubtitlesResult', requestId, ...payload }
+        }));
+      } catch { /* The caller can still use the direct result. */ }
     };
     try {
-      pageLog('start extraction');
       let metadata = {
         title: document.title.replace(' - YouTube', ''),
         author: '',
@@ -626,41 +506,45 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
       if (!videoId) {
         throw new Error('Could not extract video ID from URL');
       }
-      pageLog('videoId=' + videoId + ' targetLang=' + targetLanguage + ' detectedLang=' + detectedVideoLanguage);
-
-      // detectedVideoLanguage is passed as parameter from AI detection in background script
-      // No need to detect here - AI already analyzed video title/description
-
-      console.log('[ClipAIble] Subtitle language selection:', {
-        targetLanguage: targetLanguage,
-        detectedVideoLanguage: detectedVideoLanguage,
-        title: metadata.title,
-        source: 'AI detection from background script'
-      });
-
       // CRITICAL: Check that we are on correct YouTube page
       if (window.location.hostname !== 'youtube.com' && !window.location.hostname.endsWith('.youtube.com')) {
         throw new Error('Not on YouTube page');
       }
 
-      const chooseCaptionTrack = list => {
+      // The page can still hold the previous video's DOM, or a title YouTube translated for the
+      // viewer. The player response is bound to this video ID and carries the published values.
+      const describeVideo = data => {
+        const details = data?.videoDetails;
+        if (details?.videoId !== videoId) return;
+        if (typeof details.title === 'string' && details.title.trim()) metadata.title = details.title.trim();
+        if (typeof details.author === 'string' && details.author.trim()) metadata.author = details.author.trim();
+        const published = data.microformat?.playerMicroformatRenderer?.publishDate;
+        if (typeof published === 'string' && published) metadata.publishDate = published;
+      };
+
+      const chooseCaptionTrack = renderer => {
+        const list = renderer?.captionTracks;
         const tracks = Array.isArray(list) ? list.filter(track => typeof track?.baseUrl === 'string' && track.baseUrl) : [];
         const manual = track => !track.kind;
         const automatic = tracks.filter(track => track.kind === 'asr');
-        const forLanguage = value => {
+        const forLanguage = (value, allowAutomatic = true) => {
           const language = typeof value === 'string' ? value.toLowerCase() : '';
           if (!language || language === 'auto' || language === 'unknown') return null;
-          const matches = tracks.filter(track => {
-            const tag = track.languageCode?.toLowerCase();
-            return tag === language || tag?.startsWith(language + '-');
-          });
-          return matches.find(manual) ?? matches.find(track => track.kind === 'asr');
+          const closeness = track => {
+            const tag = track.languageCode?.toLowerCase() || '';
+            return tag === language ? 3 : tag.startsWith(language + '-') ? 2 : tag.split('-')[0] === language.split('-')[0] ? 1 : 0;
+          };
+          const matches = tracks.filter(closeness).sort((left, right) => closeness(right) - closeness(left));
+          return matches.find(manual) ?? (allowAutomatic ? matches.find(track => track.kind === 'asr') : undefined);
         };
-        // A single ASR track suggests a source language when no preference matches.
-        // Multiple automatic tracks may include alternate audio and are ambiguous.
-        const inferredLanguage = automatic.length === 1 ? automatic[0].languageCode : '';
-        return forLanguage(targetLanguage) ?? forLanguage(detectedVideoLanguage) ?? forLanguage(inferredLanguage) ??
-          tracks.find(manual) ?? automatic[0] ?? tracks[0];
+        // YouTube marks the recorded audio with the ".4" suffix. Dubs use other suffixes and own ASR tracks.
+        const audio = Array.isArray(renderer?.audioTracks) ? renderer.audioTracks : [];
+        const recorded = audio.find(track => /\.4$/.test(track?.audioTrackId || '')) ?? audio[renderer?.defaultAudioTrackIndex ?? 0];
+        const spokenLanguage = recorded?.audioTrackId?.split('.')[0] || (automatic.length === 1 ? automatic[0].languageCode : '');
+        const selected = forLanguage(targetLanguage, false) ?? forLanguage(spokenLanguage) ?? forLanguage(detectedVideoLanguage) ??
+          forLanguage(targetLanguage) ?? tracks.find(manual) ?? automatic[0] ?? tracks[0];
+        if (selected?.languageCode) metadata.language = selected.languageCode;
+        return selected;
       };
       
       // ============================================
@@ -673,20 +557,15 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
       
       /** @type {any} */
       const win = window;
-      pageLog('method1: waiting for yt.config_');
       for (let w = 0; w < 10 && !win.yt?.config_?.INNERTUBE_API_KEY; w++) {
         await new Promise(r => setTimeout(r, 300));
       }
-      pageLog('method1: yt.config_ present=' + !!(win.yt?.config_));
 
       try {
         const apiKey = win.yt?.config_?.INNERTUBE_API_KEY;
         if (!apiKey) {
-          pageLog('method1: INNERTUBE_API_KEY not found');
-          debug.method1 = 'INNERTUBE_API_KEY not found';
           throw new Error('INNERTUBE_API_KEY not found');
         }
-        pageLog('method1: fetch player API (WEB client)');
         const clientName = win.yt?.config_?.INNERTUBE_CLIENT_NAME || 'WEB';
         const clientVersion = win.yt?.config_?.INNERTUBE_CLIENT_VERSION || '2.0';
 
@@ -709,40 +588,22 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
 
         let response = await doPlayerRequest(clientName, clientVersion);
         if (!response.ok) {
-          debug.method1 = `API request failed: ${response.status}`;
           throw new Error(`API request failed: ${response.status}`);
         }
         let apiData = await response.json();
+        describeVideo(apiData);
 
         if (!apiData?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-          pageLog('method1: WEB client has no captionTracks, retrying with ANDROID client');
           response = await doPlayerRequest('ANDROID', '20.10.38');
           if (response.ok) {
             apiData = await response.json();
-            if (apiData?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-              pageLog('method1: ANDROID client returned captionTracks');
-            }
+            describeVideo(apiData);
           }
         }
 
-        if (!apiData?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-          pageLog('method1: API response has no captionTracks');
-          debug.method1 = 'API response has no captionTracks';
-        }
         if (apiData?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-          const tracks = apiData.captions.playerCaptionsTracklistRenderer.captionTracks;
-          pageLog('method1: tracks count=' + (tracks?.length ?? 0));
+          const selectedTrack = chooseCaptionTrack(apiData.captions.playerCaptionsTracklistRenderer);
 
-          const selectedTrack = chooseCaptionTrack(tracks);
-
-          console.log('[ClipAIble] Selected subtitle track (Method 1):', {
-            languageCode: selectedTrack?.languageCode,
-            kind: selectedTrack?.kind,
-            name: selectedTrack?.name?.simpleText,
-            targetLanguage: targetLanguage,
-            detectedVideoLanguage: detectedVideoLanguage
-          });
-                
                 if (selectedTrack?.baseUrl) {
                   subtitleUrl = selectedTrack.baseUrl;
             
@@ -801,12 +662,7 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
             }
           }
         }
-      } catch (apiError) {
-        pageLog('method1: catch ' + (apiError?.message || String(apiError)));
-        if (!debug.method1) {
-          debug.method1 = apiError?.message || String(apiError);
-        }
-      }
+      } catch { /* Try the page's player response. */ }
 
       // ============================================
       // METHOD 2 (FALLBACK): ytInitialPlayerResponse + &fmt=json3
@@ -824,12 +680,6 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
           await new Promise(r => setTimeout(r, waitInterval));
           checkVideo();
         }
-        if (!currentPlayer()?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-          pageLog('method2: ytInitialPlayerResponse has no captionTracks');
-          debug.method2 = 'ytInitialPlayerResponse has no captionTracks';
-        } else {
-          pageLog('method2: ytInitialPlayerResponse has captionTracks');
-        }
         let attempts = 0;
         const maxAttempts = 5;
         let method2Failed = false;
@@ -839,12 +689,9 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
         checkVideo();
         const playerResponse = currentPlayer();
         if (playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks) {
-          const tracks = playerResponse.captions.playerCaptionsTracklistRenderer.captionTracks;
-          pageLog('method2: tracks count=' + (tracks?.length ?? 0));
+          describeVideo(playerResponse);
 
-          const selectedTrack = chooseCaptionTrack(tracks);
-
-          pageLog('method2: selectedTrack lang=' + (selectedTrack?.languageCode ?? 'null') + ' hasBaseUrl=' + !!(selectedTrack?.baseUrl));
+          const selectedTrack = chooseCaptionTrack(playerResponse.captions.playerCaptionsTracklistRenderer);
 
           if (selectedTrack?.baseUrl) {
             subtitleUrl = selectedTrack.baseUrl;
@@ -866,23 +713,15 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
 
             try {
               responseText = await tryFetchUrl(jsonUrl);
-              pageLog('method2: fetch json3 len=' + (responseText?.length ?? 0));
-            } catch (e) {
-              pageLog('method2: fetch json3 failed ' + (e?.message || ''));
-            }
+                } catch { /* Try the original track format. */ }
 
             if (!responseText || responseText.trim().length === 0) {
-              pageLog('method2: json3 empty, trying baseUrl as-is (XML)');
               try {
                 responseText = await tryFetchUrl(subtitleUrl);
-                pageLog('method2: fetch raw len=' + (responseText?.length ?? 0));
-              } catch (e2) {
-                pageLog('method2: fetch raw failed ' + (e2?.message || ''));
-              }
+                  } catch { /* No usable response from this track. */ }
             }
 
             if (!responseText || responseText.trim().length === 0) {
-              if (!debug.method2) debug.method2 = 'timedtext fetch returned empty (json3 and raw)';
               method2Failed = true;
               break;
             }
@@ -900,22 +739,13 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
                   subtitleData = responseText;
                   break;
                 }
-                if (!debug.method2) debug.method2 = 'Invalid JSON: ' + (parseError?.message || '');
               }
             } else if (trimmed.startsWith('<?xml') || trimmed.includes('<text')) {
               subtitleData = responseText;
               break;
-            } else {
-              if (!debug.method2) debug.method2 = 'Unexpected response format';
             }
-          } else {
-            if (!debug.method2) debug.method2 = 'selectedTrack has no baseUrl';
           }
         }
-          
-          if (!subtitleData && !debug.method2) {
-            debug.method2 = 'no captionTracks or fetch failed after retries';
-          }
           
           // If not found and no empty response error, wait and try again
           if (!subtitleData && !method2Failed && attempts < maxAttempts) {
@@ -928,7 +758,6 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
       // METHOD 3 (FALLBACK): HTML Parsing
       // ============================================
       if (!subtitleData) {
-        pageLog('method3: fetch page HTML');
         try {
           const videoPageResponse = await fetch(`https://www.youtube.com/watch?v=${videoId}`);
         
@@ -942,15 +771,8 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
                 const captionsJson = JSON.parse(captionsJsonStr);
                 
                 if (captionsJson?.playerCaptionsTracklistRenderer?.captionTracks) {
-                  const selectedTrack = chooseCaptionTrack(captionsJson.playerCaptionsTracklistRenderer.captionTracks);
+                  const selectedTrack = chooseCaptionTrack(captionsJson.playerCaptionsTracklistRenderer);
 
-                  console.log('[ClipAIble] Selected subtitle track (Method 3):', {
-                    languageCode: selectedTrack?.languageCode,
-                    kind: selectedTrack?.kind,
-                    targetLanguage: targetLanguage,
-                    detectedVideoLanguage: detectedVideoLanguage
-                  });
-                  
                   if (selectedTrack?.baseUrl) {
                     subtitleUrl = selectedTrack.baseUrl;
                     
@@ -988,14 +810,7 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
               }
             }
           }
-        } catch (htmlError) {
-          pageLog('method3: catch ' + (htmlError?.message || String(htmlError)));
-          debug.method3 = htmlError?.message || String(htmlError);
-        }
-        if (!subtitleData && !debug.method3) {
-          pageLog('method3: no captions in HTML');
-          debug.method3 = 'captions not found in page HTML or parse failed';
-        }
+        } catch { /* Continue with timed text. */ }
       }
 
       // ============================================
@@ -1003,12 +818,10 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
       // Used only if all previous methods didn't work
       // ============================================
       if (!subtitleData) {
-        pageLog('method4: timedtext API');
         const browserLang = navigator.language.split('-')[0];
         const languagesToTry = [targetLanguage, detectedVideoLanguage, browserLang, 'en', 'ru', 'ua']
           .filter(language => language && language !== 'auto' && language !== 'unknown');
         const uniqueLangs = [...new Set(languagesToTry)];
-        pageLog('method4: langs=' + uniqueLangs.join(','));
         for (const lang of uniqueLangs) {
           try {
             // Always use JSON format
@@ -1041,10 +854,6 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
           } catch (fetchError) {
             // Continue with next language
           }
-        }
-        if (!subtitleData) {
-          pageLog('method4: no data for any language');
-          debug.method4 = 'timedtext returned no data for any tried language';
         }
       }
 
@@ -1085,44 +894,19 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
               
               if (subtitles.length > 0) {
                 checkVideo();
-                // Send result immediately
-                const result = {
-                  requestId,
-                  subtitles: subtitles,
-                  metadata: metadata
-                };
-                
-                // Send via CustomEvent (the only reliable way)
-                document.dispatchEvent(new CustomEvent('ClipAIbleSubtitleMessage', {
-                  detail: {
-                    type: 'ClipAIbleYouTubeSubtitles',
-                    action: 'youtubeSubtitlesResult',
-                    requestId,
-                    result: result
-                  },
-                  bubbles: true,
-                  cancelable: true
-                }));
-                
+                const result = { requestId, subtitles, metadata };
+                deliver({ result });
                 return result;
               }
             }
           }
-        } catch (textTracksError) {
-          debug.method5 = textTracksError?.message || String(textTracksError);
-        }
-        if (!subtitleData && !debug.method5) {
-          debug.method5 = 'no video textTracks or cues empty';
-        }
+        } catch { /* A native caption track may not be readable. */ }
       }
       
       if (!subtitleData) {
-        pageLog('all methods failed');
-        debug.final = 'all methods failed';
         throw new Error('No subtitles found. Make sure subtitles are enabled for this video.');
       }
 
-      pageLog('subtitleData obtained, parsing');
       // Parse received data
       const subtitles = [];
       
@@ -1134,15 +918,19 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
             return;
           }
           
+          // Segments carry their own spaces. Languages without spaces split words between segments.
           const textParts = event.segs
             .map(seg => seg.utf8 || '')
-            .filter(text => text && text.trim())
-            .join(' ')
+            .join('')
+            .replace(/[\u200B\uFEFF]/g, '')
             .trim();
           
           if (textParts) {
             const startMs = event.tStartMs || event.startTimeMs || 0;
             const durationMs = event.dDurationMs || event.durationMs || 0;
+            // Styled captions publish each line twice, once per visual layer.
+            const previous = subtitles.at(-1);
+            if (previous?.text === textParts && previous.start === startMs / 1000) return;
             
             subtitles.push({
               start: startMs / 1000,
@@ -1209,150 +997,13 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
       }
       
       checkVideo();
-      // Send result
-      const result = {
-        requestId,
-        subtitles: subtitles,
-        metadata: metadata
-      };
-      
-      const messageData = {
-        requestId,
-        type: 'ClipAIbleYouTubeSubtitles',
-        action: 'youtubeSubtitlesResult',
-        result: result,
-        pageLogs: pageLogs
-      };
-      
-      // CRITICAL: CustomEvent on document - the ONLY reliable way
-      // between MAIN world and ISOLATED world in Chrome Extensions
-      // window.postMessage does NOT work between worlds!
-      
-      // Define sendViaCustomEvent function first
-      const sendViaCustomEvent = () => {
-        if (currentVideoId() !== videoId) return;
-        try {
-          // Primary method: CustomEvent on document
-        const customEvent = new CustomEvent('ClipAIbleSubtitleMessage', {
-          detail: messageData,
-          bubbles: true,
-          cancelable: true
-        });
-          
-        document.dispatchEvent(customEvent);
-          
-          // Also try window.postMessage as fallback (though it may not work between worlds)
-          try {
-            window.postMessage(messageData, window.location.origin);
-          } catch (postMsgError) {
-            // Ignore postMessage errors
-          }
-          
-      } catch (e) {
-          try { console.error('[ClipAIble] CustomEvent dispatch failed', e); } catch (_) {}
-        }
-      };
-      
-      // Wait a bit for content script to be ready
-      // Content script should be loaded by manifest.json, but give it a moment
-      // Use setTimeout to ensure content script listener is registered
-      // CRITICAL: Reduced number of retries for performance
-      // 2 retries are enough (immediate + 200ms + 1000ms) instead of 5
-      const sendWithDelay = () => {
-        // Try sending immediately first
-        sendViaCustomEvent();
-        
-        // One retry after short delay to ensure content script is ready
-        setTimeout(() => {
-          sendViaCustomEvent();
-        }, 200);
-        
-        // Final retry after longer delay (only if content script loads very late)
-        setTimeout(() => {
-          sendViaCustomEvent();
-        }, 1000);
-      };
-      
-      const sendViaCustomEventWithRetries = () => {
-        // Always send via CustomEvent (even if direct sendMessage was attempted)
-        if (document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', () => {
-            sendWithDelay();
-          });
-        } else {
-          // Document is ready, send with delay to ensure content script is ready
-          sendWithDelay();
-        }
-      };
-      
-      // CRITICAL: Try chrome.runtime.sendMessage directly (if available in MAIN world)
-      // In some cases chrome.runtime may be available in MAIN world
-      let sendMessageSuccess = false;
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        try {
-          chrome.runtime.sendMessage(messageData, (response) => {
-            if (chrome.runtime.lastError) {
-              // Fallback to CustomEvent
-              sendViaCustomEventWithRetries();
-            } else {
-              // Success - no need to send via CustomEvent
-              sendMessageSuccess = true;
-              return;
-            }
-          });
-        } catch (runtimeError) {
-          // chrome.runtime.sendMessage not available in MAIN world (expected)
-          // Will use CustomEvent below
-        }
-      }
-
-      // CRITICAL: If chrome.runtime.sendMessage is not available or failed,
-      // MUST use CustomEvent to send result to content script
-      if (!sendMessageSuccess) {
-        sendViaCustomEventWithRetries();
-      }
-
-      // Also try window.postMessage as additional fallback
-      // (though it usually doesn't work between MAIN and ISOLATED, but let's try)
-      try {
-        window.postMessage({
-          requestId,
-          type: 'ClipAIbleYouTubeSubtitles',
-          action: 'youtubeSubtitlesResult',
-          result: messageData.result
-        }, '*');
-      } catch (postMessageError) {
-        // Ignore postMessage errors
-      }
-      
-      // Always send via CustomEvent (even if direct sendMessage was attempted)
-      // CustomEvent may work if content script loads later
-      // CRITICAL: CustomEvent is the only way to communicate from MAIN world to ISOLATED world
-      // If content script is not loaded, CustomEvent will not be processed
-      // But we still send it, in case content script loads later
-      sendViaCustomEventWithRetries();
-
-      // Return result so executeScript receives it when content script is not available.
-      // Background then() handler will resolve from results[0].result.
+      const result = { requestId, subtitles, metadata };
+      deliver({ result });
       return result;
-    } catch (error) {
-      try { console.error('[ClipAIble] Subtitle extraction error:', error?.message || error); } catch (_) {}
-      const errorMessageData = {
-        requestId,
-        type: 'ClipAIbleYouTubeSubtitles',
-        action: 'youtubeSubtitlesResult',
-        error: error.message || String(error),
-        debug: debug,
-        pageLogs: pageLogs
-      };
-      try {
-        document.dispatchEvent(new CustomEvent('ClipAIbleSubtitleMessage', {
-          detail: errorMessageData,
-          bubbles: true,
-          cancelable: true
-        }));
-      } catch (e) {}
-      throw error;
+    } catch {
+      const error = 'No subtitles found. Make sure subtitles are enabled for this video.';
+      deliver({ error });
+      throw new Error(error);
     }
   })(); // Return Promise from async IIFE - executeScript will wait for it
 }
@@ -1365,7 +1016,7 @@ function extractYouTubeSubtitlesInlined(contentScriptAvailable, waitInterval, re
  * @returns {Promise<Object>} {subtitles: Array, metadata: Object}
  */
 export async function extractVimeoSubtitles(tabId, targetLanguage = 'auto', signal) {
-  log('Extracting Vimeo subtitles', { tabId, targetLanguage });
+  log('Extracting Vimeo subtitles');
 
   const readPage = async (options = {}, documentId = undefined) => {
     signal?.throwIfAborted();
@@ -1382,40 +1033,21 @@ export async function extractVimeoSubtitles(tabId, targetLanguage = 'auto', sign
   let results;
   try {
     results = await readPage();
-    log('Vimeo script executed', { 
-      hasResults: !!results,
-      resultsLength: results?.length,
-      hasFirstResult: !!results?.[0],
-      firstResultKeys: results?.[0] ? Object.keys(results[0]) : []
-    });
   } catch (scriptError) {
     signal?.throwIfAborted();
-    logError('Failed to execute Vimeo subtitle script', scriptError);
-    throw new Error(`Failed to execute subtitle extraction script: ${scriptError.message}`);
+    throw subtitleExtractionError(scriptError);
   }
   
   if (!results || !results[0]) {
-    logError('Vimeo script returned no results', { results });
+    logError('Vimeo script returned no results');
     throw new Error('Failed to execute subtitle extraction script');
   }
   
   if ('error' in results[0] && results[0].error) {
-    /** @type {any} */
-    const errorObj = results[0].error;
-    logError('Subtitle extraction script error', {
-      error: errorObj,
-      errorMessage: errorObj?.message,
-      errorStack: errorObj?.stack
-    });
-    throw new Error(`Subtitle extraction failed: ${errorObj?.message || errorObj}`);
+    throw subtitleExtractionError(results[0].error);
   }
   
   if (!results[0].result) {
-    logError('Subtitle extraction returned no result', {
-      results: results[0],
-      resultType: typeof results[0].result,
-      resultValue: results[0].result
-    });
     throw new Error('Subtitle extraction returned no result');
   }
   
@@ -1439,34 +1071,26 @@ export async function extractVimeoSubtitles(tabId, targetLanguage = 'auto', sign
           if (parsed?.result?.subtitles?.length) result = parsed.result;
         }
       }
-    } catch (error) {
+    } catch {
       signal?.throwIfAborted();
-      logWarn('Vimeo caption download failed', { name: error?.name });
+      logWarn('Vimeo caption download failed');
     }
     if (!result.subtitles?.length) {
       try {
         const [fallback] = await readPage({ skippedCaptionUrl: result.captionUrl }, documentId);
         if (fallback?.result?.subtitles?.length) result = fallback.result;
-      } catch (error) {
+      } catch {
         signal?.throwIfAborted();
-        logWarn('Vimeo caption fallback failed', { name: error?.name });
+        logWarn('Vimeo caption fallback failed');
       }
     }
   }
   
   if (!result.subtitles || result.subtitles.length === 0) {
-    logError('No subtitles in result', {
-      hasSubtitles: !!result.subtitles,
-      subtitlesLength: result.subtitles?.length,
-      resultKeys: Object.keys(result)
-    });
     throw new Error('No subtitles found. Make sure subtitles are enabled for this video.');
   }
   
-  log('Vimeo subtitles extracted', { 
-    count: result.subtitles.length,
-    title: result.metadata.title 
-  });
+  log('Vimeo subtitles extracted', { count: result.subtitles.length });
   
   return result;
 }
@@ -1481,11 +1105,8 @@ export async function extractVimeoSubtitles(tabId, targetLanguage = 'auto', sign
  * @param {{publishedVtt?: string, skippedCaptionUrl?: string}} [options]
  */
 function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { publishedVtt, skippedCaptionUrl } = {}) {
-  const logError = console.error.bind(console, '[ClipAIble]');
   return (async () => {
     try {
-      // CRITICAL: This runs in MAIN world where modules are not available
-      // console.error is acceptable here as logging module cannot be imported
       const deadline = performance.now() + timeout;
       const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
       const resourceBudget = () => Math.min(retryDelay2 * 5, remaining());
@@ -1608,7 +1229,17 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
         data?.textTracks, data?.request?.text_tracks
       ].flatMap(tracks => Array.isArray(tracks) ? tracks : []);
       const preferredSource = data => {
-        for (const track of rankedTracks(declaredTracks(data), candidate => candidate.kind === 'captions' ? (candidate.auto ? 1 : 2) : 0)) {
+        const tracks = declaredTracks(data);
+        const trackLanguage = track => languageCode(track?.language || track?.lang || track?.srclang);
+        const isGenerated = track => !!track?.auto || /-x-autogen\b/.test(trackLanguage(track));
+        // Vimeo lists translations alphabetically and marks the viewer's language as default,
+        // so only the video language or the speech recognition track names the spoken language.
+        const spoken = (languageCode(data?.video?.locale) || trackLanguage(tracks.find(isGenerated))).split('-')[0];
+        const priority = candidate => {
+          if (spoken && trackLanguage(candidate).split('-')[0] === spoken) return isGenerated(candidate) ? 3 : 4;
+          return candidate.kind === 'captions' ? (candidate.auto ? 1 : 2) : 0;
+        };
+        for (const track of rankedTracks(tracks, priority)) {
           const source = track.src || track.url;
           if (!source) continue;
           try {
@@ -1646,9 +1277,7 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
           }
           const parsedSubtitles = await readDeclaredTrack(source);
           if (parsedSubtitles.length > 0) return { subtitles: parsedSubtitles, metadata };
-        } catch (e) {
-          logError('Method 1 failed:', e);
-        }
+        } catch { /* Try other player configurations. */ }
       }
       
       // ============================================
@@ -1662,9 +1291,7 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
             const parsedSubtitles = readCues(track.cues);
             if (parsedSubtitles.length > 0) return { subtitles: parsedSubtitles, metadata };
           }
-        } catch (e) {
-          logError('Method 2 failed:', e);
-        }
+        } catch { /* Try another player. */ }
       }
       
       // ============================================
@@ -1698,9 +1325,7 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
             }
             if (parsedSubtitles.length > 0) return { subtitles: parsedSubtitles, metadata };
           }
-        } catch (e) {
-          logError('Method 3 failed:', e);
-        }
+        } catch { /* Continue with published track metadata. */ }
       }
       
       // ============================================
@@ -1713,9 +1338,7 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
         try {
           const parsedSubtitles = await readDeclaredTrack(preferredSource(state));
           if (parsedSubtitles.length > 0) return { subtitles: parsedSubtitles, metadata };
-        } catch (e) {
-          logError('Method 4 failed:', e);
-        }
+        } catch { /* Try inline tracks. */ }
       }
       
       // ============================================
@@ -1726,19 +1349,13 @@ function extractVimeoSubtitlesInlined(retryDelay2, targetLanguage, timeout, { pu
         try {
           const parsedSubtitles = await readDeclaredTrack(preferredSource(JSON.parse(script.textContent)));
           if (parsedSubtitles.length > 0) return { subtitles: parsedSubtitles, metadata };
-        } catch (e) {
-          logError('Method 5 failed:', e);
-        }
+        } catch { /* Ignore malformed track metadata. */ }
       }
       
-      // If no subtitles found
-      logError('All methods failed - no subtitles found');
-      throw new Error('No subtitles found. Make sure subtitles are enabled for this video.');
-    } catch (error) {
-      logError('Error in Vimeo subtitle extraction:', error);
-      logError('Error stack:', error.stack);
-      throw error;
+    } catch {
+      throw new Error('Subtitle extraction failed.');
     }
+    throw new Error('No subtitles found. Make sure subtitles are enabled for this video.');
   })(); // Return Promise from async IIFE
 }
 

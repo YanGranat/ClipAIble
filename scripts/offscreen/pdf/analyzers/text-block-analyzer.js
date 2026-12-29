@@ -8,6 +8,7 @@ import { CONFIG } from '../../../utils/config.js';
 import { DEFAULT_METRICS } from '../constants.js';
 import { calculateAverage } from '../utils/array-helpers.js';
 import { processGapBetweenLines, finalizeBlock } from './text-block-helpers.js';
+import { readRowFlow } from './row-flow.js';
 
 /**
  * Analyze visual text blocks (strips) in a column
@@ -37,6 +38,7 @@ export function analyzeTextBlocks(lines, gapAnalysis, visualStructure = null, me
   log(`[PDF v3] analyzeTextBlocks START - ${versionMarker}`);
   
   if (!lines || lines.length < 2) {
+    if (lines?.length) readRowFlow(lines, metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE);
     return {
       blocks: [],
       blockBoundaries: [],
@@ -48,6 +50,8 @@ export function analyzeTextBlocks(lines, gapAnalysis, visualStructure = null, me
   const { normalGapMax, paragraphGapMin, mean } = gapAnalysis;
   const baseFontSize = metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE;
   
+  const flow = readRowFlow(lines, baseFontSize);
+
   // Group lines into visual blocks based on gaps
   // A block is a group of lines where gaps are small (text flows continuously)
   // A boundary is a large gap between blocks (empty space)
@@ -76,7 +80,7 @@ export function analyzeTextBlocks(lines, gapAnalysis, visualStructure = null, me
     const isLastIteration = (i === lines.length - 2); // Last iteration of loop
     
     // Process gap between lines
-    const newBlock = processGapBetweenLines(current, next, gap, currentBlock, gapAnalysis, visualStructure, metrics, i);
+    const newBlock = processGapBetweenLines(current, next, gap, currentBlock, gapAnalysis, visualStructure, metrics, i, flow[i + 1]);
     
     if (newBlock) {
       // Boundary detected - finish current block and start new one

@@ -32,13 +32,15 @@ Install ClipAIble from the Chrome Web Store and pin it from Chrome’s Extension
 4. Choose **PDF** beside **Save**, then click **Save**. Keep the source tab open while ClipAIble reads the page. If Chrome asks for a location, choose a folder and confirm. You can find the completed export in Chrome’s downloads.
 5. Run the export again with **EPUB**, **FB2**, **MD**, or **Audio** selected when you need another format. Audio requires a speech provider or a local voice model.
 
-<img src="https://raw.githubusercontent.com/YanGranat/ClipAIble/main/screenshots/quick-start.png" width="368" alt="ClipAIble toolbar popup showing Ready, Save, and PDF output">
+<img src="https://raw.githubusercontent.com/YanGranat/ClipAIble/main/screenshots/quick-start.png" width="368" alt="ClipAIble toolbar popup showing Ready to save, Save, and PDF output">
 
 An article in **Automatic (no AI)** with its original language can be saved without an API key. The **AI Provider** and **Model** fields configure options that use the article AI model. Retrieving original images can still make requests to the source websites.
 
 The popup shows the active job’s progress and lets you cancel it. If a local PDF asks for a file, keep the popup open while you select it. See [Local PDFs](#local-pdfs).
 
 ## Quick actions
+
+Saving selected text, copying Markdown and combining tabs into one EPUB require **3.4.0 or later**. Check the version at the bottom of the popup if a command is missing.
 
 After accepting the data notice, right-click an article and open **ClipAIble: Page**. Choose a format to save the article with your current settings. The same menu works when you right-click a link or an image in the article.
 
@@ -148,6 +150,10 @@ Try different formats on the same representative article if you are deciding how
 
 You can store keys for several providers and switch among them in the popup. Each provider expects its own key. The account behind the key determines its quota, billing, and model access.
 
+**Replace or remove a key (3.4.2 or later).** Open the popup and select the provider at the top. To replace a saved key, paste the full new key over the masked value and click **Save Keys**. To remove it, clear the field, click **Save Keys**, and look for **API key removed**. This removes the stored copy from ClipAIble. To revoke the key itself, open the provider’s dashboard.
+
+For a key entered under **Settings**, choose the same image or speech provider, clear the corresponding field and use the save button next to it. OpenAI uses one key for article processing, image translation and speech. Removing that key affects all three. Google and OpenRouter have separate key fields for each of these tasks.
+
 | Article AI provider | Get an API key | Official documentation |
 | --- | --- | --- |
 | **OpenAI** | [OpenAI Platform keys](https://platform.openai.com/api-keys) | [API quickstart](https://developers.openai.com/api/docs/quickstart) · [Models](https://developers.openai.com/api/docs/models) |
@@ -208,7 +214,7 @@ Piper and Supertonic run on your device after their files are downloaded. You ca
 
 <img src="https://raw.githubusercontent.com/YanGranat/ClipAIble/main/screenshots/local-audio.png" width="342" alt="Supertonic 3 settings showing an offline model download and the voice selector">
 
-When updating from an older version, a saved English Piper voice switches to automatic selection once. You can choose a specific voice again under **Voice**.
+Older installations could save **en_US-lessac-medium** as the default Piper voice without an explicit choice. When that old setting is first imported or upgraded, ClipAIble switches it to automatic selection. If you prefer Lessac, choose it again under **Voice**. Other manually selected voices are retained.
 
 Downloading the model and generating the narration are separate steps. Get the model while you have a connection, then open a source that is already available and export it. Downloading a local model does not send article text to a speech service. Cloud translation can still be used with a local voice if you choose to translate before narration.
 

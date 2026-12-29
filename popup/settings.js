@@ -1,4 +1,5 @@
 // @ts-check
+import { getProviderKeyStorageKey } from '../scripts/processing/export-credentials.js';
 // Settings module for popup
 // Facade module that imports and combines all settings submodules
 // Handles settings loading, saving, API keys, models, UI updates, etc.
@@ -12,8 +13,9 @@ import { CONFIG } from '../scripts/utils/config.js';
 import { isPdfTab } from '../scripts/utils/pdf.js';
 import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 import { resolveStoredModelSelection } from '../scripts/utils/model-catalog.js';
+import { resolveFontSize } from '../scripts/utils/styles-validation.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, IMAGE_TRANSLATION_PROVIDERS, readGeminiImageModel } from '../scripts/api/image-translation-catalog.js';
-import { getProviderKeyStorageKey, readSavedKeyMask } from './utils/settings-helpers.js';
+import { readSavedKeyMask } from './utils/settings-helpers.js';
 import { setApiKeyVisibility } from './handlers/api-keys.js';
 import { refreshCustomSelectSelection } from './utils/custom-select.js';
 import { ELEMENT_IDS, STORAGE_KEYS } from './constants.js';
@@ -281,111 +283,12 @@ export function initSettings(deps) {
         elements.saveToDownloads.checked = result[STORAGE_KEYS.SAVE_TO_DOWNLOADS] === true;
       }
 
-      // Default: enabled (true) - cache selectors by default
-      // Explicitly check for boolean false to distinguish from undefined/null
-      // CRITICAL FIX: Preserve current checkbox state if storage value is undefined/null
-      // This prevents race conditions where loadSettings() might overwrite a value being saved
-      const useCacheValue = result[STORAGE_KEYS.USE_CACHE];
-      
-      if (useCacheValue === false) {
-        // User explicitly disabled - respect their choice
-        elements.useCache.checked = false;
-      } else if (useCacheValue === true) {
-        // Explicitly enabled
-        elements.useCache.checked = true;
-      } else {
-        // First time or undefined/null
-        // CRITICAL: If checkbox is already unchecked, user likely just unchecked it
-        // Don't override their choice - preserve the unchecked state
-        // Only set to true (default) if checkbox is in its default/checked state
-        if (elements.useCache.checked === false) {
-          // Checkbox is unchecked - preserve user's choice, don't save default
-          // The change event handler will save the value when user changes it
-          // This prevents race conditions where loadSettings() overwrites a value being saved
-        } else {
-          // Checkbox is checked or in default state - safe to set default
-          elements.useCache.checked = true;
-          try {
-            // Save explicitly as boolean true to ensure it's preserved
-            await chrome.storage.local.set({ [STORAGE_KEYS.USE_CACHE]: true });
-          } catch (error) {
-            logError('Failed to save default use_selector_cache setting', error);
-          }
-        }
+      // Defaults are shown in the popup, but only explicit choices belong in a backup.
+      for (const [field, key] of [['useCache', STORAGE_KEYS.USE_CACHE], ['enableCache', STORAGE_KEYS.ENABLE_CACHE],
+        ['enableStats', STORAGE_KEYS.ENABLE_STATS]]) {
+        if (elements[field]) elements[field].checked = result[key] !== false;
       }
 
-      // Load enableCache setting (enable_selector_caching) - INDEPENDENT setting, NO SYNC with useCache
-      if (elements.enableCache) {
-        const enableCacheValue = result[STORAGE_KEYS.ENABLE_CACHE];
-        
-        if (enableCacheValue === false) {
-          elements.enableCache.checked = false;
-        } else if (enableCacheValue === true) {
-          elements.enableCache.checked = true;
-        } else {
-          // First time or undefined/null - default to true
-          elements.enableCache.checked = true;
-          try {
-            await chrome.storage.local.set({ [STORAGE_KEYS.ENABLE_CACHE]: true });
-          } catch (error) {
-            logError('Failed to save default enable_selector_caching setting', error);
-          }
-        }
-      }
-      
-      // Load enableStats setting with migration
-      // CRITICAL FIX: Preserve current checkbox state if storage value is undefined/null
-      // This prevents race conditions where loadSettings() might overwrite a value being saved
-      if (elements.enableStats) {
-        const enableStatsValue = result[STORAGE_KEYS.ENABLE_STATS];
-        
-        log('loadSettings: loading enableStats', {
-          enableStatsValue,
-          valueType: typeof enableStatsValue,
-          isFalse: enableStatsValue === false,
-          isTrue: enableStatsValue === true,
-          isUndefined: enableStatsValue === undefined,
-          isNull: enableStatsValue === null,
-          currentChecked: elements.enableStats.checked
-        });
-        
-        if (enableStatsValue === false) {
-          // User explicitly disabled - respect their choice
-          elements.enableStats.checked = false;
-          log('loadSettings: enableStats set to false (explicitly disabled)');
-        } else if (enableStatsValue === true) {
-          // Explicitly enabled
-          elements.enableStats.checked = true;
-          log('loadSettings: enableStats set to true (explicitly enabled)');
-        } else {
-          // First time or undefined/null - check if stats exist for migration
-          // CRITICAL: If checkbox is already unchecked, user likely just unchecked it
-          // Don't override their choice - preserve the unchecked state
-          // Only set default if checkbox is in its default/checked state
-          if (elements.enableStats.checked === false) {
-            // Checkbox is unchecked - preserve user's choice, don't save default
-            // The change event handler will save the value when user changes it
-            // This prevents race conditions where loadSettings() overwrites a value being saved
-            log('loadSettings: enableStats checkbox is unchecked, preserving user choice (not overwriting)');
-          } else {
-            // Checkbox is checked or in default state - safe to set default
-            // This is first time or value was never explicitly set
-            // Default to enabled (true) for first-time users
-            const shouldEnable = true;
-            
-            elements.enableStats.checked = shouldEnable;
-            
-            // Save default value immediately to prevent loss on popup reload
-            try {
-              await chrome.storage.local.set({ [STORAGE_KEYS.ENABLE_STATS]: shouldEnable });
-              log('loadSettings: enableStats default value saved (first time)', { shouldEnable });
-            } catch (error) {
-              logError('Failed to save default enable_statistics setting', error);
-            }
-          }
-        }
-      }
-      
       const savedFormat = result[STORAGE_KEYS.OUTPUT_FORMAT];
       if (elements.mainFormatSelect && [...elements.mainFormatSelect.options].some(option => option.value === savedFormat)) {
         elements.mainFormatSelect.value = savedFormat;
@@ -449,10 +352,7 @@ export function initSettings(deps) {
       }
       
       if (result[STORAGE_KEYS.FONT_SIZE]) {
-        // Convert old preset values to numbers
-        const oldToNew = { 'small': '24', 'medium': '31', 'large': '38', 'xlarge': '45' };
-        const savedSize = String(result[STORAGE_KEYS.FONT_SIZE]);
-        elements.fontSize.value = oldToNew[savedSize] || savedSize;
+        elements.fontSize.value = String(resolveFontSize(result[STORAGE_KEYS.FONT_SIZE]));
       }
       
       // Apply colors: if preset is not 'custom', use preset colors; otherwise load custom user settings

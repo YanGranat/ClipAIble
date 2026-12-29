@@ -63,6 +63,33 @@ describe('YouTube player response ownership', () => {
     expect(pageFetch.mock.calls.some(([url]) => String(url).includes('v=current-video&source=cached'))).toBe(true);
   });
 
+  it('returns captions without broadcasting page diagnostics or language preferences', async () => {
+    const broadcast = vi.spyOn(dom.window, 'postMessage');
+    dom.window.ytInitialPlayerResponse = player('current-video');
+    pageFetch.mockRejectedValueOnce(new Error('Private diagnostic from the player'));
+    const { value } = await settle('fr', 'de');
+    expect(value.subtitles[0].text).toBe('Current transcript');
+    expect(messages).toEqual([{
+      type: 'ClipAIbleYouTubeSubtitles', action: 'youtubeSubtitlesResult',
+      requestId: expect.any(String), result: expect.objectContaining({ subtitles: value.subtitles })
+    }]);
+    expect(console.log).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('keeps page exceptions out of the failure message and browser console', async () => {
+    Object.defineProperty(dom.window.document, 'title', { get: () => { throw new Error('Private title'); } });
+    const { error } = await settle();
+    expect(error.message).not.toContain('Private title');
+    expect(messages).toEqual([{
+      type: 'ClipAIbleYouTubeSubtitles', action: 'youtubeSubtitlesResult',
+      requestId: expect.any(String), error: expect.stringMatching(/No subtitles found/)
+    }]);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
   it.each([
     [undefined, false, 'ja-asr'],
     ['fr', false, 'fr-manual'],
@@ -78,6 +105,42 @@ describe('YouTube player response ownership', () => {
     expect((await settle(language)).value?.subtitles).toEqual([{ start: 1, duration: 2, text: 'Current transcript' }]);
     const captionRequest = pageFetch.mock.calls.find(([url]) => String(url).includes('source=cached'))?.[0];
     expect(new URL(captionRequest).searchParams.get('track')).toBe(expected);
+  });
+
+  const track = (languageCode, name, kind) => ({ languageCode, kind, baseUrl: `https://www.youtube.com/api/timedtext?v=current-video&source=cached&track=${name}` });
+  const requestedTrack = () => new URL(pageFetch.mock.calls.find(([url]) => String(url).includes('source=cached'))[0]).searchParams.get('track');
+
+  it.each([
+    ['a localized title does not replace the spoken language with a translation', [track('ru', 'ru-manual'), track('en', 'en-manual')], [{ audioTrackId: 'en.4' }], 0, 'ru', 'en-manual'],
+    ['an automatic dub does not replace the original recording', [track('en-US', 'en-dub', 'asr'), track('de-DE', 'de-original', 'asr')],
+      [{ audioTrackId: 'en-US.10' }, { audioTrackId: 'de-DE.4' }], 0, 'en', 'de-original'],
+    ['a requested language still comes first', [track('ru', 'ru-manual'), track('en', 'en-manual')], [{ audioTrackId: 'en.4' }], 0, 'en', 'ru-manual', 'ru']
+  ])('%s', async (_name, tracks, audioTracks, defaultAudioTrackIndex, titleLanguage, expected, target = 'auto') => {
+    const response = player('current-video');
+    Object.assign(response.captions.playerCaptionsTracklistRenderer, { captionTracks: tracks, audioTracks, defaultAudioTrackIndex });
+    dom.window.ytInitialPlayerResponse = response;
+    const { value } = await settle(target, titleLanguage);
+    expect(requestedTrack()).toBe(expected);
+    expect(value.metadata.language).toBe(tracks.find(item => item.baseUrl.endsWith(expected)).languageCode);
+  });
+
+  it('takes the title, channel and date from the player instead of the previous page content', async () => {
+    dom.window.document.body.innerHTML = '<h1 class="ytd-watch-metadata"><yt-formatted-string>Previous video</yt-formatted-string></h1>';
+    const response = player('current-video');
+    Object.assign(response.videoDetails, { title: 'Current video', author: 'Sample channel' });
+    response.microformat = { playerMicroformatRenderer: { publishDate: '2021-04-11T07:00:00-07:00' } };
+    dom.window.ytInitialPlayerResponse = response;
+    expect((await settle()).value.metadata).toMatchObject({ title: 'Current video', author: 'Sample channel', publishDate: expect.stringContaining('2021-04-11') });
+  });
+
+  it('joins caption segments as published and drops doubled styled lines', async () => {
+    dom.window.ytInitialPlayerResponse = player('current-video');
+    const event = (tStartMs, ...text) => ({ tStartMs, dDurationMs: 1000, segs: text.map(utf8 => ({ utf8 })) });
+    pageFetch.mockImplementation(async url => String(url).includes('source=cached')
+      ? { ok: true, text: async () => JSON.stringify({ events: [event(0, 'ド', 'ローン'), event(1000, 'we', ' are', ' here'),
+        event(2000, '\u200BRed light.\u200B'), event(2000, 'Red light.'), event(3000, 'Red light.')] }) }
+      : { ok: false, status: 503, text: async () => '' });
+    expect((await settle()).value.subtitles.map(row => row.text)).toEqual(['ドローン', 'we are here', 'Red light.', 'Red light.']);
   });
 
   it('waits for the current player response after a navigation', async () => {

@@ -185,7 +185,7 @@ export async function prepareContentForAudio(content, title, apiKey, model, lang
 
   const splitProgress = Math.max(15, base);
   update('stageSplittingIntoChunks', splitProgress);
-  const chunks = splitTextIntoChunks(text, maxLength, { preferCompleteSentences: provider === 'supertonic' });
+  const chunks = splitTextIntoChunks(text, maxLength, { preferCompleteSentences: true });
   log('Narration prepared', { provider, chunks: chunks.length, characters: text.length, useCustomPrompt });
   if (!useCustomPrompt) return chunks;
   for (const chunk of chunks) {

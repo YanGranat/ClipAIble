@@ -2,6 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { initProcessing } from '../../popup/core/processing.js';
+import { preparePopupRequest } from '../../scripts/message-handlers/popup-request.js';
+import { captureExportSource } from '../../scripts/extraction/export-source.js';
 import { initSummary } from '../../popup/core/summary.js';
 import { initKeyTheses } from '../../popup/core/key-theses.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
@@ -31,9 +33,34 @@ beforeEach(() => {
   noteAdmission = vi.fn();
   warn = vi.fn();
   processing = initProcessing({ elements, t, setStatus: status, setProgress: noop, showToast: toast,
-    log: noop, logError: noop, logWarn: warn, stopTimerDisplay: noop, decryptApiKey: async value => value,
+    log: noop, logError: noop, logWarn: warn, stopTimerDisplay: noop,
+    sendRequest: async message => chrome.runtime.sendMessage(await preparePopupRequest(message)),
     getProviderFromModel: () => 'claude', startStatePolling: polling, checkProcessingState: checkState,
     getPresentedProcessingRunId: () => presentedRunId, noteProcessingAdmission: noteAdmission, stateRefs: {} });
+});
+
+it.each(['selector', 'extract'])('dispatches %s before storage or page work can be lost on popup close', async mode => {
+  const noop = vi.fn();
+  elements.modeSelect.value = mode;
+  elements.modelSelect.replaceChildren(new Option('Example model', 'example-model'));
+  elements.apiKey.value = '********';
+  elements.apiKey.dataset.encrypted = 'ENC:example-ciphertext';
+  elements.googleApiKey.value = 'inactive-draft';
+  const original = initProcessing({ elements, t, setStatus: status, setProgress: noop, showToast: toast, log: noop,
+    logError: noop, logWarn: warn, stopTimerDisplay: noop, getProviderFromModel: () => 'claude',
+    sourceTab: Promise.resolve({ id: 5, url: page.url, title: page.title }),
+    startStatePolling: polling, checkProcessingState: checkState, stateRefs: {} });
+  const pending = original.handleSavePdf();
+  await Promise.resolve();
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+    action: 'processArticle',
+    data: expect.objectContaining({ tabId: 5, url: page.url, html: '', apiKey: '', mode,
+      popupInputs: { apiKey: { value: '********', dataset: { provider: 'claude', encrypted: 'ENC:example-ciphertext' } } }
+    })
+  });
+  expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+  expect(chrome.storage.local.get).not.toHaveBeenCalled();
+  await pending;
 });
 
 it.each([{ started: false }, undefined, { error: { message: 'Unavailable' } }, { started: true }])('does not report admission for an unconfirmed response: %j', async response => {
@@ -46,7 +73,7 @@ it.each([{ started: false }, undefined, { error: { message: 'Unavailable' } }, {
   expect(toast).toHaveBeenCalled();
 });
 
-it('restores the idle controls when the provider changes before admission', async () => {
+it('uses the clicked provider when it changes after handoff to the worker', async () => {
   let release;
   chrome.scripting.executeScript.mockImplementation(() => new Promise(resolve => { release = resolve; }));
   const operation = processing.handleSavePdf();
@@ -55,10 +82,10 @@ it('restores the idle controls when the provider changes before admission', asyn
   elements.apiProviderSelect.value = 'openai';
   release([{ result: page }]);
   await operation;
-  expect(chrome.runtime.sendMessage.mock.calls.some(([packet]) => packet.action === 'processArticle')).toBe(false);
-  expect(elements.savePdfBtn.disabled).toBe(false);
-  expect(status.mock.lastCall[0]).toBe('ready');
-  expect(polling).not.toHaveBeenCalled();
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: 'processArticle', data: expect.objectContaining({ provider: 'claude' })
+  }));
+  expect(polling).toHaveBeenCalledOnce();
 });
 
 it('keeps an admitted operation active until its state is polled', async () => {
@@ -83,11 +110,19 @@ it('measures a large Automatic source without moving its HTML out of the page', 
     data: expect.objectContaining({ html: '', url: page.url, sourceHtmlLength: length }) }));
 });
 
+it.each(['extract', 'selector'])('hands %s to the background without waiting for a page snapshot', async mode => {
+  elements.modeSelect.value = mode;
+  elements.modelSelect.replaceChildren(new Option('Example model', 'example-model'));
+  await processing.handleSavePdf();
+  const request = chrome.runtime.sendMessage.mock.calls.find(([packet]) => packet.action === 'processArticle')?.[0];
+  expect(request?.data).toMatchObject({ mode, url: page.url, title: page.title, html: '' });
+  expect(request.data.sourceContentType).toBeUndefined();
+  expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+});
+
 it.each([['extract', 'Field survey methods'], ['selector', '1. Introduction']])(
   'supplies the correct document title for %s when the first heading is a section',
   async (mode, expectedTitle) => {
-    elements.modeSelect.value = mode;
-    elements.modelSelect.replaceChildren(new Option('Example model', 'example-model'));
     document.title = 'Field survey methods';
     const heading = document.createElement('h1');
     heading.textContent = '1. Introduction';
@@ -95,11 +130,23 @@ it.each([['extract', 'Field survey methods'], ['selector', '1. Introduction']])(
     chrome.scripting.executeScript.mockImplementation(({ func, args }) => [
       { result: { ...func(...(args || [])), url: page.url } }
     ]);
-    await processing.handleSavePdf();
-    const request = chrome.runtime.sendMessage.mock.calls.find(([packet]) => packet.action === 'processArticle')?.[0];
-    expect(request?.data).toMatchObject({ mode, title: expectedTitle });
+    expect(await captureExportSource(page, mode)).toMatchObject({ title: expectedTitle });
   }
 );
+
+it('captures an article without sending unsaved editor contents or changing the source', async () => {
+  const root = document.createElement('article');
+  root.innerHTML = '<h1>A report<span contenteditable>Draft heading</span></h1>' +
+    '<p>Original text.</p><div role="textbox"><em>Draft reply.</em></div>';
+  document.body.prepend(root);
+  const before = root.outerHTML;
+  chrome.scripting.executeScript.mockImplementation(({ func, args }) => [{ result: { ...func(...args), url: page.url } }]);
+  const source = await captureExportSource(page, 'selector');
+  expect(source.title).toBe('A report');
+  expect(source.html).toContain('Original text.');
+  expect(source.html).not.toMatch(/Draft heading|Draft reply/);
+  expect(root.outerHTML).toBe(before);
+});
 
 it('follows worker state without showing a failed start for an existing export', async () => {
   chrome.runtime.sendMessage.mockResolvedValue({
@@ -255,7 +302,9 @@ it.each([
   chrome.tabs.query.mockResolvedValue([{ id: 5, url, title }]);
   chrome.scripting.executeScript.mockResolvedValue([{ result: { sourceHtmlLength: page.sourceHtmlLength, url, title } }]);
   await processing.handleSavePdf();
-  expect(chrome.scripting.executeScript).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: { tabId: 5 }, args: [true, false] }));
+  expect(chrome.scripting.executeScript).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    target: { tabId: 5 }, args: [true, false, expect.any(String)]
+  }));
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'processArticle', data: expect.objectContaining({ url, html: '' }) }));
 });
 
@@ -296,7 +345,7 @@ it.each(['navigated', 'closed'])('does not dispatch a captured local PDF after i
   expect(status.mock.lastCall[0]).toBe('error');
 });
 
-it('abandons local PDF admission when its provider changes during the tab check', async () => {
+it('keeps the original local PDF when its provider changes during the worker tab check', async () => {
   const tab = { id: 5, url: 'file:///C:/samples/observations.pdf', title: 'Independent observations' };
   chrome.tabs.query.mockResolvedValue([tab]);
   let release;
@@ -306,8 +355,8 @@ it('abandons local PDF admission when its provider changes during the tab check'
   elements.apiProviderSelect.value = 'openai';
   release(tab);
   await operation;
-  expect(chrome.runtime.sendMessage.mock.calls.some(([packet]) => packet.action === 'processArticle')).toBe(false);
-  expect(polling).not.toHaveBeenCalled();
-  expect(elements.savePdfBtn.disabled).toBe(false);
-  expect(status.mock.lastCall[0]).toBe('ready');
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: 'processArticle', data: expect.objectContaining({ provider: 'claude', url: tab.url })
+  }));
+  expect(polling).toHaveBeenCalledOnce();
 });

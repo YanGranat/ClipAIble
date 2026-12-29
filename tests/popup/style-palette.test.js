@@ -59,3 +59,27 @@ it('applies a newly selected named palette before its storage write settles', ()
   for (const field of channels) expect(elements[field].value).toBe(STYLE_PRESETS.light[field]);
   expect(write).toHaveBeenCalledExactlyOnceWith({ [STORAGE_KEYS.STYLE_PRESET]: 'light' });
 });
+
+it('stores the colors that stay visible when Custom is chosen for the first time', async () => {
+  for (const key of paletteKeys) delete persisted[STORAGE_KEYS[key]];
+  elements.stylePreset.value = 'custom';
+  elements.stylePreset.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+  const { bgColor, textColor, headingColor, linkColor } = STYLE_PRESETS.sepia;
+  expect(persisted).toMatchObject({
+    [STORAGE_KEYS.STYLE_PRESET]: 'custom',
+    [STORAGE_KEYS.CUSTOM_BG_COLOR]: bgColor, [STORAGE_KEYS.CUSTOM_TEXT_COLOR]: textColor,
+    [STORAGE_KEYS.CUSTOM_HEADING_COLOR]: headingColor, [STORAGE_KEYS.CUSTOM_LINK_COLOR]: linkColor
+  });
+  const data = await prepareQuickSaveData(persisted, 'pdf', 1, '<main>Sample</main>', 'https://example.test/', 'Sample');
+  expect(data).toMatchObject({ bgColor, textColor, headingColor, linkColor, stylePreset: 'custom' });
+});
+
+it.each([['5000', '72'], ['2', '8'], ['28.6', '28'], ['large', '38'], ['text', '31']])('stores a usable font size for %s', async (typed, size) => {
+  const input = Object.assign(document.createElement('input'), { value: typed });
+  setupStyleHandlers({ elements: { fontSize: input }, STORAGE_KEYS, STYLE_PRESETS, logError: vi.fn(),
+    debouncedSaveSettings: (key, value) => void write({ [key]: value }) });
+  input.dispatchEvent(new Event('change'));
+  expect(input.value).toBe(size);
+  expect(write).toHaveBeenCalledExactlyOnceWith({ [STORAGE_KEYS.FONT_SIZE]: size });
+});

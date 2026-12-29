@@ -2,8 +2,8 @@
 // Supplemental API key save handlers for speech and images
 
 import { saveApiKeySettings } from '../../scripts/utils/encryption.js';
-import { isApiKeyToken, getOpenAiKeyValidationError } from '../utils/api-key-validation.js';
-import { setApiKeyVisibility } from './api-keys.js';
+import { isApiKeyToken, getOpenAiKeyValidationError } from '../../scripts/processing/export-credentials.js';
+import { removeClearedApiKey, setApiKeyVisibility } from './api-keys.js';
 
 const keySaves = new WeakMap();
 const getShortKeyError = key => key.length < 10 ? 'keyTooShort' : null;
@@ -49,6 +49,19 @@ async function saveSupplementalApiKey(config) {
   const previousCiphertext = input.dataset.encrypted;
   const key = draft.trim();
   if (!key) {
+    field.accepted = revision;
+    try {
+      if (await removeClearedApiKey(input, storageKey, () => revision === field.accepted)) {
+        const removed = await t('apiKeyRemoved');
+        if (revision === field.requested) showToast(removed, 'success', { key: 'apiKeyRemoved' });
+        return;
+      }
+    } catch (error) {
+      logError(`Failed to remove ${keyName} API key`, error);
+      const failed = await t('failedToSave');
+      if (revision === field.requested) showToast(failed, 'error', { key: 'failedToSave' });
+      return;
+    }
     const inputKeyName = keyName === 'Respeecher' ? 'Respecher' : keyName;
     const message = requiredMessage || { key: `pleaseEnter${inputKeyName}ApiKey` };
     const pleaseEnterKeyText = await t(message.key, message.params);
@@ -77,6 +90,7 @@ async function saveSupplementalApiKey(config) {
       input.value = maskApiKey(key);
       setApiKeyVisibility(input, toggleButton, false);
       input.dataset.encrypted = encrypted;
+      delete input.dataset.edited;
       delete input.dataset.decrypted;
     }
     const savedKeyName = keyName === 'GoogleTts' ? 'googleTts' : keyName.toLowerCase();

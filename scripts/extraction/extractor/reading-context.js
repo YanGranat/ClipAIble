@@ -284,6 +284,13 @@ export function findSourceContents(root, sections = [root]) {
   return regions;
 }
 
+/** Text of a paragraph, or the text written directly into a layout box. */
+export function ownTextLength(block) {
+  const text = block.tagName === 'P' ? block.textContent : Array.from(block.childNodes).map(node =>
+    node.nodeType === 3 || node.nodeType === 1 && node.matches('a,b,strong,i,em,span') ? node.textContent : '').join('');
+  return text.trim().length;
+}
+
 /** An article card points to a different document instead of owning its own body. */
 export function linkedArticlePreview(element) {
   if (!element.matches('article,[role~="article"]') || isEditorialOwner(element) ||
@@ -291,6 +298,8 @@ export function linkedArticlePreview(element) {
   const doc = element.ownerDocument;
   const body = Array.from(element.querySelectorAll('p')).filter(node =>
     !node.closest('figcaption,header,footer') && normalizedLabel(node.textContent).length >= 60);
+  // Some publishers set every paragraph of the story in its own DIV.
+  if (Array.from(element.querySelectorAll('div')).filter(node => ownTextLength(node) >= 60).length >= 3) return null;
   if (body.length > 1 || body.some(node => normalizedLabel(node.textContent).length >= 260)) return null;
   const actions = Array.from(element.querySelectorAll('a[href]')).filter(link =>
     !link.closest('nav,figcaption,p') && !!normalizedLabel(link.textContent));
@@ -886,24 +895,57 @@ function containsOnlyCardText(region, label, cards, previewOwners = null, descri
   return true;
 }
 
+/** Paragraph boundaries in legacy prose: authored blocks or an empty line made of two BR elements. */
+export function countProseBreaks(element) {
+  let count = Array.from(element.querySelectorAll('p,h1,h2,h3,h4,h5,h6')).filter(node => node.textContent?.trim()).length;
+  for (const lineBreak of element.querySelectorAll('br')) {
+    let previous = lineBreak.previousSibling;
+    while (previous && isWhitespaceNode(previous)) previous = previous.previousSibling;
+    if (previous?.nodeName === 'BR') count++;
+  }
+  return count;
+}
+
+/**
+ * A cell that owns a whole reading flow makes its table a page layout. Data cells hold values:
+ * even a long description shares the table with its neighbours.
+ */
+function hasDominantProseCell(rows) {
+  const cells = rows.flatMap(row => Array.from(row.cells));
+  const lengths = cells.map(cell => (cell.textContent || '').replace(/\s+/g, ' ').trim().length);
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  return cells.some((cell, index) => lengths[index] >= 500 && (rows.length === 1 || lengths[index] >= total * 0.5) &&
+    countProseBreaks(cell) >= 3);
+}
+
+const layoutTables = new WeakMap();
+
 /** Presentation tables provide flow layout rather than data-cell ownership. */
 export function isLayoutTable(element) {
   if (!element || element.tagName !== 'TABLE') return false;
+  // Every block inside a table asks about its owner; one page can hold thousands of cells.
+  if (!layoutTables.has(element)) layoutTables.set(element, readTableLayout(element));
+  return layoutTables.get(element);
+}
+
+function readTableLayout(element) {
   const role = element.getAttribute('role');
   if (role === 'presentation' || role === 'none') return true;
   const table = /** @type {HTMLTableElement} */ (element);
   const rows = Array.from(table.rows);
-  if (!rows.length || role === 'table' || role === 'grid' || table.caption || table.tHead || table.hasAttribute('summary') ||
+  if (!rows.length || role === 'table' || role === 'grid' || table.caption || table.tHead || table.getAttribute('summary')?.trim() ||
     rows.some(row => Array.from(row.cells).some(cell => cell.tagName === 'TH' || cell.hasAttribute('headers')))) return false;
   if (rows.every(row => row.cells.length === 1 && row.cells[0].colSpan === 1) && table.querySelector('h1,h2,h3')) return true;
+  if (hasDominantProseCell(rows)) return true;
+  // One passage beside spacers or a vote arrow has no second value to be compared with.
+  if (rows.length === 1 && Array.from(rows[0].cells).filter(cell => cell.textContent?.trim()).length === 1 &&
+    !table.querySelector('img:not([width="0"]):not([height="1"])') && table.textContent.trim().length >= 100) return true;
 
   // Older pages used a borderless row to position prose beside a spacer or image-based navigation.
-  if (rows.length !== 1 || table.getAttribute('border') !== '0' ||
-    !table.matches('[cellpadding],[cellspacing]')) return false;
+  if (rows.length !== 1 || table.getAttribute('border') !== '0' || !table.matches('[cellpadding],[cellspacing]')) return false;
   const readingCells = Array.from(rows[0].cells).filter(cell => cell.textContent?.trim());
   if (readingCells.length !== 1) return false;
-  const cell = readingCells[0];
-  const paragraphs = Array.from(cell.querySelectorAll('p')).filter(paragraph => paragraph.textContent?.trim().length >= 50);
+  const paragraphs = Array.from(readingCells[0].querySelectorAll('p')).filter(paragraph => paragraph.textContent?.trim().length >= 50);
   return paragraphs.length >= 3 || paragraphs.some(paragraph =>
     paragraph.textContent.trim().length >= 250 && paragraph.querySelectorAll('br + br').length >= 2);
 }

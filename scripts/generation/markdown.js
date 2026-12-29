@@ -1,4 +1,4 @@
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
+import { documentText, documentPlainText, documentMarkdown, markdownWithoutRawHtml, imageCaptionItem, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 import { downloadBlob } from '../api/blob-download.js';
 import { setupOffscreenDocumentUnlocked, withOffscreenDocumentLock } from '../api/offscreen-document.js';
 import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
@@ -10,7 +10,7 @@ import { shouldPromptForDownload } from '../utils/storage/download-preferences.j
 // @typedef {import('../types.js').ProcessingState} ProcessingState
 
 import { log, logWarn, logDebug } from '../utils/logging.js';
-import { stripHtml, htmlToMarkdown, escapeAttr } from '../utils/html.js';
+import { stripHtml, htmlToMarkdown, escapeMarkdownText, escapeAttr, escapeHtml } from '../utils/html.js';
 import { getDocumentLocalization, formatDateForDisplay } from '../utils/config.js';
 import { sanitizeFilename } from '../utils/security.js';
 import { isCancelled } from '../state/processing.js';
@@ -18,6 +18,7 @@ import { getUILanguage, tSync, formatStatusUpdate } from '../locales.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { filterFigureParagraphs } from './content.js';
+import { buildTocStructure, renderTocAsMarkdown } from './toc-builder.js';
 import { collateLine, isRightToLeftText } from '../offscreen/pdf/core/text-collation.js';
 
 
@@ -117,7 +118,7 @@ export async function generateMarkdown(data, updateState) {
   if (updateState) updateState({ ...formatStatusUpdate('statusGeneratingMarkdown', await getUILanguage()), progress: 85 });
   
   // Filter out paragraph elements that contain <figure> HTML when followed by image
-  let { content: filteredContent, titleId } = prepareDocumentContent(content, title, sourceUrl, { titleFragmentIds: data.titleFragmentIds });
+  let { content: filteredContent, titleId, referencedIds } = prepareDocumentContent(content, title, sourceUrl, { titleFragmentIds: data.titleFragmentIds });
   if (filteredContent.length !== content.length) {
     log('Filtered figure-in-paragraph duplicates', {
       originalCount: content.length,
@@ -130,7 +131,7 @@ export async function generateMarkdown(data, updateState) {
   const headings = [];
   for (const item of filteredContent) {
     if (item.type === 'heading' && item.level >= 1) {
-      const text = stripHtml(item.text || '');
+      const text = documentPlainText(item);
       if (text) headings.push({ text, level: item.level });
     }
   }
@@ -150,15 +151,10 @@ export async function generateMarkdown(data, updateState) {
   // Add title
   if (title) {
     // CRITICAL: Clean title from any markdown syntax (like #) that might have been added during translation or abstract generation
-    // Title should be plain text, not markdown
-    let cleanedTitle = title.trim();
-    // Remove any leading markdown heading syntax (#, ##, ###, etc.)
-    cleanedTitle = cleanedTitle.replace(/^#+\s*/, '').trim();
-    // Remove any trailing markdown syntax
-    cleanedTitle = cleanedTitle.replace(/\s*#+$/, '').trim();
-    // Now add the markdown heading syntax
-    if (titleId) markdown += `<a id="${escapeAttr(titleId)}"></a>\n\n`;
-    markdown += `# ${cleanedTitle}\n\n`;
+    // Title should be plain text, not markdown. Heading marks are set off by a space, unlike "C#" or "#MeToo".
+    const cleanedTitle = title.trim().replace(/^#{1,6}\s+/, '').replace(/\s+#+$/, '').replace(/\s+/g, ' ').trim();
+    if (titleId && referencedIds.has(titleId)) markdown += `<a id="${escapeAttr(titleId)}"></a>\n\n`;
+    markdown += `# ${escapeMarkdownText(cleanedTitle)}\n\n`;
   }
   
   // Extract and add subtitle (if present)
@@ -176,7 +172,7 @@ export async function generateMarkdown(data, updateState) {
   }
   
   if (subtitleText) {
-    markdown += `*${subtitleText}*\n\n`;
+    markdown += `*${escapeMarkdownText(subtitleText)}*\n\n`;
   }
   
   // Add metadata block
@@ -196,10 +192,10 @@ export async function generateMarkdown(data, updateState) {
   // Only show author if it exists and is not empty/anonymous
   // Use centralized validator to check all language variants
   if (cleanedAuthor) {
-    const byline = data.authorUrl ? htmlToMarkdown(documentByline(cleanedAuthor, data.authorUrl), sourceUrl) : cleanedAuthor;
+    const byline = data.authorUrl ? htmlToMarkdown(documentByline(cleanedAuthor, data.authorUrl), sourceUrl) : escapeMarkdownText(cleanedAuthor);
     metaItems.push(`**${authorLabel}:** ${byline}`);
   }
-  if (translatedDate) metaItems.push(`**${dateLabel}:** ${translatedDate}`);
+  if (translatedDate) metaItems.push(`**${dateLabel}:** ${escapeMarkdownText(translatedDate)}`);
   if (sourceUrl) {
     const localName = localDocumentName(sourceUrl);
     let displaySource = localName ?? sourceUrl;
@@ -222,28 +218,18 @@ export async function generateMarkdown(data, updateState) {
   // Add abstract if enabled
   if (generateAbstract && abstract) {
     const abstractLabel = l10n.abstract || 'Abstract';
-    markdown += `## ${abstractLabel}\n\n${abstract}\n\n---\n\n`;
+    markdown += `## ${abstractLabel}\n\n${markdownWithoutRawHtml(abstract)}\n\n---\n\n`;
   }
   
   // Generate Table of Contents if enabled (only if more than 1 heading)
   if (generateToc && headings.length > 1) {
     log(`📑 Generating table of contents: ${headings.length} headings`);
-    const minLevel = Math.min(...headings.map(h => h.level));
+    // Nesting follows the headings that exist, so a skipped level cannot indent an entry into a code block.
+    const entries = headings.map(({ text, level }) => ({ level,
+      text: escapeMarkdownText(text).replace(/^(\d+)([.)])(?=\s)/, '$1\\$2').replace(/^([-+>])(?=\s)/, '\\$1') }));
+    const { minLevel, items } = buildTocStructure(entries);
     
-    // Build nested TOC structure for Markdown
-    // In Markdown, nested lists are created by indentation (2 spaces per level)
-    let tocMarkdown = '';
-    
-    headings.forEach((h) => {
-      const level = h.level;
-      // Calculate indentation: 2 spaces per level difference from minLevel
-      const indent = '  '.repeat(level - minLevel);
-      
-      // Add list item with proper indentation
-      tocMarkdown += `${indent}- ${h.text}\n`;
-    });
-    
-    markdown += `## ${contentsLabel}\n\n${tocMarkdown}\n---\n\n`;
+    markdown += `## ${contentsLabel}\n\n${renderTocAsMarkdown(items, minLevel)}\n\n---\n\n`;
   } else if (showMetadata && !generateAbstract) {
     markdown += '---\n\n';
   }
@@ -252,7 +238,7 @@ export async function generateMarkdown(data, updateState) {
   const blocks = [markdown.trimEnd()];
   for (const item of filteredContent) {
     if (item.type === 'subtitle') continue;
-    const body = contentItemToMarkdown(item, sourceUrl).replace(/^\n+/, '').trimEnd();
+    const body = contentItemToMarkdown(item, sourceUrl, referencedIds).replace(/^\n+/, '').trimEnd();
     if (body) blocks.push(body);
   }
   markdown = blocks.filter(Boolean).join('\n\n') + '\n';
@@ -327,10 +313,14 @@ export async function generateMarkdown(data, updateState) {
 /**
  * Convert single content item to Markdown
  * @param {import('../types.js').ContentItem} item - Content item
+ * @param {string} sourceUrl - Source document
+ * @param {Set<string>} [anchors] - Targets that a link in this document points to
  * @returns {string} Markdown text
  */
-function contentItemToMarkdown(item, sourceUrl = '') {
+function contentItemToMarkdown(item, sourceUrl = '', anchors) {
   if (!item || !item.type) return '';
+  const options = { anchors, hardBreaks: true };
+  const itemAnchor = () => typeof item.id === 'string' && item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`, '', options) : '';
   const normalizeFragmentText = text => text.replace(/\s+/g, ' ').trim();
   const canFormatFragments = item.type === 'paragraph' && item.html === undefined && item.format !== 'text' &&
     Array.isArray(item.lines) && item.lines.length && !item.lines.some(line => line.items?.length && isRightToLeftText(line.items)) &&
@@ -340,10 +330,8 @@ function contentItemToMarkdown(item, sourceUrl = '') {
   // Helper to format text with bold/italic/underline
   const formatText = (text, isBold, isItalic, isUnderlined) => {
     if (!text) return '';
-    // CRITICAL: Use htmlToMarkdown to preserve links in markdown format [text](url)
-    // htmlToMarkdown converts HTML links to markdown and also handles bold/italic
-    // We need to preserve links but apply our own formatting
-    let formatted = htmlToMarkdown(text);
+    // PDF text is literal: angle brackets such as vector<int> are characters, not tags.
+    let formatted = htmlToMarkdown(escapeHtml(text));
     
     // CRITICAL: If htmlToMarkdown already applied bold/italic (from HTML), we need to preserve it
     // But we also need to apply our own formatting if specified
@@ -428,9 +416,8 @@ function contentItemToMarkdown(item, sourceUrl = '') {
         }
         
         // Format this item
-        // CRITICAL: Use htmlToMarkdown to preserve links, then strip markdown formatting if needed
-        // First convert HTML to markdown to preserve links
-        let formatted = htmlToMarkdown(itemText);
+        // PDF text is literal: angle brackets such as vector<int> are characters, not tags.
+        let formatted = htmlToMarkdown(escapeHtml(itemText));
         // Then strip any markdown formatting that we'll reapply (bold, italic, underline)
         // But preserve links in markdown format [text](url)
         const isBold = textItem.isBold || false;
@@ -615,21 +602,21 @@ function contentItemToMarkdown(item, sourceUrl = '') {
       const text = documentPlainText(item);
       if (!text.trim()) return '';
       // Headings: one newline before, one after (will be cleaned up if needed)
-      const anchor = item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`) + '\n' : '';
-      return `\n${anchor}${prefix} ${text}\n\n`;
+      const anchor = itemAnchor();
+      return `\n${anchor && anchor + '\n'}${prefix} ${escapeMarkdownText(text)}\n\n`;
     }
     
     case 'paragraph': {
-      const text = canFormatFragments ? formatTextWithFragments(item) : documentMarkdown(item);
+      const text = canFormatFragments ? formatTextWithFragments(item) : documentMarkdown(item, '', options);
       if (!text.trim()) return '';
-      const anchor = typeof item.id === 'string' && item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`) : '';
+      const anchor = itemAnchor();
       // Paragraphs: just text with one newline after (no leading newline)
       return `${anchor && !text.includes(anchor) ? anchor : ''}${text}\n\n`;
     }
     
     case 'quote':
     case 'blockquote': {
-      const text = documentMarkdown(item);
+      const text = documentMarkdown(item, '', options);
       if (!text.trim()) return '';
       const quoted = text.split('\n').map(line => `> ${line}`).join('\n');
       return `${quoted}\n\n`;
@@ -637,23 +624,23 @@ function contentItemToMarkdown(item, sourceUrl = '') {
     
     case 'code': {
       const code = item.text || item.code || '';
-      const language = item.language || '';
+      const language = /^[^\s`~]{1,40}/.exec(String(item.language ?? ''))?.[0] || '';
       const fence = '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(match => match[0].length + 1)));
       return `${fence}${language}\n${code}\n${fence}\n\n`;
     }
     
     case 'list': {
-      return htmlToMarkdown(listHtml(item)) + '\n\n';
+      return htmlToMarkdown(listHtml(item), '', options) + '\n\n';
     }
     
     case 'image': {
-      const alt = String(item.alt || '').replace(/([\\\[\]])/g, '\\$1');
+      const alt = escapeMarkdownText(String(item.alt ?? '').replace(/\s+/g, ' ').trim());
       const src = String(item.src || item.base64 || '').replace(/[<>\s]/g, char => encodeURIComponent(char));
-      const anchor = item.id ? htmlToMarkdown(`<a id="${escapeAttr(item.id)}"></a>`) + '\n' : '';
+      const anchor = itemAnchor();
       const captionItem = imageCaptionItem(item);
       const caption = captionItem.format === 'text' ? documentMarkdown(captionItem)
-        : htmlToMarkdown(documentText(captionItem, sourceUrl), sourceUrl);
-      return src ? `${anchor}![${alt}](<${src}>)\n\n${caption ? caption + '\n\n' : ''}` : '';
+        : htmlToMarkdown(documentText(captionItem, sourceUrl), sourceUrl, options);
+      return src ? `${anchor && anchor + '\n'}![${alt}](<${src}>)\n\n${caption ? caption + '\n\n' : ''}` : '';
     }
     
     case 'hr':
@@ -663,7 +650,7 @@ function contentItemToMarkdown(item, sourceUrl = '') {
     }
     
     case 'table': {
-      return tableToMarkdown(item);
+      return tableToMarkdown(item, anchors);
     }
     
     case 'subtitle': {
@@ -684,9 +671,10 @@ function contentItemToMarkdown(item, sourceUrl = '') {
 /**
  * Convert table to Markdown
  * @param {import('../types.js').ContentItem} item - Table item (must have type='table')
+ * @param {Set<string>} [anchors] - Targets that a link in this document points to
  * @returns {string} Markdown table
  */
-function tableToMarkdown(item) {
+function tableToMarkdown(item, anchors) {
   const projection = flatTableProjection(item);
   const rows = Array.isArray(projection.headers) && projection.headers.length
     ? [projection.headers, ...(projection.rows || [])] : projection.rows;
@@ -703,7 +691,7 @@ function tableToMarkdown(item) {
     const headerRow = hasHeaders ? padRow(rows[0] || []) : Array(columns).fill('');
     if (headerRow && headerRow.length > 0) {
       // CRITICAL: Use htmlToMarkdown to preserve links in table cells
-      md += '| ' + headerRow.map(cell => htmlToMarkdown(tableCellHtml(item, cell)).replace(/\|/g, '\\|').replace(/\n/g, '<br>')).join(' | ') + ' |\n';
+      md += '| ' + headerRow.map(cell => htmlToMarkdown(tableCellHtml(item, cell), '', { anchors }).replace(/\|/g, '\\|').replace(/\n/g, '<br>')).join(' | ') + ' |\n';
       // Create separator row with minimal dashes (Markdown tables only need 3+ dashes)
       // Use a reasonable length based on header, but cap it to avoid excessive length
       const separatorWidths = headerRow.map((headerCell) => {
@@ -722,7 +710,7 @@ function tableToMarkdown(item) {
     const row = rows[i];
     if (Array.isArray(row)) {
       // CRITICAL: Use htmlToMarkdown to preserve links in table cells
-      md += '| ' + padRow(row).map(cell => htmlToMarkdown(tableCellHtml(item, cell)).replace(/\|/g, '\\|').replace(/\n/g, '<br>')).join(' | ') + ' |\n';
+      md += '| ' + padRow(row).map(cell => htmlToMarkdown(tableCellHtml(item, cell), '', { anchors }).replace(/\|/g, '\\|').replace(/\n/g, '<br>')).join(' | ') + ' |\n';
     }
   }
   

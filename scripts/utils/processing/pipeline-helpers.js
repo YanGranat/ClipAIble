@@ -12,7 +12,7 @@ import { log, logError, logWarn } from '../logging.js';
 import { recordSave } from '../../stats/index.js';
 import { completeProcessing, setError, cancelProcessing } from '../../state/processing.js';
 import { handleError } from '../error-handler.js';
-import { detectSourceLanguage } from '../../translation/detection.js';
+import { detectLocalContentLanguage } from '../../translation/detection.js';
 import { isPopupOpen } from '../../background/popup-connection.js';
 import { createNotification } from '../../background/notifications.js';
 import { isImageTranslationEnabled } from '../../api/image-translation-catalog.js';
@@ -331,7 +331,7 @@ export async function detectEffectiveLanguage(
 
   let detectedLanguage;
   if (data.mode === 'automatic') {
-    detectedLanguage = detectSourceLanguage(result.content);
+    detectedLanguage = await detectLocalContentLanguage(result.content, getAIRequestOptions(data));
   } else if (data.apiKey) {
     try {
       detectedLanguage = await detectContentLanguage(result.content, data.apiKey, data.model, getAIRequestOptions(data));

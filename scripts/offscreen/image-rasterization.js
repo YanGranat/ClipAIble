@@ -6,6 +6,26 @@ import { CONFIG } from '../utils/config.js';
 const active = new Map();
 let pending = Promise.resolve();
 
+/** Tell a photo-like source, whose lossless copy would be many times larger, from art that needs exact pixels. */
+export async function isOpaqueLossyImage(blob) {
+  if (blob.type === 'image/avif') {
+    // Transparency is a separate auxiliary picture named in the header, before the picture data.
+    const header = new TextDecoder('latin1').decode(await blob.slice(0, 65536).arrayBuffer());
+    return header.includes('ftyp') && !header.includes('auxiliary:alpha');
+  }
+  if (blob.type !== 'image/webp') return false;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  for (let offset = 12; offset + 8 <= bytes.length;) {
+    const chunk = String.fromCharCode(...bytes.subarray(offset, offset + 4));
+    if (chunk === 'VP8 ') return true;
+    if (chunk === 'VP8L' || chunk === 'ALPH' || chunk === 'ANMF' || (chunk === 'VP8X' && bytes[offset + 8] & 0x10)) return false;
+    const size = view.getUint32(offset + 4, true);
+    offset += 8 + size + size % 2;
+  }
+  return false;
+}
+
 /** Decode in the SVG image context, where scripting and external resources are disabled. */
 export async function rasterizeImage(blob, signal) {
   if (signal?.aborted) throw imageDataError('IMAGE_CANCELLED');
@@ -23,7 +43,7 @@ export async function rasterizeImage(blob, signal) {
     if (signal?.aborted) throw imageDataError('IMAGE_CANCELLED');
     const width = image.naturalWidth, height = image.naturalHeight;
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw imageDataError('IMAGE_DECODE_FAILED');
-    if (!['image/svg+xml', 'image/webp', 'image/avif'].includes(blob.type)) return blob;
+    if (!['image/svg+xml', 'image/webp', 'image/avif', 'image/bmp'].includes(blob.type)) return blob;
     // A viewBox-only SVG often decodes to a 300 × 150 viewport. Render its paths at print resolution.
     const longest = Math.max(width, height);
     const target = blob.type === 'image/svg+xml' && longest >= 128 ? Math.max(1, 1600 / longest) : 1;
@@ -34,7 +54,8 @@ export async function rasterizeImage(blob, signal) {
     const context = canvas.getContext('2d');
     if (!context) throw imageDataError('IMAGE_DECODE_FAILED');
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const output = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const format = await isOpaqueLossyImage(blob) ? 'image/jpeg' : 'image/png';
+    const output = await new Promise(resolve => canvas.toBlob(resolve, format, 0.92));
     if (signal?.aborted) throw imageDataError('IMAGE_CANCELLED');
     if (!output?.size || output.size > MAX_IMAGE_BYTES) throw imageDataError('IMAGE_TOO_LARGE');
     return output;

@@ -47,13 +47,19 @@ describe('current first-party model requests', () => {
     const response = await request();
     expect(response.result || response).toEqual({ title: 'Translated' });
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.model).toBe('claude-sonnet-5-5');
+    expect(body.model).toBe('claude-sonnet-5-6');
     expect(body.max_tokens).toBe(50000);
     expect(body).not.toHaveProperty('temperature');
     if (_name === 'history') expect(response.assistantMessage).toEqual(content);
   });
 
   it.each([10, 100, 256])('leaves room for a short Claude answer with the existing %s-token role', maxTokens => {
+    for (const model of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
+      const short = getClaudeRequestConfig(model, { maxTokens, shortResponse: true });
+      expect(short).toEqual({ model, output_config: { effort: 'low' }, max_tokens: 50000 });
+      expect(getClaudeRequestConfig(model + ' (reasoning: high)', { maxTokens, shortResponse: true }))
+        .toEqual({ model, output_config: { effort: 'high' }, thinking: { type: 'adaptive' }, max_tokens: 50000 });
+    }
     expect(getClaudeRequestConfig('claude-sonnet-5-5', { maxTokens, shortResponse: true })).toMatchObject({ model: 'claude-sonnet-5-5', max_tokens: maxTokens, thinking: { type: 'between_tools' } });
     expect(getClaudeRequestConfig('claude-haiku-5-5', { maxTokens, shortResponse: true })).toMatchObject({ model: 'claude-haiku-5-5', max_tokens: maxTokens, thinking: { type: 'disabled' } });
     const opus = getClaudeRequestConfig('claude-opus-5-5', { maxTokens, shortResponse: true });
@@ -69,7 +75,7 @@ describe('current first-party model requests', () => {
     const fetchMock = vi.fn(async () => jsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'Internal summary' }, { text: '{"title":' }, { text: '"Translated"}' }] } }] }));
     vi.stubGlobal('fetch', fetchMock);
     expect(await request()).toEqual({ title: 'Translated' });
-    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-4-hydrogen:generateContent');
+    expect(fetchMock.mock.calls[0][0]).toContain('/gemini-helium:generateContent');
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).generationConfig.responseMimeType).toBe('application/json');
   });
 

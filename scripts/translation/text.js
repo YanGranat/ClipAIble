@@ -7,6 +7,7 @@ import { CONFIG, LANGUAGE_NAMES, NO_TRANSLATION_MARKER } from '../utils/config.j
 import { resolveAIProvider } from '../api/index.js';
 import { getDecryptedKeyCached } from '../utils/encryption.js';
 import { callWithRetry } from '../utils/retry.js';
+import { classifyLanguageInBrowser } from './detection.js';
 import { cleanAuthor } from '../utils/author-validator.js';
 import { stripHtml } from '../utils/html.js';
 import { decodeEntities, escapeText, tokenizeHtml } from '../utils/html/tokenizer.js';
@@ -20,7 +21,6 @@ import { getGrokRequestConfig } from '../api/grok.js';
 import { getOpenRouterRequestConfig } from '../api/openrouter.js';
 import { imageCaptionItem, verifiedTableLayout, synchronizeTableAliases } from '../generation/document-content.js';
 import { hasExternalLinkRelation } from '../generation/source-fragments.js';
-import { isPrivateUrlReference } from '../extraction/html-utils.js';
 
 async function checkActive(options) {
   if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : new DOMException('Translation cancelled', 'AbortError');
@@ -35,51 +35,81 @@ function invalidTranslation() {
   });
 }
 
-function sourceFragmentAttribute(token, attribute) {
-  return attribute.name === 'id' || (token.name === 'a' && attribute.name === 'name');
+const LOCAL_ATTRIBUTE_NAMES = new Set(['id', 'name', 'href', 'rel']);
+
+/** Encoded source values that stay in the browser: anchors, link destinations and the source-link relation. */
+function localAttributes(token) {
+  const link = token.name === 'a';
+  const values = new Map();
+  for (const attribute of token.attrs) {
+    if ((attribute.name === 'id' || (link && (attribute.name === 'href' || attribute.name === 'name'))) && !values.has(attribute.name)) {
+      values.set(attribute.name, attribute.value);
+    }
+  }
+  if (hasExternalLinkRelation(token)) values.set('rel', 'external');
+  return values;
 }
 
-function withSourceFragments(token, original = null) {
-  if (token.type !== 'tag' || token.closing) return token.raw;
-  const source = original ?? token;
-  const originals = source.attrs;
-  const link = source.name === 'a' && originals.find(attribute => attribute.name === 'href');
-  const href = link && decodeEntities(link.value);
-  const sourceReference = hasExternalLinkRelation(source);
-  const externalRelation = sourceReference || hasExternalLinkRelation(token);
-  const localLink = href && (sourceReference || href.includes('#') || isPrivateUrlReference(href)) ? link : null;
+function replaceLocalAttributes(token, values) {
   let result = token.raw;
   for (const attribute of token.attrs.slice().reverse()) {
-    if (sourceFragmentAttribute(token, attribute) || (localLink && attribute.name === 'href') ||
-        (externalRelation && attribute.name === 'rel')) {
-      result = result.slice(0, attribute.start) + result.slice(attribute.end);
-    }
+    if (!LOCAL_ATTRIBUTE_NAMES.has(attribute.name) || (attribute.name !== 'id' && token.name !== 'a')) continue;
+    if (attribute.name === 'rel' && !values.has('rel') && !hasExternalLinkRelation(token)) continue;
+    result = result.slice(0, attribute.start) + result.slice(attribute.end);
   }
-  if (!original) return result;
-  const attributes = new Map();
-  for (const attribute of originals) {
-    if ((sourceFragmentAttribute(original, attribute) || attribute === localLink) && !attributes.has(attribute.name)) {
-      attributes.set(attribute.name, decodeEntities(attribute.value));
-    }
-  }
-  if (sourceReference) attributes.set('rel', 'external');
   const end = result.endsWith('/>') ? -2 : -1;
-  return result.slice(0, end) + Array.from(attributes, ([name, value]) => ` ${name}="${escapeText(value)}"`).join('') + result.slice(end);
+  return result.slice(0, end) + Array.from(values, ([name, value]) => ` ${name}="${value.replace(/"/g, '&quot;')}"`).join('') + result.slice(end);
 }
 
+/** Opening tags with local attributes, numbered from 1 in source order. */
+function numberedSourceTags(tokens) {
+  return tokens.filter(token => token.type === 'tag' && !token.closing)
+    .map(token => ({ token, values: localAttributes(token) })).filter(source => source.values.size);
+}
+
+/** Send a short number instead of every link destination and anchor. */
 function cleanTranslationHtml(text) {
-  return tokenizeHtml(text).map(token => withSourceFragments(token)).join('');
+  const tokens = tokenizeHtml(text);
+  const numbers = new Map(numberedSourceTags(tokens).map((source, index) => [source.token, { ...source, number: index + 1 }]));
+  return tokens.map(token => {
+    const source = numbers.get(token);
+    if (!source) return token.raw;
+    return replaceLocalAttributes(token, new Map([source.values.has('href') ? ['href', '#' + source.number] : ['id', String(source.number)]]));
+  }).join('');
 }
 
-/** Keep source anchor IDs and restricted link destinations local. */
+/**
+ * Restore link destinations and anchors by the number each translated tag carries, so
+ * a translation may reorder links. An unnumbered reply can only be matched by position.
+ */
 function restoreTranslationFragments(text, original) {
-  const sourceTags = tokenizeHtml(original).filter(token => token.type === 'tag');
+  const sourceTokens = tokenizeHtml(original).filter(token => token.type === 'tag');
+  const sources = numberedSourceTags(sourceTokens);
   const tokens = tokenizeHtml(text);
   const translatedTags = tokens.filter(token => token.type === 'tag');
-  const sameStructure = sourceTags.length === translatedTags.length && sourceTags.every((token, index) =>
-    token.name === translatedTags[index].name && token.closing === translatedTags[index].closing);
-  let index = 0;
-  return tokens.map(token => withSourceFragments(token, token.type === 'tag' && sameStructure ? sourceTags[index++] : null)).join('');
+  const matches = new Map();
+  for (const token of translatedTags) {
+    if (token.closing) continue;
+    for (const attribute of token.attrs) {
+      const number = attribute.name === 'href' && token.name === 'a' ? decodeEntities(attribute.value).match(/^#(\d+)$/)?.[1]
+        : attribute.name === 'id' ? attribute.value.match(/^\d+$/)?.[0] : undefined;
+      const source = number && sources[Number(number) - 1];
+      if (source && source.token.name === token.name && !matches.has(token)) matches.set(token, source);
+    }
+  }
+  if (!matches.size && sourceTokens.length === translatedTags.length && sourceTokens.every((token, index) =>
+    token.name === translatedTags[index].name && token.closing === translatedTags[index].closing)) {
+    for (const source of sources) matches.set(translatedTags[sourceTokens.indexOf(source.token)], source);
+  }
+  const anchored = new Set();
+  return tokens.map(token => {
+    if (token.type !== 'tag' || token.closing) return token.raw;
+    const source = matches.get(token);
+    const values = new Map(source?.values);
+    if (anchored.has(source)) { values.delete('id'); values.delete('name'); }
+    if (source) anchored.add(source);
+    return replaceLocalAttributes(token, values);
+  }).join('');
 }
 
 /** Preserve selected provider parameters for every translation operation. */
@@ -141,7 +171,7 @@ async function requestTranslation(systemPrompt, userPrompt, apiKey, model, optio
 
 function translateResult(text, original) {
   if (typeof text !== 'string' || !text.trim()) throw invalidTranslation();
-  return text.trim() === NO_TRANSLATION_MARKER ? original : restoreTranslationFragments(text, original);
+  return text.includes(NO_TRANSLATION_MARKER) && !original.includes(NO_TRANSLATION_MARKER) ? original : restoreTranslationFragments(text, original);
 }
 
 export async function translateText(text, targetLang, apiKey, model, options = {}) {
@@ -211,7 +241,7 @@ async function translateWithSubdivision(texts, language, apiKey, model, options,
     missing = texts.map((_, index) => index).filter(index => typeof slots[index] !== 'string' || !slots[index].trim());
     if (missing.length > 1) throw invalidTranslation();
   } catch (error) {
-    if (error.code !== 'AI_TRANSLATION_INVALID') throw error;
+    if (!['AI_TRANSLATION_INVALID', 'AI_RESPONSE_TRUNCATED'].includes(error.code)) throw error;
     if (remainingSplits === 0) {
       if (texts.length > 4) throw error;
       const translated = [];
@@ -228,6 +258,16 @@ async function translateWithSubdivision(texts, language, apiKey, model, options,
   return texts.map((original, slot) => slot === index ? recovered : translateResult(slots[slot], original));
 }
 
+/**
+ * Decide locally whether the document is already in the target language.
+ * Chinese stays with the model because one target covers both scripts.
+ */
+async function isTargetLanguageDocument(fields, targetLang, options) {
+  if (targetLang === 'zh') return false;
+  const found = await classifyLanguageInBrowser(fields.map(field => stripHtml(field.text)).join('\n'), options);
+  return found?.language === targetLang && found.percentage >= 90;
+}
+
 /** Publish a translated result only after every requested field has succeeded. */
 export async function translateContent(original, targetLang, apiKey, model, updateState, options = {}) {
   await checkActive(options);
@@ -240,18 +280,12 @@ export async function translateContent(original, targetLang, apiKey, model, upda
     await checkActive(options);
     updateState({ stage: PROCESSING_STAGES.TRANSLATING.id, ...formatStatusUpdate(key, uiLanguage), progress: value });
   };
-  if (result.title?.trim() || result.author?.trim()) await progress('statusTranslatingMetadata', 18);
-  if (result.title?.trim()) result.title = await translateText(result.title, language, apiKey, model, options);
-  if (result.author?.trim()) {
-    const author = cleanAuthor(result.author);
-    result.author = author ? cleanAuthor(await translateText(author, language, apiKey, model, options)) : '';
-  }
-  const fields = [];
+  const allFields = [];
   const tableLayouts = [];
   const collect = (owner, field, htmlOwner = null, literal = false) => {
     const value = owner[field];
     if (typeof value === 'string' && value.trim()) {
-      fields.push({ owner, field, text: literal ? escapeText(value) : value, htmlOwner, literal });
+      allFields.push({ owner, field, text: literal ? escapeText(value) : value, htmlOwner, literal });
     }
   };
   for (const item of result.content) {
@@ -282,6 +316,23 @@ export async function translateContent(original, targetLang, apiKey, model, upda
         for (const row of item.rows || []) for (let column = 0; column < row.length; column++) collect(row, column);
       }
     }
+  }
+  // Send only the passages that Chrome reliably recognizes as foreign when the rest needs no translation.
+  const alreadyTranslated = await isTargetLanguageDocument(allFields, targetLang, options);
+  const needsTranslation = async text => {
+    if (!alreadyTranslated) return true;
+    const found = await classifyLanguageInBrowser(stripHtml(text), options);
+    return Boolean(found && found.language !== targetLang);
+  };
+  const fields = [];
+  for (const field of allFields) if (await needsTranslation(field.text)) fields.push(field);
+  const title = Boolean(result.title?.trim()) && await needsTranslation(result.title);
+  const author = Boolean(result.author?.trim()) && !alreadyTranslated;
+  if (title || author) await progress('statusTranslatingMetadata', 18);
+  if (title) result.title = await translateText(result.title, language, apiKey, model, options);
+  if (author) {
+    const names = cleanAuthor(result.author);
+    result.author = names ? cleanAuthor(await translateText(names, language, apiKey, model, options)) : '';
   }
   const chunks = [];
   let chunk = [], length = 0;

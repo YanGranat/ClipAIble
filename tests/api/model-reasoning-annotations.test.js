@@ -13,7 +13,7 @@ import { callWithRetry } from '../../scripts/utils/retry.js';
 
 beforeEach(() => vi.restoreAllMocks());
 
-it.each(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-astra'])
+it.each(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna'])
   ('exposes an xhigh preset for %s and sends the base API model with the selected effort', model => {
     const preset = MODEL_CATALOG.openai.find(entry => entry.apiModel === model && entry.reasoningEffort === 'xhigh');
     expect(preset?.id).toBe(model + '-xhigh');
@@ -21,6 +21,39 @@ it.each(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-
     expect(normalizeModelSelection('openai', model + ' (reasoning: XHIGH)')).toBe(preset.id);
     expect(getOpenAIRequestConfig(preset.id, { temperature: 0 })).toEqual({ model, reasoning_effort: 'xhigh' });
   });
+
+it.each([
+  ['openai', 'gpt-6.2-astra-xhigh'], ['openai', 'gpt-6-astra-low'],
+  ['claude', 'claude-sonnet-5-5'], ['claude', 'claude-opus-5-5'],
+  ['openrouter', 'deepseek/deepseek-v4.1-flash-1017'], ['openrouter', 'openai/gpt-6.2-astra']
+])('keeps an existing %s selection for %s after the preset list changes', (provider, model) => {
+  expect(resolveStoredModelSelection({ api_provider: provider, model_by_provider: { [provider]: model } }))
+    .toEqual({ provider, model });
+  expect(getModelMetadata(provider, model)).toBeTruthy();
+});
+
+it.each([
+  ['openai/gpt-6.3-astra', 'max', 'none'], ['anthropic/claude-sonnet-5.6', 'medium', 'none'],
+  ['anthropic/claude-opus-5.6', 'high', 'minimal'], ['google/gemini-helium', 'minimal', 'max'],
+  ['moonshotai/kimi-k3.2-flash', 'xhigh', 'none'], ['z-ai/glm-5.4', 'max', 'medium'],
+  ['deepseek/deepseek-v4.1-flash-1214', 'low', 'xhigh']
+])('uses the advertised OpenRouter effort range for %s', (model, effort, invalid) => {
+  expect(MODEL_CATALOG.openrouter.some(entry => entry.id === model)).toBe(true);
+  const selected = normalizeModelSelection('openrouter', model + ' (reasoning: ' + effort + ')');
+  expect(getOpenRouterRequestConfig(selected, { imageInput: true })).toMatchObject({
+    model, reasoning: { effort }, provider: { require_parameters: true }
+  });
+  expect(() => getOpenRouterRequestConfig(model + ' (reasoning: ' + invalid + ')'))
+    .toThrow(expect.objectContaining({ code: 'AI_MODEL_INVALID_REASONING' }));
+});
+
+it('keeps Helium thinking levels distinct from earlier Gemini settings', () => {
+  const config = { responseMimeType: 'application/json', temperature: 0, thinkingConfig: { thinkingBudget: 0 } };
+  expect(getGeminiGenerationConfig('gemini-helium (reasoning: minimal)', config))
+    .toEqual({ responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'minimal' } });
+  expect(() => getGeminiGenerationConfig('gemini-4-hydrogen (reasoning: minimal)')).toThrow();
+  expect(() => getGeminiGenerationConfig('gemini-helium (reasoning: none)')).toThrow();
+});
 
 it('sends the built-in xhigh option on an OpenAI text request', async () => {
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({

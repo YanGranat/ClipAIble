@@ -3,7 +3,7 @@
 // Handles processing state polling, UI updates, and stage mapping
 
 import { getDocumentReadyMessage, getExportFormatLabelKey } from '../../scripts/locales.js';
-import { getProcessingPhase, readProcessingSnapshot } from '../../scripts/state/processing-messages.js';
+import { getProcessingPhase, isRunFromOtherPage, readProcessingSnapshot } from '../../scripts/state/processing-messages.js';
 
 /** @typedef {import('../../scripts/state/processing-messages.js').ProcessingSnapshot} ProcessingSnapshot */
 
@@ -66,6 +66,7 @@ function requestProcessingState() {
  * @param {Function} deps.checkSummaryStatus - Check summary status function
  * @param {Function} [deps.checkKeyThesesStatus] - Check key theses status function
  * @param {() => Promise<import('../../scripts/types.js').LocalizedMessage|null>} [deps.getExportReadiness]
+ * @param {() => Promise<{id?: number, url?: string}|null|undefined>} [deps.getActiveTab] - Page the popup was opened on
  * @param {Object} deps.stateRefs - State references object
  * @returns {Object} State functions
  */
@@ -81,6 +82,7 @@ export function initState(deps) {
     checkSummaryStatus,
     checkKeyThesesStatus,
     getExportReadiness,
+    getActiveTab,
     stateRefs
   } = deps;
 
@@ -128,9 +130,27 @@ export function initState(deps) {
     return issue ? presentReadinessIssue(issue) : { kind: 'ready', text: await translate('ready'), translation: { key: 'ready' } };
   }
 
-  /** @param {ProcessingSnapshot} state */
+  /**
+   * A run started on another page is either named or not shown, so it cannot read as the state of this page.
+   * @param {ProcessingSnapshot} state
+   * @returns {Promise<{kind: string, text: string, translation: any, blocked?: boolean}>}
+   */
   async function preparePresentation(state) {
     const phase = state.phase ?? getProcessingPhase(state);
+    if (phase === 'idle') return presentState(state, phase);
+    const tab = await Promise.resolve(getActiveTab?.()).catch(() => null);
+    if (!isRunFromOtherPage(state, tab)) return presentState(state, phase);
+    if (phase !== 'running' && phase !== 'failed') return presentReadiness();
+    const presentation = await presentState(state, phase);
+    const source = state.sourceTitle?.trim();
+    if (!source) return presentation;
+    const name = source.length > 60 ? source.slice(0, 59).trimEnd() + '…' : source;
+    return { ...presentation, text: name + '\n' + presentation.text,
+      translation: presentation.translation && { ...presentation.translation, source: name } };
+  }
+
+  /** @param {ProcessingSnapshot} state @param {string} phase */
+  async function presentState(state, phase) {
     if (phase === 'running') {
       const key = state.statusTranslationKey || STAGE_MESSAGES[state.currentStage];
       if (key) {
@@ -293,6 +313,8 @@ export function initState(deps) {
       newState.isProcessing !== oldState.isProcessing ||
       newState.processingRunId !== oldState.processingRunId ||
       newState.phase !== oldState.phase ||
+      newState.sourceUrl !== oldState.sourceUrl ||
+      newState.sourceTitle !== oldState.sourceTitle ||
       newState.progress !== oldState.progress ||
       newState.status !== oldState.status ||
       newState.currentStage !== oldState.currentStage ||

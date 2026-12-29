@@ -1,6 +1,15 @@
 import { CONFIG } from '../utils/config.js';
 
 /**
+ * Redirects can replay the article body and provider-specific API key headers.
+ * @param {RequestInfo | URL} url
+ * @param {RequestInit} options
+ */
+export function fetchProviderEndpoint(url, options) {
+  return fetch(url, { ...options, credentials: 'omit', redirect: 'error' });
+}
+
+/**
  * Read a non-streaming HTTP response within one request deadline.
  * @param {RequestInfo | URL} url
  * @param {RequestInit} [options]
@@ -43,7 +52,7 @@ export async function fetchBufferedResponse(url, options = {}, timeoutMs = CONFI
       const aborted = parentSignals.find(signal => signal.aborted);
       if (aborted) throw aborted.reason instanceof Error ? aborted.reason : new DOMException('Request cancelled', 'AbortError');
       requestOptions.onRequestStart?.();
-      response = await fetch(url, { ...options, signal: controller.signal });
+      response = await fetchProviderEndpoint(url, { ...options, signal: controller.signal });
       await requestOptions.checkCancelled?.();
       const body = await response.blob();
       await requestOptions.checkCancelled?.();

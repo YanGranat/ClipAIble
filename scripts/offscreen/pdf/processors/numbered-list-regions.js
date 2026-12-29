@@ -5,17 +5,17 @@ import { joinPdfText } from '../utils/text-join.js';
 const DETACHED_NUMBER = /^(0|[1-9]\d{0,3})\.$/;
 const positionTolerance = em => em * 0.25;
 
-function rowBody(lines, em) {
+function rowBody(lines, em, vocabulary) {
   if (!lines.length || lines.some(line => !line.text.trim())) return '';
   for (let index = 1; index < lines.length; index++) {
     const gap = lines[index].x - calculateLineRight(lines[index - 1], em);
     if (gap > em * 0.75 || gap < -positionTolerance(em)) return '';
   }
-  return lines.reduce((text, line) => joinPdfText(text, line.text), '');
+  return lines.reduce((text, line) => joinPdfText(text, line.text, vocabulary), '');
 }
 
 /** Recognize a number printed as a separate item to the left of its text. */
-function numberedStart(row, em) {
+function numberedStart(row, em, vocabulary) {
   const [marker, ...body] = row.lines;
   const found = DETACHED_NUMBER.exec(marker.text.trim());
   if (!found || !body.length) return null;
@@ -23,7 +23,7 @@ function numberedStart(row, em) {
   const bodyX = body[0].x;
   const gap = bodyX - right;
   if (gap < 0 || gap > em * 1.5 || bodyX - marker.x > em * 2.5) return null;
-  const text = rowBody(body, em);
+  const text = rowBody(body, em, vocabulary);
   if (!/\p{L}/u.test(text)) return null;
   return { marker, right, bodyX, text, number: Number(found[1]) };
 }
@@ -33,7 +33,7 @@ function numberedStart(row, em) {
  * markers with sequential numbering and physically attached wrapped bodies.
  * Never infer an ordered list from a bare vertical strip of numeric cells.
  */
-export function findNumberedListRegions(lines, em) {
+export function findNumberedListRegions(lines, em, vocabulary) {
   const rows = [];
   for (const [index, line] of lines.entries()) {
     const last = rows.at(-1);
@@ -66,7 +66,7 @@ export function findNumberedListRegions(lines, em) {
   };
   for (let index = 0; index < rows.length;) {
     const row = rows[index++];
-    const marker = numberedStart(row, em);
+    const marker = numberedStart(row, em, vocabulary);
     if (!marker) {
       flush();
       continue;
@@ -80,9 +80,9 @@ export function findNumberedListRegions(lines, em) {
       const following = rows[index];
       if (following.y - entry.lastY > em * 1.45 ||
         Math.abs(following.lines[0].x - marker.bodyX) > positionTolerance(em)) break;
-      const text = rowBody(following.lines, em);
+      const text = rowBody(following.lines, em, vocabulary);
       if (!text) break;
-      entry.text = joinPdfText(entry.text, text);
+      entry.text = joinPdfText(entry.text, text, vocabulary);
       entry.end = following.end;
       entry.lastY = following.y;
       entry.wraps = true;

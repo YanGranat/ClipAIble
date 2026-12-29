@@ -6,6 +6,9 @@ import { cleanHeadingText, looksLikeDate } from './text-utils.js';
 import { INTERFACE_REGIONS, readArticleMetadataText, safeGetComputedStyle } from './dom-utils.js';
 import { isDocumentHeadline } from './reading-context.js';
 import { decodeEntities } from '../../utils/html/tokenizer.js';
+import { ACTIVE_EDITOR_SELECTOR } from '../editable-fields.js';
+
+const GENERIC_HEADINGS = new Set(['home', 'about', 'contact', 'blog', 'news', 'archive']);
 
 /**
  * Check if h1 looks like a valid article title (not site name)
@@ -17,11 +20,7 @@ export function isValidArticleTitle(h1Element) {
   const text = readArticleMetadataText(h1Element);
   if (text.length < 5) return false;
   
-  const siteNamePatterns = ['home', 'about', 'contact', 'blog', 'news', 'archive'];
-  const lowerText = text.toLowerCase();
-  if (siteNamePatterns.some(pattern => lowerText === pattern)) return false;
-  
-  return true;
+  return !GENERIC_HEADINGS.has(text.toLowerCase());
 }
 
 /**
@@ -95,9 +94,10 @@ function validatedCalendarDate(date) {
 /**
  * Parse various date formats to ISO format
  * @param {string|null} dateStr - Date string
+ * @param {string} [language] - Page language, for numeric dates written with slashes
  * @returns {string|null} - ISO date (YYYY-MM-DD, YYYY-MM, or YYYY) or null
  */
-export function parseDateToISO(dateStr) {
+export function parseDateToISO(dateStr, language = '') {
   const input = dateStr?.trim();
   if (!input) return null;
 
@@ -121,6 +121,18 @@ export function parseDateToISO(dateStr) {
     if (month) return `${monthYear[2]}-${month}`;
   }
 
+  const isoParts = (year, month, day) => validatedCalendarDate(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`);
+  const yearFirst = input.match(/(?<!\d)(\d{4})\s*[年년./-]\s*(\d{1,2})\s*[月월./-]\s*(\d{1,2})(?!\d)/);
+  if (yearFirst) return isoParts(yearFirst[1], yearFirst[2], yearFirst[3]);
+  const yearLast = input.match(/(?<![\d.])(\d{1,2})([./-])(\d{1,2})\2(\d{4})(?!\d)/);
+  if (yearLast) {
+    // Only American usage puts the month first, and only with slashes or hyphens.
+    const monthFirst = yearLast[2] !== '.' && Number(yearLast[1]) <= 12 && /^(?:|en|en-us)$/i.test(language.trim());
+    return monthFirst ? isoParts(yearLast[4], yearLast[1], yearLast[3]) : isoParts(yearLast[4], yearLast[3], yearLast[1]);
+  }
+
+  // The engine's own parser turns any stray number ("Issue 7") into a date, so it needs a named month and a year.
+  if (!/\d{4}/.test(input) || !(input.match(/[a-z]+/gi) || []).some(getMonthNumber)) return null;
   const date = new Date(input);
   if (!Number.isFinite(date.getTime())) return null;
   const year = String(date.getFullYear()).padStart(4, '0');
@@ -142,13 +154,16 @@ function readPublicationDate(root, selectors) {
 
 /** @param {Element} element */
 function readDateElement(element) {
-  return parseDateToISO(element.getAttribute('content') || element.getAttribute('datetime') || element.textContent);
+  if (element.closest(ACTIVE_EDITOR_SELECTOR)) return '';
+  return parseDateToISO(element.getAttribute('content') || element.getAttribute('datetime') || readArticleMetadataText(element),
+    element.ownerDocument.documentElement.lang);
 }
 
 /** Read publication metadata from the structured record owned by this page. */
 export function readStructuredArticleMetadata(doc, baseUrl, headline = findArticleTitleElement(doc)) {
   const records = [];
   for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+    if (script.closest(ACTIVE_EDITOR_SELECTOR)) continue;
     try {
       const data = JSON.parse(script.textContent || '');
       const pending = [data];
@@ -282,6 +297,7 @@ export function readStructuredArticleMetadata(doc, baseUrl, headline = findArtic
 
 /** Ignore non-rendered metadata without treating ARIA exposure as visibility. */
 function isMetadataCandidateDisplayed(element) {
+  if (element.closest(ACTIVE_EDITOR_SELECTOR)) return false;
   for (let node = element; node; node = node.parentElement) {
     const style = safeGetComputedStyle(element.ownerDocument.defaultView, node);
     if (style?.display === 'none' || (!style && node.hasAttribute('hidden'))) return false;
@@ -342,7 +358,7 @@ function readAuthorProfileName(element, baseUrl) {
 
 /** Confirm a responsive byline with the same visible author profile link. */
 function readResponsiveAuthorName(link) {
-  if (link.closest('[hidden],[inert],[aria-hidden="true"],template')) return '';
+  if (link.closest('[hidden],[inert],[aria-hidden="true"],template,' + ACTIVE_EDITOR_SELECTOR)) return '';
   for (let node = link; node; node = node.parentElement) {
     if (/** @type {HTMLElement} */ (node).style?.display === 'none') return '';
   }
@@ -361,7 +377,8 @@ function readResponsiveAuthorName(link) {
 function readAuthorLabel(element, baseUrl) {
   const label = element.tagName === 'META' ? element.getAttribute('content') || '' : readAuthorProfileName(element, baseUrl);
   const name = label.replace(/^by\s+/i, '').trim();
-  if (name && !/^https?:/i.test(name) && name.length < 100) return name;
+  // A bare staff number names nobody.
+  if (/\p{L}/u.test(name) && !/^https?:/i.test(name) && name.length < 100) return name;
   return element.tagName === 'A' ? extractAuthorFromUrl(element.getAttribute('href') || '') || '' : '';
 }
 
@@ -415,7 +432,7 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
     if (metadata.author) break;
     try {
       if (!selector.startsWith('meta[') && structured.author) break;
-      const elements = Array.from(doc.querySelectorAll(selector));
+      const elements = Array.from(doc.querySelectorAll(selector)).filter(element => !element.closest(ACTIVE_EDITOR_SELECTOR));
       if (selector === 'meta[name="citation_author"]') {
         const names = elements.map(element => (element.getAttribute('content') || '').normalize('NFC').replace(/\s+/g, ' ').trim())
           .filter(name => name && !/^https?:/i.test(name) && name.length < 100);
@@ -485,7 +502,9 @@ export function findArticleTitleElement(doc) {
     const heading = Array.from(doc.querySelectorAll(selector)).find(isCandidate);
     if (heading) return heading;
   }
-  return null;
+  // A short name ("Tea", most Chinese and Japanese encyclopedia entries) counts once the page title confirms it.
+  return Array.from(doc.querySelectorAll('h1')).find(heading => isDocumentHeadline(heading) &&
+    isMetadataCandidateDisplayed(heading) && !GENERIC_HEADINGS.has(readArticleMetadataText(heading).toLowerCase())) || null;
 }
 
 /** Use an alternate byline only when the publication visibly identifies each writer. */
@@ -574,4 +593,26 @@ export function findRepeatedMastheadMetadata(headline, { author, publishDate }) 
   const links = new Set(bylines.map(byline => byline.href));
   if (links.size === 1) elements.push(...bylines.map(byline => byline.node));
   return { elements, authorUrl: links.size === 1 ? bylines[0].href : '' };
+}
+
+/** A printed masthead can be the only heading in an older document. Require independent title evidence. */
+export function readPrintedMasthead(item, metadata) {
+  if (item?.type !== 'paragraph' || item.id || item.sourceFragmentIds?.length) return null;
+  const match = item.html?.trim().match(/^<(b|strong)>([^<]{5,180})<\/\1>\s*<br\s*\/?>\s*by\s*(?:<br\s*\/?>\s*)?([^<>]{2,100})$/i);
+  if (!match) return null;
+  const plain = value => decodeEntities(value).replace(/\s+/g, ' ').trim();
+  const title = plain(match[2]), author = plain(match[3]);
+  if (!metadata.title?.includes(title) || !/^[\p{L}\p{M} .’'-]+$/u.test(author) || !/\p{L}/u.test(author)) return null;
+  if (metadata.author && metadata.author !== author) return null;
+  return { title, author };
+}
+
+/** A closing press contact repeats the byline and has its own address block. */
+export function isPressContact(item, author) {
+  if (!author || item?.type !== 'paragraph' || item.id || item.sourceFragmentIds?.length) return false;
+  const html = item.html || '';
+  if (html.length > 1400 || !/href=["'](?:mailto|tel):/i.test(html)) return false;
+  const lines = html.split(/<br\s*\/?>/i).map(line => decodeEntities(line.replace(/<[^>]+>/g, '')).trim());
+  return lines.length >= 4 && lines[0].toLowerCase() === 'by ' + author.toLowerCase() &&
+    lines.some(line => /^(?:media|press) contacts?:?$/i.test(line));
 }

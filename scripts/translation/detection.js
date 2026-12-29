@@ -280,17 +280,26 @@ function normalizeDetectedLanguage(value) {
   return code === 'uk' ? 'ua' : code;
 }
 
-/** Prefer Chrome's local classifier when it yields a reliable language. */
-export async function detectLocalLanguage(text, options = {}) {
+/**
+ * Read Chrome's local classifier, which knows far more languages than the character fallback.
+ * @returns {Promise<{language: string, percentage: number}|null>} Main language, or null when Chrome is unsure
+ */
+export async function classifyLanguageInBrowser(text, options = {}) {
   await checkDetectionOwner(options);
-  let browserResult;
+  let result;
   try {
-    browserResult = await globalThis.chrome?.i18n?.detectLanguage?.(text);
+    result = await globalThis.chrome?.i18n?.detectLanguage?.(text);
   } catch {
-    // Fall back when the browser classifier is unavailable.
+    // The caller decides what replaces an unavailable classifier.
   }
   await checkDetectionOwner(options);
-  const browserLanguage = browserResult?.isReliable && normalizeDetectedLanguage(browserResult.languages[0]?.language);
+  const language = result?.isReliable && normalizeDetectedLanguage(result.languages?.[0]?.language);
+  return language ? { language, percentage: result.languages[0].percentage } : null;
+}
+
+/** Prefer Chrome's local classifier when it yields a reliable language. */
+export async function detectLocalLanguage(text, options = {}) {
+  const browserLanguage = (await classifyLanguageInBrowser(text, options))?.language;
   const detected = browserLanguage || detectLanguageByCharacters(text, options.unknownLanguage);
   const declared = getDocumentLanguageTag(options.declaredLanguage);
   if (declared !== 'und') {
@@ -302,8 +311,30 @@ export async function detectLocalLanguage(text, options = {}) {
   return detected;
 }
 
+/** Collect plain text from the start of a document. */
+function sampleContentText(content, limit) {
+  let sample = '';
+  for (const item of content || []) {
+    if (typeof item?.text !== 'string' || !item.text) continue;
+    sample += stripHtml(item.text).slice(0, limit - sample.length) + ' ';
+    if (sample.length >= limit) break;
+  }
+  return sample.slice(0, limit).trim();
+}
+
 /**
- * Detect the source language with the chosen text model when configured.
+ * Detect the source language without any provider request.
+ * @param {Array<{text?: string}>} content
+ * @param {import('../types.js').AIRequestOptions} [options]
+ * @returns {Promise<string>} Language code, or 'unknown' if there is no text
+ */
+export async function detectLocalContentLanguage(content, options = {}) {
+  const sample = sampleContentText(content, 10000);
+  return sample ? detectLocalLanguage(sample, options) : 'unknown';
+}
+
+/**
+ * Detect the source language locally, and ask the chosen text model only when Chrome is unsure.
  * @param {Array<import('../types.js').ContentItem>} content
  * @param {string} apiKey
  * @param {string} model
@@ -311,20 +342,15 @@ export async function detectLocalLanguage(text, options = {}) {
  */
 export async function detectContentLanguage(content, apiKey, model, options = {}) {
   await checkDetectionOwner(options);
-  const sampleLimit = 30000;
-  let sample = '';
-  for (const item of content || []) {
-    if (typeof item?.text !== 'string' || !item.text) continue;
-    sample += stripHtml(item.text).slice(0, sampleLimit - sample.length) + ' ';
-    if (sample.length >= sampleLimit) break;
-  }
-  sample = sample.slice(0, sampleLimit).trim();
+  const sample = sampleContentText(content, 30000);
   if (!sample) return 'en';
+  const local = await classifyLanguageInBrowser(sample, options);
+  if (local) return local.language;
   if (!apiKey) return detectLocalLanguage(sample, options);
 
   try {
     const systemPrompt = renderPrompt('detectLanguage', options);
-    const answer = await callAI(systemPrompt, 'Detect the language of this text:\n\n' + sample, apiKey, model, false, {
+    const answer = await callAI(systemPrompt, 'Detect the language of this text:\n\n' + sample.slice(0, 5000), apiKey, model, false, {
       ...options, modelRequest: { maxTokens: 10, temperature: 0, shortResponse: true }
     });
     await checkDetectionOwner(options);

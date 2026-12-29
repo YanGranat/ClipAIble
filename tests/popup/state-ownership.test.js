@@ -183,10 +183,10 @@ it.each(['cancelled', 'old error', 'connection failure'])('does not remove a new
 });
 
 it.each([
-  [2, false, 'Ready: PDF. Image translation failures: 2.', 'notificationReadyWithImageFailures'],
-  [undefined, false, 'Ready: PDF', 'notificationReady'],
-  [undefined, true, 'Ready: PDF\nThe TL;DR could not be generated.', 'notificationReady'],
-  [2, true, 'Ready: PDF. Image translation failures: 2.\nThe TL;DR could not be generated.', 'notificationReadyWithImageFailures']
+  [2, false, 'Saved: PDF. Image translation failures: 2.', 'notificationReadyWithImageFailures'],
+  [undefined, false, 'Saved: PDF', 'notificationReady'],
+  [undefined, true, 'Saved: PDF\nThe TL;DR could not be generated.', 'notificationReady'],
+  [2, true, 'Saved: PDF. Image translation failures: 2.\nThe TL;DR could not be generated.', 'notificationReadyWithImageFailures']
 ])('displays the final document status for image failure count %s and TL;DR failure %s', async (imageTranslationFailureCount, documentAbstractFailed, text, key) => {
   const terminalState = { isProcessing: false, status: 'Done!', statusTranslationKey: 'statusDone', outputFormat: 'pdf',
     imageTranslationFailureCount, documentAbstractFailed };

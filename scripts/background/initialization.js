@@ -2,6 +2,8 @@
 // Background startup recovery and initialization.
 
 import { validateDeps } from '../utils/di-validation.js';
+import { getUILanguage, tSync } from '../locales.js';
+import { createNotification } from './notifications.js';
 
 /**
  * @param {import('../types.js').InitializationDeps} deps
@@ -20,13 +22,19 @@ export function initInitialization(deps) {
           await runInitialization();
           const saved = await chrome.storage.local.get(['summary_generating', 'key_theses_generating']);
           if (saved.summary_generating || saved.key_theses_generating) {
+            const key = 'statusProcessingInterrupted';
+            const message = tSync(key, await getUILanguage());
+            const interrupted = prefix => saved[`${prefix}_generating`]
+              ? { [`${prefix}_error`]: message, [`${prefix}_error_translation`]: { key, params: {} } } : {};
             await chrome.storage.local.set({
               summary_generating: false,
               summary_generating_start_time: null,
               key_theses_generating: false,
               key_theses_generating_start_time: null,
-              key_theses_cancel_requested: false
+              key_theses_cancel_requested: false,
+              ...interrupted('summary'), ...interrupted('key_theses')
             });
+            await createNotification(message).catch(error => logWarn('Could not notify interrupted generation', error));
           }
           await restoreStateFromStorage();
           await cleanupPdfJobsAfterRestore();

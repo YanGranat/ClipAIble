@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { resolveProviderApiKey } from '../../scripts/processing/export-credentials.js';
+import { preparePopupRequest } from '../../scripts/message-handlers/popup-request.js';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,7 +10,7 @@ import { setupApiKeyToggle, setupAllApiKeyToggles } from '../../popup/handlers/a
 import { initApiKeys } from '../../popup/settings/api-keys.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
-import { resolveProviderApiKey, readApiKeyDraft } from '../../popup/utils/settings-helpers.js';
+import { readApiKeyDraft } from '../../popup/utils/settings-helpers.js';
 
 vi.mock('../../scripts/utils/security/key-store.js', () => {
   let key;
@@ -34,11 +36,10 @@ beforeEach(() => {
   chrome.tabs.get = vi.fn(async id => ({ id, url: 'https://example.test/article', title: 'Sample article' }));
   chrome.tabs.sendMessage = vi.fn(async () => ({ success: true }));
   chrome.scripting.executeScript.mockResolvedValue([{ result: { sourceHtmlLength: 33, sourceContentType: 'text/html', url: 'https://example.test/article' } }]);
-  chrome.runtime.sendMessage.mockImplementation(async message => message.action === 'extractYouTubeSubtitlesForSummary'
-    ? { result: { subtitles: [{ text: 'Sample explanation.' }] } }
-    : { success: true, started: true, extracting: true, generationId: 'sample-generation' });
+  chrome.runtime.sendMessage.mockResolvedValue({ success: true, started: true, extracting: true, generationId: 'sample-generation' });
   const noop = vi.fn();
   deps = { elements, STORAGE_KEYS, t: async key => key, getUILanguage: async () => 'en',
+    sendRequest: async message => chrome.runtime.sendMessage(await preparePopupRequest(message, deps.decryptApiKey, deps.t)),
     log: noop, logWarn: noop, logError: noop, showToast: vi.fn(), decryptApiKey: vi.fn(async value => value),
     getProviderFromModel: () => 'openai',
     markdownToHtmlFn: text => text, sanitizeMarkdownHtml: text => text, CONFIG: {} };
@@ -95,7 +96,7 @@ for (const [name, initialize, method] of [
     });
   }
 
-  it(`${name} abandons its captured provider when it changes during key decryption`, async () => {
+  it(`${name} keeps the original provider during worker decryption`, async () => {
     let release, entered = false;
     elements.apiKey.value = '****'; elements.apiKey.dataset.provider = 'openai'; elements.apiKey.dataset.encrypted = 'ENC:sample';
     deps.decryptApiKey.mockImplementation(async () => { entered = true; await new Promise(resolve => { release = resolve; }); return 'sk-synthetic-openai-key'; });
@@ -103,12 +104,17 @@ for (const [name, initialize, method] of [
     await vi.waitFor(() => expect(entered).toBe(true));
     elements.apiProviderSelect.value = 'claude';
     release(); await pending;
-    expect(chrome.runtime.sendMessage.mock.calls.some(([message]) => message.data?.apiKey)).toBe(false);
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ provider: 'openai', apiKey: 'sk-synthetic-openai-key' })
+    }));
   });
 
   it(`${name} rechecks its captured provider immediately before dispatch`, async () => {
     elements.apiKey.dataset.provider = 'openai'; elements.apiKey.value = 'sk-synthetic-openai-key';
-    deps.getUILanguage = async () => { elements.apiProviderSelect.value = 'claude'; return 'en'; };
+    chrome.tabs.query.mockImplementationOnce(async () => {
+      elements.apiProviderSelect.value = 'claude';
+      return [{ id: 7, url: 'https://example.test/article' }];
+    });
     await initialize(deps)[method]();
     expect(chrome.runtime.sendMessage.mock.calls.some(([message]) => message.data?.apiKey)).toBe(false);
   });
@@ -120,6 +126,15 @@ for (const [name, initialize, method] of [
     expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'error', { key: 'pleaseEnterOpenAiApiKey', params: {} });
   });
 }
+
+it('rejects a stale draft owner even when worker preparation receives a mismatched input', async () => {
+  const request = await preparePopupRequest({ action: 'processArticle', data: {
+    provider: 'openai', model: 'sample-model', mode: 'selector', outputFormat: 'markdown', url: 'https://example.test/article',
+    popupInputs: { apiKey: { value: 'synthetic-foreign-draft', dataset: { provider: 'claude' } } }
+  } }, deps.decryptApiKey, deps.t);
+  expect(request.data.apiKey).toBe(store.openai_api_key);
+  expect(request.data).not.toHaveProperty('popupInputs');
+});
 
 it('does not let a pending key reveal overwrite the new provider field', async () => {
   let release;

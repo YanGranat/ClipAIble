@@ -2,7 +2,7 @@
 // Element filtering functions for extraction
 // Determines which elements should be excluded from extraction
 
-import { compareDomOrder, getDocumentFragmentTarget, readDeferredEquation, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
+import { compareDomOrder, getDocumentFragmentTarget, readDeferredEquation, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isClippedAway, isCollapsedSection, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
 import { DECLARED_BODY, DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside, ownsZoomImage } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
@@ -24,6 +24,7 @@ const PROSE_LAYOUT_ROLES = new Set(['share', 'social', 'related', 'toolbar', 'to
 const PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|promotion|widget|banner|rail|box|cta|panel|prompt|signup)(?:$|[-_])/;
 const PROSE_INTERFACE_REGIONS = INTERFACE_REGIONS + ',aside,form,[role~="complementary"],[role~="banner"]';
 const PROSE_BOUNDARY = PROSE_INTERFACE_REGIONS + ',[hidden],[inert],[aria-hidden="true"]';
+const NOTES_SECTION = '[data-footnotes],.footnotes,[role~="doc-endnotes"],[role~="doc-footnotes"],math,mjx-container,.MathJax,.katex';
 const READING_LANDMARK = 'article,[role~="article"],[itemprop~="articleBody"],main,[role~="main"]';
 
 /** A pending typesetter can hide its fallback image before it paints an equation. */
@@ -102,6 +103,51 @@ function ownsPublicationFlow(region, readingRoots, batch) {
   return result;
 }
 
+/** A row of share buttons holds no sentences; a wrapper that does hold them places the buttons beside the text. */
+function wrapsSharedProse(region, role) {
+  return /^share(?:$|-button|-menu)/.test(role) && region.matches('div,section') && !region.closest(PROSE_BOUNDARY) &&
+    substantialProse(region).some(paragraph => paragraph.textContent.trim().length >= 100);
+}
+
+const PAGE_LAYOUT_ROLES = new Set(['nav', 'navigation', 'menu', 'sidebar', 'header', 'widget', 'toc']);
+const pageProse = new WeakMap();
+
+function readPageProse(document) {
+  if (!pageProse.has(document)) {
+    const paragraphs = !document.body || document.querySelector(READING_LANDMARK) ? [] : substantialProse(document.body);
+    const visibleText = paragraphs.length ? document.body.innerText ?? document.body.textContent : '';
+    let discussion = null;
+    if (paragraphs.length >= 3 && paragraphs.every(paragraph => paragraph.closest('[class*="comment" i],[id*="comment" i]'))) {
+      discussion = paragraphs[0].parentElement;
+      while (!paragraphs.every(paragraph => discussion.contains(paragraph))) discussion = discussion.parentElement;
+    }
+    pageProse.set(document, { paragraphs, total: visibleText.replace(/\s+/g, ' ').length, owners: new WeakMap(), discussion });
+  }
+  return pageProse.get(document);
+}
+
+/** A discussion page has nothing else to read: every passage belongs to somebody's comment. */
+export function findDiscussionRoot(document) {
+  return readPageProse(document).discussion;
+}
+
+/**
+ * A block that holds nearly all text of a page without landmarks is its body, whatever its label
+ * or a lost end tag says: an unclosed header would otherwise take the whole essay with it.
+ */
+function ownsPageProse(region, role) {
+  const isComment = role === 'comment' || role === 'comments';
+  if ((!isComment && !PAGE_LAYOUT_ROLES.has(role)) || !region.matches('div,section,table,tbody,tr,td,center,font') || region.closest(PROSE_BOUNDARY)) return false;
+  const { paragraphs, total, owners, discussion } = readPageProse(region.ownerDocument);
+  if (isComment) return !!discussion;
+  if (!owners.has(region)) {
+    const owned = paragraphs.filter(paragraph => region.contains(paragraph));
+    owners.set(region, owned.length >= 3 &&
+      owned.reduce((sum, paragraph) => sum + paragraph.textContent.replace(/\s+/g, ' ').length, 0) >= total * 0.6);
+  }
+  return owners.get(region);
+}
+
 function isPublicationLayoutRole(win, region, role, readingRoots, batch) {
   if (!PROSE_LAYOUT_ROLES.has(role) || !region.matches('article,main,section,div,[role~="article"],[role~="main"]') ||
       region.closest(PROSE_BOUNDARY) || region.matches(DOCUMENT_CONTENTS) ||
@@ -177,6 +223,13 @@ export function matchesNavigationPattern(text, patterns) {
   return false;
 }
 
+const ICON_LABELS = 'a,span,i,em,b,strong,small';
+
+function hasIconLabel(element) {
+  return /(?:^|[\s_-])(?:icon|fa|fas|far|fab)(?:$|[\s_-])/.test(semanticClassNames(element)) ||
+    /(?:^|[\s_-])icon(?:$|[\s_-])/.test((element.id || '').toLowerCase());
+}
+
 /**
  * Check if element is an icon (SVG or icon font)
  * @param {Element} element - Element to check
@@ -188,13 +241,21 @@ export function isIcon(element) {
   if (tagName === 'svg') return true;
   
   const className = semanticClassNames(element);
-  const id = (element.id || '').toLowerCase();
   
-  // Icon classes
-  if (/(?:^|[\s_-])(?:icon|fa|fas|far|fab)(?:$|[\s_-])/.test(className) ||
-      /(?:^|[\s_-])icon(?:$|[\s_-])/.test(id)) {
-    return true;
+  // Icon classes. "icon-list" or "with-icon" also label real text that merely has a glyph beside it.
+  if (hasIconLabel(element)) {
+    const label = (element.textContent || '').trim();
+    if (!/[\p{L}\p{N}]/u.test(label) || tagName === 'i' && /^[a-z]+(?:_[a-z\d]+)*$/.test(label)) return true;
+    // Short labels that make up a whole list item or box are controls ("Share"), not part of a sentence.
+    if (label.length > 25 || !element.matches(ICON_LABELS)) return false;
+    const box = element.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,dd,dt,td,th,div,section');
+    if (!box?.matches('li,div,section')) return false;
+    const letters = node => (node.textContent || '').replace(/\s+/g, '').length;
+    const controls = Array.from(box.querySelectorAll(ICON_LABELS)).filter(node => hasIconLabel(node) &&
+      !hasIconLabel(node.parentElement));
+    return letters(box) - controls.reduce((sum, node) => sum + letters(node), 0) <= 3;
   }
+  if (/(?:^|\s)(?:material-icons|material-symbols|google-symbols)(?:$|[\s-])/.test(className)) return true;
   
   // Span/i/em/sup with arrow symbols or very short text
   if (tagName === 'span' || tagName === 'i' || tagName === 'em' || tagName === 'sup') {
@@ -969,7 +1030,9 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   const equationFallback = selectedMedia || readingOwned ? deferredEquationLayer(element) : null;
   for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
     const ancestorStyle = safeGetComputedStyle(win, ancestor);
-    if (ancestorStyle?.display === 'none' && ancestor !== equationFallback) return true;
+    if (ancestorStyle?.display === 'none' && ancestor !== equationFallback && !isCollapsedSection(ancestor)) return true;
+    if (isClippedAway(ancestorStyle) && !ancestor.matches('span,a,sup,sub,b,i,em,strong,small,img,picture') &&
+        !ancestor.closest(NOTES_SECTION) && !ancestor.querySelector('math,.MathJax,.katex')) return true;
     if (['data-module', 'data-component', 'data-type'].some(attribute =>
       ['ad', 'advertisement'].includes((ancestor.getAttribute(attribute) || '').toLowerCase()))) return true;
   }
@@ -1040,7 +1103,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
                              textLower.includes('subscribe') ||
                              textLower.includes('signup');
     const isInNavArea = safeClosest(element, 'nav, aside, .sidebar, footer, header') !== null;
-    if (isInNavArea || (hasNewsletterText && substantialProse(element).length < 2)) return true;
+    if (isInNavArea || (hasNewsletterText && textTrimmed.length < 3000 && substantialProse(element).length < 2)) return true;
   }
   
   // Ad-related classes
@@ -1103,9 +1166,10 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
   }
   
   // A subscription invitation can appear inside an otherwise independent reading flow.
+  // An invitation is short: a book whose license mentions a newsletter is not one.
   const isSubscriptionCopy = text => text.includes('sign up to our newsletter') ||
     (text.includes('newsletter') && text.includes('subscribe'));
-  if (!readingOwned && !isSemanticContainer && isSubscriptionCopy(textLower) &&
+  if (!readingOwned && !isSemanticContainer && textTrimmed.length < 3000 && isSubscriptionCopy(textLower) &&
       !Array.from(element.querySelectorAll('h1')).some(isDocumentHeadline) &&
       substantialProse(element).filter(paragraph =>
         !isSubscriptionCopy((paragraph.textContent || '').toLowerCase())).length < 2) {
@@ -1129,7 +1193,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
     if ((pattern.test(className) || exactPanelId || (pattern.test(id) && !hasAuthoredAnchor(element)) ||
         className === excluded || className.startsWith(excluded + '-') || 
         className.endsWith('-' + excluded)) &&
-        !isEditorialLayoutLabel(element, element, excluded) &&
+        !isEditorialLayoutLabel(element, element, excluded) && !ownsPageProse(element, excluded) && !wrapsSharedProse(element, excluded) &&
         !(excluded === 'toc' && ownsContentsDestination(element)) &&
         !(excluded.startsWith('related') && ownsContentsHeading(element)) &&
         !(excluded === 'sidebar' && isReferencedReadingAside(element, readingRoots, tocRoots))) {
@@ -1180,6 +1244,7 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
           if (!bodies?.has(parent)) bodies?.set(parent, parent.querySelectorAll(DECLARED_BODY).length);
           if ((bodies?.get(parent) ?? parent.querySelectorAll(DECLARED_BODY).length) === 1) return false;
         }
+        if (ownsPageProse(parent, excluded) || wrapsSharedProse(parent, excluded)) return false;
         if (isPublicationLayoutRole(win, parent, excluded, readingRoots, batch)) {
           return excluded === 'subscribe' && !isReadingBoxVisible(win, element);
         }

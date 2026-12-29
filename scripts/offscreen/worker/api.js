@@ -4,6 +4,8 @@ import { state } from '../state.js';
 import { ensureTTSWorker } from './init.js';
 import { resetWorkerInactivityTimer } from './lifecycle.js';
 
+// A busy or slow computer needs up to several times the length of the speech itself, and a Chinese character lasts longer than a letter.
+const PREDICT_MS_PER_CHARACTER = 1000;
 const timeoutMs = { PREDICT: 60_000, VOICES: 10_000, STORED: 10_000, DOWNLOAD: 300_000, REMOVE: 30_000 };
 
 /**
@@ -16,7 +18,7 @@ async function requestWorker(type, data, progress) {
   const worker = await ensureTTSWorker();
   if (state.getTTSWorker() !== worker) throw new Error('TTS Worker restarted');
   const id = crypto.randomUUID();
-  const milliseconds = timeoutMs[type];
+  const milliseconds = timeoutMs[type] + (type === 'PREDICT' ? (data?.text?.length || 0) * PREDICT_MS_PER_CHARACTER : 0);
 
   return new Promise((resolve, reject) => {
     function release() {

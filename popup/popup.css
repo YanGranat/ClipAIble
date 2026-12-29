@@ -39,6 +39,9 @@ html[data-theme="light"] {
   --accent-primary: #4f8cff;
   --accent-hover: #6ba0ff;
   --accent-active: #3b6fd4;
+  --action: #2563eb;
+  --action-hover: #2769eb;
+  --action-shadow: #1d4ed8;
   
   /* Scrollbar colors - consistent across themes */
   --scrollbar-track-dark: #202124;
@@ -642,14 +645,14 @@ textarea::placeholder {
 
 .btn-primary {
   width: 100%;
-  background: linear-gradient(135deg, #4f8cff 0%, #3b6fd4 100%);
+  background: linear-gradient(135deg, var(--action), var(--action-shadow));
   color: #fff;
   font-size: 14px;
   padding: 12px 20px;
 }
 
 .btn-primary:hover {
-  background: linear-gradient(135deg, #6ba0ff 0%, #4f8cff 100%);
+  background: linear-gradient(135deg, var(--action-hover), var(--action));
   transform: translateY(-1px);
 }
 
@@ -661,14 +664,6 @@ textarea::placeholder {
   background: #444;
   cursor: not-allowed;
   transform: none;
-}
-
-body[data-theme="light"] .btn-primary {
-  background: linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-active) 100%);
-}
-
-body[data-theme="light"] .btn-primary:hover {
-  background: linear-gradient(135deg, var(--accent-hover) 0%, var(--accent-primary) 100%);
 }
 
 body[data-theme="light"] .btn-primary:disabled {
@@ -923,6 +918,7 @@ body[data-theme="light"] .summary-container {
 .summary-header {
   display: flex;
   align-items: center;
+  gap: 8px;
   justify-content: space-between;
   padding: 8px 12px;
   cursor: pointer;
@@ -931,9 +927,10 @@ body[data-theme="light"] .summary-container {
 }
 
 .summary-toggle {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  gap: 3px 6px;
   background: transparent;
   border: none;
   color: var(--text-primary);
@@ -942,7 +939,25 @@ body[data-theme="light"] .summary-container {
   cursor: pointer;
   padding: 0;
   flex: 1;
+  min-width: 0;
   text-align: left;
+}
+
+.result-source {
+  grid-column: 2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.result-source:empty {
+  display: none;
 }
 
 .summary-toggle:hover {
@@ -1154,7 +1169,7 @@ body[data-theme="light"] .summary-content::-webkit-scrollbar-track {
 
 .btn-danger {
   width: 100%;
-  background: linear-gradient(135deg, #ff4f4f 0%, #d43b3b 100%);
+  background: linear-gradient(135deg, #c93232, #b42327);
   color: #fff;
   font-size: 14px;
   padding: 14px 20px;
@@ -1162,7 +1177,7 @@ body[data-theme="light"] .summary-content::-webkit-scrollbar-track {
 }
 
 .btn-danger:hover {
-  background: linear-gradient(135deg, #ff6b6b 0%, #ff4f4f 100%);
+  background: linear-gradient(135deg, #d33333, #c93232);
 }
 
 .btn-icon {
@@ -1251,6 +1266,8 @@ body[data-theme="light"] .section.status-section {
 }
 
 .status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #a0a0a0;
   display: flex;
@@ -1421,12 +1438,6 @@ body[data-theme="light"] .settings-panel {
 #supertonicModelAction:disabled {
   cursor: wait;
   opacity: 0.65;
-}
-
-.setting-item label + input:not([type="checkbox"]):not([type="color"]),
-.setting-item label + textarea,
-.setting-item label + select {
-  margin-top: 6px;
 }
 
 /* API section label spacing - same as setting-item */
@@ -2371,7 +2382,7 @@ body[data-theme="light"] .header-control .custom-select-arrow {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 4px;
-  color: #666;
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.2s;
@@ -2448,7 +2459,7 @@ body[data-theme="light"] .btn-reset:hover {
   height: 37.6px;
   min-height: 37.6px;
   max-height: 37.6px;
-  background: var(--accent-primary, #4f8cff);
+  background: var(--action);
   border: none;
   color: #fff;
   border-radius: 8px;
@@ -2461,20 +2472,12 @@ body[data-theme="light"] .btn-reset:hover {
 }
 
 .input-group .btn-small:hover {
-  background: #3d7aed;
+  background: var(--action-hover);
   transform: translateY(-1px);
 }
 
 .input-group .btn-small:active {
   transform: translateY(0);
-}
-
-body[data-theme="light"] .input-group .btn-small {
-  background: var(--accent-primary);
-}
-
-body[data-theme="light"] .input-group .btn-small:hover {
-  background: var(--accent-hover);
 }
 
 /* ========================================

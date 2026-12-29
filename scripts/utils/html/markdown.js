@@ -116,6 +116,27 @@ function markdownText(text) {
   return decodeEntities(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/([\\`*_[\]])/g, '\\$1');
 }
 
+/** Write plain text, such as a title, so that a Markdown reader shows the same characters. */
+export function escapeMarkdownText(value) {
+  return String(value ?? '')
+    .replace(/&(?=#?[a-z\d]+;)/gi, '&amp;').replace(/</g, '&lt;')
+    .replace(/([\\`*[\]])/g, '\\$1')
+    .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
+    .replace(/(\s)(#+\s*)$/, '$1\\$2');
+}
+
+// Marks an authored line break until insignificant spaces at line ends are removed.
+const HARD_BREAK = '\u0001';
+
+/** Return the source notation of a formula that has no portable rich text. */
+function texNotation(node) {
+  if (node.name !== 'span' || node.children.length !== 1 || typeof node.children[0] !== 'string') return '';
+  if (!/(?:^|\s)(?:math-tex|math|tex)(?:\s|$)/.test(node.attrs.find(attr => attr.name === 'class')?.value || '')) return '';
+  const tex = decodeEntities(node.children[0]).trim();
+  // Angle signs could start an HTML tag. TeX has names for both.
+  return /^\$[^$]+\$$/.test(tex) ? tex.replace(/\s+/g, ' ').replace(/</g, '\\lt ').replace(/>/g, '\\gt ') : '';
+}
+
 function flattenedText(node, plain = false) {
   const pending = [node];
   let text = '';
@@ -174,10 +195,15 @@ function inlineContexts(children, outer = { before: '', after: '', beforeFormatt
   return contexts;
 }
 
-export function richMarkdown(value, sourceUrl = '') {
+/**
+ * @param {string} value
+ * @param {string} [sourceUrl]
+ * @param {{anchors?: Set<string>, hardBreaks?: boolean}} [options] - Link targets to keep, every target by default
+ */
+export function richMarkdown(value, sourceUrl = '', { anchors, hardBreaks = false } = {}) {
   const root = { name: '', children: [], attrs: [] };
   const stack = [root];
-  for (const token of tokenizeHtml(renderRich(value, sourceUrl, {}, true))) {
+  for (const token of tokenizeHtml(renderRich(String(value ?? '').replaceAll(HARD_BREAK, ''), sourceUrl, {}, true))) {
     if (token.type === 'text') stack.at(-1).children.push(token.raw);
     if (token.type !== 'tag') continue;
     if (token.closing) { if (stack.length > 1) stack.pop(); continue; }
@@ -188,7 +214,7 @@ export function richMarkdown(value, sourceUrl = '') {
   const emittedIds = new Set();
   const renderAnchor = node => node.attrs.filter(attr => ['id', 'name'].includes(attr.name)).map(attr => {
     const id = decodeEntities(attr.value);
-    if (!id || emittedIds.has(id)) return '';
+    if (!id || emittedIds.has(id) || (anchors && !anchors.has(id))) return '';
     emittedIds.add(id);
     return `<a id="${escapeText(id)}"></a>`;
   }).join('');
@@ -224,15 +250,30 @@ export function richMarkdown(value, sourceUrl = '') {
     }
     return output.join('\n');
   };
+  const renderTable = (node, depth) => {
+    const rows = [];
+    const visit = current => {
+      for (const child of current.children) {
+        if (typeof child === 'string') continue;
+        if (child.name !== 'tr') { visit(child); continue; }
+        rows.push(child.children.filter(cell => typeof cell !== 'string').map(cell =>
+          render(cell, depth + 1).trim().replaceAll(HARD_BREAK, '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, '<br>')));
+      }
+    };
+    visit(node);
+    const columns = Math.max(0, ...rows.map(row => row.length));
+    if (!columns) return '';
+    const lines = rows.map(row => `| ${Array.from({ length: columns }, (_, index) => row[index] || '').join(' | ')} |`);
+    lines.splice(1, 0, '|' + '---|'.repeat(columns));
+    return '\n\n' + lines.join('\n') + '\n\n';
+  };
   const renderContent = (node, depth = 0, context = { before: '', after: '', beforeFormatting: '', afterFormatting: '' }) => {
     if (typeof node === 'string') return markdownText(node);
     if (depth > 64) return flattenedText(node);
+    const tex = texNotation(node);
+    if (tex) return tex;
+    if (node.name === 'rp') return '';
     if (node.name === 'ul' || node.name === 'ol') return '\n\n' + renderList(node, '', depth) + '\n\n';
-    if (node.name === 'span' && node.attrs.some(attr => attr.name === 'class' && attr.value === 'math-tex') &&
-        node.children.length === 1 && typeof node.children[0] === 'string') {
-      const formula = decodeEntities(node.children[0]);
-      if (/^\$[^$\r\n]+\$$/.test(formula) && !/<\/?[a-z!]/i.test(formula)) return formula;
-    }
     if (node.name === 'code') {
       const code = flattenedText(node, true).replace(/\r\n?|\n/g, ' ');
       if (!code) return '';
@@ -247,7 +288,8 @@ export function richMarkdown(value, sourceUrl = '') {
         (code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code));
       return padded ? `${marker} ${code} ${marker}` : `${marker}${code}${marker}`;
     }
-    const block = ['p', 'blockquote', 'tr', 'li', 'pre'].includes(node.name) || /^h[1-6]$/.test(node.name);
+    if (node.name === 'table') return renderTable(node, depth);
+    const block = ['p', 'blockquote', 'td', 'th', 'li', 'pre'].includes(node.name) || /^h[1-6]$/.test(node.name);
     const contexts = inlineContexts(node.children, block ? undefined : context);
     const inner = node.children.map((child, index) => render(child, depth + 1, contexts[index])).join('');
     if (['strong', 'b', 'em', 'i', 's', 'del'].includes(node.name)) {
@@ -269,26 +311,34 @@ export function richMarkdown(value, sourceUrl = '') {
       const formatted = canOpen && canClose && !nestedDelimiter && !joinedDelimiter ? `${marker}${value}${marker}` : `<${tag}>${value}</${tag}>`;
       return leading + formatted + trailing;
     }
-    if (node.name === 'pre') return '\n\n' + inner + '\n\n';
+    if (node.name === 'rt') return `（${inner}）`;
+    if (node.name === 'pre') {
+      const code = flattenedText(node, true).replace(/\r\n?/g, '\n').replace(/\n$/, '');
+      const fence = '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(run => run[0].length + 1)));
+      const language = node.children.flatMap(child => typeof child === 'string' ? [] : child.attrs)
+        .find(attr => attr.name === 'class')?.value.match(/(?:^|\s)language-([\w+-]+)/)?.[1] || '';
+      return `\n\n${fence}${language}\n${code}\n${fence}\n\n`;
+    }
     if (node.name === 'sup' || node.name === 'sub') return `<${node.name}>${inner}</${node.name}>`;
     if (node.name === 'a') {
       const href = node.attrs.find(attr => attr.name === 'href');
       if (!href || !inner.trim()) return inner;
-      const leadingBreak = /^[ \t]*\n/.test(inner);
+      const leadingBreak = /^[ \t\u0001]*\n/.test(inner);
       const trailingBreak = /\n[ \t]*$/.test(inner);
-      let label = inner.replace(/[ \t]*\n(?:[ \t]*\n)*[ \t]*/g, ' ');
+      let label = inner.replaceAll(HARD_BREAK, '').replace(/[ \t]*\n(?:[ \t]*\n)*[ \t]*/g, ' ');
       if (leadingBreak) label = label.trimStart();
       if (trailingBreak) label = label.trimEnd();
       const destination = decodeEntities(href.value).replace(/\(/g, '%28').replace(/\)/g, '%29');
       return `${leadingBreak ? ' ' : ''}[${label}](${destination})${trailingBreak ? ' ' : ''}`;
     }
-    if (node.name === 'br') return '\n';
+    if (node.name === 'br') return (hardBreaks ? HARD_BREAK : '') + '\n';
     if (node.name === 'hr') return '\n\n---\n\n';
     if (/^h[1-6]$/.test(node.name)) return '\n\n' + '#'.repeat(Number(node.name[1])) + ' ' + inner + '\n\n';
-    if (['p', 'blockquote', 'tr'].includes(node.name)) return '\n' + inner + '\n';
+    if (['p', 'blockquote'].includes(node.name)) return '\n' + inner + '\n';
     return inner;
   };
   const render = (node, depth = 0, context = { before: '', after: '', beforeFormatting: '', afterFormatting: '' }) =>
     typeof node === 'string' ? markdownText(node) : renderAnchor(node) + renderContent(node, depth, context);
-  return render(root).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return render(root).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+    .replace(/\u0001\n(?:[ \t]*\u0001?\n)+/g, '\n\n').replace(/\u0001\n(?=[ \t]*\S)/g, '  \n').replaceAll(HARD_BREAK, '');
 }

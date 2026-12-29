@@ -124,7 +124,7 @@ describe('Gemini synthesis generations', () => {
   ])('rejects malformed or incomplete audio (%s, %s, %s)', async (bytes, mimeType, reason, error) => {
     googleResponse(bytes, mimeType, reason);
     await expect(google('Article.', 'synthetic-key')).rejects.toMatchObject({
-      message: expect.stringMatching(error), translationKey: 'errorFailedToParseResponse'
+      message: expect.stringMatching(error), translationKey: reason === 'MAX_TOKENS' ? 'errorTtsIncomplete' : 'errorFailedToParseResponse'
     });
   });
   it('gives an empty speech response its own actionable localization', async () => {
@@ -143,6 +143,7 @@ describe('ElevenLabs model capabilities', () => {
   });
   it.each([
     [undefined, { stability: 0.5, similarity_boost: 0.8 }],
+    ['eleven_v4_turbo', { stability: 0.5, similarity_boost: 0.8 }],
     ['eleven_v3', { stability: 0.5 }],
     ['eleven_flash_v2_5', { stability: 0.5, similarity_boost: 0.8, style: 0.3, use_speaker_boost: true, speed: 1.2 }],
     ['eleven_turbo_v2_5', { stability: 0.5, similarity_boost: 0.8, style: 0.3, use_speaker_boost: true, speed: 1.2 }]
@@ -152,7 +153,7 @@ describe('ElevenLabs model capabilities', () => {
     expect(requestBody().model_id).toBe(modelId || 'eleven_v4');
     expect(requestBody().voice_settings).toEqual(expected);
     expect(fetch.mock.calls[0][0]).toContain('/saved-custom-voice');
-    expect(new URL(fetch.mock.calls[0][0]).searchParams.get('output_format')).toBe('mp3_44100_192');
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.get('output_format')).toBe('mp3_44100_128');
   });
   it.each([16000, 22050, 24000, 44100])('wraps requested PCM %s as mono signed 16-bit WAV without changing samples', async sampleRate => {
     const samples = new Uint8Array([0, 128, 255, 127, 1, 0, 255, 255]);

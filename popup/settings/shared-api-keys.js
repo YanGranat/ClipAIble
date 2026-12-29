@@ -1,11 +1,11 @@
 // @ts-check
 import { isMaskedKey } from '../../scripts/utils/security/encryption.js';
 import { STORAGE_KEYS } from '../constants.js';
-import { setApiKeyVisibility } from '../handlers/api-keys.js';
+import { selectMaskOnEdit, setApiKeyVisibility } from '../handlers/api-keys.js';
 import { updateGenerationKeyHint } from './api-keys.js';
 
 function isReplaceable(input) {
-  return !input.value || isMaskedKey(input.value);
+  return (!input.value && !input.dataset.edited) || isMaskedKey(input.value);
 }
 
 /** Update saved-key masks without overwriting drafts or touching unrelated slots. */
@@ -20,19 +20,15 @@ export function initSharedApiKeys(elements) {
     input.value = value ? '********' : '';
     delete input.dataset.decrypted;
     delete input.dataset.encrypted;
+    delete input.dataset.edited;
   };
   const showMediaMask = (input, value) => {
     if (input && isReplaceable(input)) showMask(input, value);
   };
   for (const { mediaInput } of bindings) {
-    const selectMask = () => {
-      if (isMaskedKey(mediaInput.value)) mediaInput.select();
-    };
-    mediaInput?.addEventListener('focus', selectMask);
-    mediaInput?.addEventListener('paste', selectMask);
-    mediaInput?.addEventListener('beforeinput', event => {
-      if (event.inputType?.startsWith('insert')) selectMask();
-    });
+    if (!mediaInput) continue;
+    mediaInput.addEventListener('focus', () => { if (isMaskedKey(mediaInput.value)) mediaInput.select(); });
+    selectMaskOnEdit(mediaInput);
   }
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;

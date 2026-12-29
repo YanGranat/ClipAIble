@@ -229,8 +229,8 @@ describe('cleanTitle', () => {
     expect(cleanTitleFromServiceTokens('  ' + title + ' ###')).toBe(title);
   });
 
-  it('should normalize dashes', () => {
-    expect(cleanTitle('Title\u2013\u2014')).toBe('Title--');
+  it('should keep authored dashes', () => {
+    expect(cleanTitle('Title \u2014 part\u2013one')).toBe('Title \u2014 part\u2013one');
   });
 
   it('should collapse whitespace', () => {

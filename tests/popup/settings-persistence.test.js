@@ -18,6 +18,7 @@ describe('popup settings persistence', () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('starts persistence for independent settings before any UI timer runs', async () => {
@@ -61,7 +62,18 @@ describe('popup settings persistence', () => {
     expect(store.popup_theme).toBe('light');
   });
 
+  it('announces a failed write so that the popup can tell the user', async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('document', { dispatchEvent });
+    await save('pdf_font_size', '38');
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    chrome.storage.local.set.mockRejectedValueOnce(new Error('IO error: No space left on device'));
+    expect(await save('pdf_font_size', '40')).toBe(false);
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'settings-save-failed' }));
+  });
+
   it('allows retry after a failed write', async () => {
+    vi.stubGlobal('document', { dispatchEvent: vi.fn() });
     chrome.storage.local.set.mockRejectedValueOnce(new Error('Storage unavailable'));
     const failed = vi.fn();
     await save('output_format', 'pdf', failed);

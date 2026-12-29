@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { log, logError } from '../../scripts/utils/logging.js';
 import { handleProcessArticle } from '../../scripts/message-handlers/processing.js';
 import { routeMessage } from '../../scripts/message-handlers/index.js';
 import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
@@ -17,6 +18,14 @@ describe('processing admission responses', () => {
     });
     expect(response).toMatchObject({ started: false, success: false, translationKey: 'errorProcessingNotStarted', translationParams: {} });
     expect(response.error).toBeTruthy();
+  });
+  it('keeps request settings and free-form failures out of diagnostics', async () => {
+    const send = vi.fn();
+    const data = { audioVoice: 'sample-private-voice', model: 'sample-private-model' };
+    handleProcessArticle({ data }, {}, send, () => { throw new Error('sample-private-input'); }, vi.fn());
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ error: expect.any(String) }));
+    expect(JSON.stringify([log.mock.calls, logError.mock.calls])).not.toContain('sample-private-');
   });
   it('retains a successful admission response', async () => {
     const processingRunId = crypto.randomUUID();

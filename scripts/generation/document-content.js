@@ -29,10 +29,21 @@ export function documentByline(author, authorUrl) {
 export function documentText(item, sourceUrl = '') {
   return renderContentText(isNativePdfContent(item) ? { ...item, format: 'text' } : item, sourceUrl);
 }
+const TEXT_BLOCK = /<(?:p|ul|ol|pre|blockquote|h[1-6]|table)\b/i;
+/** Keep the paragraphs, lists and code of a quotation instead of joining them with line breaks. */
+export function quoteHtml(item, sourceUrl = '') {
+  return typeof item.html === 'string' && item.format !== 'text' && !isNativePdfContent(item) && TEXT_BLOCK.test(item.html)
+    ? sanitizeMarkdownHtml(item.html, sourceUrl) : documentText(item, sourceUrl);
+}
 export function documentPlainText(item, sourceUrl = '') { return stripHtml(documentText(item, sourceUrl)); }
-export function documentMarkdown(item, sourceUrl = '') {
+export function documentMarkdown(item, sourceUrl = '', options = {}) {
   if (item?.format === 'text' || isNativePdfContent(item)) return String(item.text || '').replace(/[\\`*_{}\[\]<>]/g, '\\$&');
-  return typeof item?.html === 'string' ? htmlToMarkdown(item.html, sourceUrl) : String(item?.text || '');
+  return typeof item?.html === 'string' ? htmlToMarkdown(item.html, sourceUrl, options) : markdownWithoutRawHtml(item?.text);
+}
+
+/** Show tags in Markdown prose as text, as every other format does. Code spans and web autolinks stay unchanged. */
+export function markdownWithoutRawHtml(value) {
+  return String(value || '').replace(/(`+)[\s\S]*?[^`]\1(?!`)|<(?=[a-z/!?])(?!(?:https?:|mailto:))/gi, match => match === '<' ? '&lt;' : match);
 }
 
 /** Project caption text into the same formats as document prose. Alternative text is always literal. */
@@ -234,8 +245,8 @@ function fragmentViews(content, sourceUrl, tableCellFragmentTargets) {
     const raw = holder[key];
     if (typeof raw !== 'string') return;
     const mirrorText = key === 'html' && holder.text === raw;
-    views.push({ rendered, collect, write(targetIds, aliases) {
-      const value = html ? rewriteHtmlFragmentLinks(raw, sourceUrl, targetIds, aliases) : rewriteMarkdownFragmentLinks(raw, sourceUrl, targetIds, aliases);
+    views.push({ rendered, collect, write(targetIds, aliases, referencedIds) {
+      const value = html ? rewriteHtmlFragmentLinks(raw, sourceUrl, targetIds, aliases, referencedIds) : rewriteMarkdownFragmentLinks(raw, sourceUrl, targetIds, aliases, referencedIds);
       holder[key] = value;
       if (mirrorText) holder.text = value;
     } });
@@ -355,6 +366,7 @@ export function prepareDocumentContent(content, title = '', sourceUrl = '', { ti
   for (const view of projection.views) if (view.collect) {
     for (const id of collectRenderedFragmentIds(view.rendered, inlineFragmentTargets)) targets.add(id);
   }
-  for (const view of projection.views) view.write(targets, aliases);
-  return { content: normalized, titleId };
+  const referencedIds = new Set();
+  for (const view of projection.views) view.write(targets, aliases, referencedIds);
+  return { content: normalized, titleId, referencedIds };
 }

@@ -38,190 +38,43 @@ export function handleProcessArticle(request, sender, sendResponse, startArticle
     return true;
   }
 
-  // DETAILED LOGGING: Voice in processArticle request
-  // CRITICAL: Always log voice information, even if not present
-  log('[ClipAIble Background] ===== VOICE IN processArticle REQUEST =====', {
-    timestamp: Date.now(),
-    audioProvider: request.data?.audioProvider,
-    audioVoice: request.data?.audioVoice,
-    audioVoiceType: typeof request.data?.audioVoice,
-    audioVoiceString: String(request.data?.audioVoice || ''),
-    isNumeric: /^\d+$/.test(String(request.data?.audioVoice || '')),
-    hasUnderscore: request.data?.audioVoice && String(request.data?.audioVoice).includes('_'),
-    hasDash: request.data?.audioVoice && String(request.data?.audioVoice).includes('-'),
-    isValidFormat: request.data?.audioVoice && (String(request.data?.audioVoice).includes('_') || String(request.data?.audioVoice).includes('-')),
-    googleTtsVoice: request.data?.googleTtsVoice,
-    outputFormat: request.data?.outputFormat,
-    VOICE_STRING: `VOICE="${String(request.data?.audioVoice || '')}"`, // Explicit string for visibility
-    willBeUsed: request.data?.outputFormat === 'audio',
-    source: 'popup_request'
-  });
-  
-  log('=== handleProcessArticle: ENTRY ===', {
-    hasData: !!request.data,
-    dataKeys: request.data ? Object.keys(request.data) : [],
-    mode: request.data?.mode,
-    hasTabId: !!request.data?.tabId,
-    tabId: request.data?.tabId,
-    hasHtml: !!request.data?.html,
-    htmlLength: request.data?.html?.length || 0,
-    outputFormat: request.data?.outputFormat,
-    timestamp: Date.now()
-  });
-  
-  // DETAILED LOGGING: All request data and settings
-  log('=== ALL REQUEST DATA AND SETTINGS ===', {
-    // Basic data
-    tabId: request.data?.tabId,
-    htmlLength: request.data?.html?.length || 0,
-    
-    // Processing settings
-    mode: request.data?.mode,
-    outputFormat: request.data?.outputFormat,
-    generateToc: request.data?.generateToc,
-    generateAbstract: request.data?.generateAbstract,
-    
-    // AI settings
-    model: request.data?.model,
-    hasApiKey: !!request.data?.apiKey,
-    apiProvider: request.data?.apiProvider,
-    
-    // Translation settings
-    targetLanguage: request.data?.targetLanguage,
-    translateImages: request.data?.translateImages,
-    
-    // PDF settings
-    pageMode: request.data?.pageMode,
-    fontFamily: request.data?.fontFamily,
-    fontSize: request.data?.fontSize,
-    bgColor: request.data?.bgColor,
-    textColor: request.data?.textColor,
-    headingColor: request.data?.headingColor,
-    linkColor: request.data?.linkColor,
-    
-    // Audio settings
-    audioProvider: request.data?.audioProvider,
-    audioVoice: request.data?.audioVoice,
-    audioSpeed: request.data?.audioSpeed,
-    audioFormat: request.data?.audioFormat,
-    
-    // Cache settings
-    useCache: request.data?.useCache,
-    
-    // All keys
-    allKeys: Object.keys(request.data || {}),
-    timestamp: Date.now()
-  });
-  
-  log('=== handleProcessArticle: Checking startArticleProcessing ===', {
-    hasStartArticleProcessing: typeof startArticleProcessing === 'function',
-    functionName: startArticleProcessing?.name || 'unknown',
-    timestamp: Date.now()
-  });
-  
   if (typeof startArticleProcessing !== 'function') {
-    logError('=== handleProcessArticle: startArticleProcessing is not a function ===', {
-      type: typeof startArticleProcessing,
-      timestamp: Date.now()
-    });
+    logError('Article processor unavailable');
     sendResponse({ error: 'startArticleProcessing is not a function' });
     return true;
   }
-  
-  log('=== handleProcessArticle: About to call startArticleProcessing ===', {
-    timestamp: Date.now()
-  });
-  
-  const processingPromise = startArticleProcessing(request.data);
-  
-  log('=== handleProcessArticle: startArticleProcessing called, got promise ===', {
-    isPromise: processingPromise instanceof Promise,
-    timestamp: Date.now()
-  });
-  
-  // Use async IIFE with proper error handling and safe sendResponse
+
+  const reply = response => {
+    if (chrome.runtime.lastError) {
+      logError('Processing response channel closed');
+      return;
+    }
+    try {
+      sendResponse(response);
+    } catch {
+      logError('Could not deliver processing response');
+    }
+  };
   (async () => {
     try {
-      const result = await processingPromise;
-      log('=== handleProcessArticle: startArticleProcessing SUCCESS ===', {
-        hasResult: !!result,
-        resultType: typeof result,
-        timestamp: Date.now()
-      });
-      
-      log('=== handleProcessArticle: Sending response ===', {
-        timestamp: Date.now()
-      });
-      
-      // Check for Chrome runtime errors before sending response
-      if (chrome.runtime.lastError) {
-        logError('=== handleProcessArticle: chrome.runtime.lastError before sendResponse ===', {
-          error: chrome.runtime.lastError.message,
-          timestamp: Date.now()
-        });
-        return;
-      }
-      
-      try {
-        const runId = request.data.processingRunId;
-        /** @type {import('../state/processing-messages.js').ProcessingAdmission} */
-        const response = result === true && isValidProcessingRunId(runId) ? { started: true, processingRunId: runId } : rejectedAdmission(request.data);
-        sendResponse(response);
-        log('=== handleProcessArticle: Response sent ===', {
-          timestamp: Date.now()
-        });
-      } catch (sendError) {
-        logError('=== handleProcessArticle: sendResponse failed ===', {
-          error: sendError.message,
-          lastError: chrome.runtime.lastError?.message,
-          timestamp: Date.now()
-        });
-      }
+      const result = await startArticleProcessing(request.data);
+      const runId = request.data?.processingRunId;
+      /** @type {import('../state/processing-messages.js').ProcessingAdmission} */
+      const response = result === true && isValidProcessingRunId(runId)
+        ? { started: true, processingRunId: runId }
+        : rejectedAdmission(request.data);
+      reply(response);
     } catch (error) {
-      logError('=== handleProcessArticle: startArticleProcessing FAILED ===', {
-        error: error?.message || String(error),
-        errorStack: error?.stack,
-        errorName: error?.name,
-        timestamp: Date.now()
-      });
-      
+      logError('Failed to start article processing');
       const normalized = await handleError(error, {
         source: 'messageHandler',
         errorType: 'contentExtractionFailed',
-        logError: true,
-        createUserMessage: true, // Use centralized user-friendly message
+        logError: false,
+        createUserMessage: true
       });
-      
-      logError('=== handleProcessArticle: Sending error response ===', {
-        errorMessage: normalized.message,
-        timestamp: Date.now()
-      });
-      
-      // Check for Chrome runtime errors before sending error response
-      if (chrome.runtime.lastError) {
-        logError('=== handleProcessArticle: chrome.runtime.lastError before error sendResponse ===', {
-          error: chrome.runtime.lastError.message,
-          timestamp: Date.now()
-        });
-        return;
-      }
-      
-      try {
-        sendResponse({ error: normalized.message || 'Processing failed', ...getErrorTranslation(normalized) });
-      } catch (sendError) {
-        logError('=== handleProcessArticle: sendResponse failed in error path ===', {
-          error: sendError.message,
-          lastError: chrome.runtime.lastError?.message,
-          timestamp: Date.now()
-        });
-      }
+      reply({ error: normalized.message || 'Processing failed', ...getErrorTranslation(normalized) });
     }
   })();
-  
-  log('=== handleProcessArticle: Returning true ===', {
-    timestamp: Date.now()
-  });
-  
   return true;
 }
 
@@ -261,7 +114,7 @@ export function handleGeneratePdfDebugger(request, sender, sendResponse, stopKee
     return true;
   }
   
-  log('generatePdfDebugger', { title, pageMode, tabId });
+  log('generatePdfDebugger', { pageMode });
   updateState({ pdfDebuggerStarted: true }, processingRunId);
   
   generatePdfWithDebugger(

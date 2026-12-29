@@ -3,7 +3,7 @@
 
 import { takePrintJob, removePrintJob } from '../scripts/api/print-storage.js';
 import { closeOwnedPrintTab } from '../scripts/api/print-lifecycle.js';
-import { cleanTitleForFilename, escapeHtml } from '../scripts/utils/html.js';
+import { cleanTitle, escapeHtml } from '../scripts/utils/html.js';
 import { getUILanguage, tSync, getLocaleTag } from '../scripts/locales.js';
 import { logDebug, logError } from '../scripts/utils/logging.js';
 import { getErrorTranslation } from '../scripts/utils/error-handler.js';
@@ -46,7 +46,8 @@ async function init() {
       throw Object.assign(new Error('No content in storage'), { translationKey: 'errorPrintContentUnavailable' });
     }
     
-    const title = cleanTitleForFilename(typeof printJob.title === 'string' ? printJob.title : undefined, 'Untitled');
+    // The document keeps its real title. The download step makes the file name.
+    const title = cleanTitle(typeof printJob.title === 'string' ? printJob.title : '') || 'Untitled';
     const pageMode = (typeof printJob.pageMode === 'string' && printJob.pageMode) || 'single';
 
     // Write HTML to document

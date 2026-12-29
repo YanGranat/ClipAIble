@@ -1,5 +1,7 @@
 // @ts-check
 // Request-owned PDF input bytes shared with the offscreen document.
+import { hasPdfHeader } from '../utils/pdf-header.js';
+
 async function transact(mode, operation) {
   const database = await new Promise((resolve, reject) => {
     const request = indexedDB.open('ClipAIblePDFStorage', 1);
@@ -33,13 +35,7 @@ export function validatePdfData(pdfData, source = 'unknown') {
     throw new Error(`PDF data too small: ${pdfData.byteLength} bytes (source: ${source})`);
   }
   
-  const headerBytes = new Uint8Array(pdfData).slice(0, 4);
-  const headerText = String.fromCharCode(...headerBytes);
-  
-  if (headerText !== '%PDF') {
-    const firstBytesHex = Array.from(headerBytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
-    throw new Error(`Invalid PDF header: expected '%PDF', got '${headerText}' (source: ${source}, bytes: ${firstBytesHex})`);
-  }
+  if (!hasPdfHeader(pdfData)) throw new Error(`Invalid PDF header: expected '%PDF' (source: ${source})`);
   
   return pdfData;
 }

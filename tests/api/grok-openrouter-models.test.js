@@ -40,11 +40,11 @@ describe('current Grok and OpenRouter model requests', () => {
     expect(request()).toMatchObject({ model: 'deepseek/deepseek-v4.1-flash', reasoning: { enabled: false }, provider: { require_parameters: true } });
   });
 
-  it.each(paths)('routes a migrated DeepSeek preset to Flash 1017 for %s', async (kind, invoke) => {
+  it.each(paths)('routes a migrated DeepSeek preset to Flash 1214 for %s', async (kind, invoke) => {
     const model = resolveSavedModel('openrouter', 'deepseek/deepseek-v4.1-flash-no-thinking');
     const result = await invoke(providers.router, model, {});
     expect(kind === 'history' ? result.result : result).toEqual({ success: true });
-    expect(request().model).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect(request().model).toBe('deepseek/deepseek-v4.1-flash-1214');
     expect(request().reasoning?.enabled).not.toBe(false);
   });
 

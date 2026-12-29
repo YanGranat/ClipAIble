@@ -219,7 +219,7 @@ export async function detectImageText(imageBase64, targetLang, apiKey, model, op
           'x-goog-api-key': apiKey
         },
         body: JSON.stringify({
-          generationConfig: getGeminiGenerationConfig(model),
+          generationConfig: getGeminiGenerationConfig(model, {}, { shortResponse: true }),
           contents: [{
             parts: [
               { text: prompt },
@@ -320,7 +320,7 @@ export async function translateImages(content, sourceLang, targetLang, apiKey, g
     try {
       let imageBase64 = img.src;
       if (!imageBase64.startsWith('data:')) {
-        imageBase64 = await imageToBase64(img.src, { signal: options.signal });
+        imageBase64 = await imageToBase64(img.src, { signal: options.signal, imageAlternatives: img.imageAlternatives });
         await check();
         if (!imageBase64) {
           logWarn(`Could not fetch image ${i + 1}`);

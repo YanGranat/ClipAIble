@@ -71,7 +71,7 @@ export async function validateAndInitializeProcessing(data, stopKeepAlive, start
   // This is especially important for audio format which needs longer polling interval
   if (data.outputFormat) {
     // outputFormat is part of ProcessingState type (used for UI display and polling intervals)
-    updateState({ outputFormat: data.outputFormat }, data.processingRunId);
+    updateState({ outputFormat: data.outputFormat, sourceUrl: data.url, sourceTitle: data.title }, data.processingRunId);
     log('=== startArticleProcessing: outputFormat saved to state ===', {
       outputFormat: data.outputFormat,
       timestamp: Date.now()

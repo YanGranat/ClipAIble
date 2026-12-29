@@ -67,6 +67,22 @@ describe('diagnostic data privacy', () => {
     expect(data.headers.Authorization).toBe('synthetic-authorization');
   });
 
+  it('removes document locations from diagnostic lines, nested errors and exports', async () => {
+    const collector = initLogging({ log: vi.fn(), logError: vi.fn(), CONFIG });
+    vi.stubGlobal('self', { addLogToCollection: collector.addLogToCollection });
+    const download = vi.fn().mockResolvedValue(1);
+    vi.stubGlobal('chrome', { downloads: { download } });
+    logError('Request failed https://example.org/private-title?query=private-search#page', {
+      error: new Error('Could not read file:///library/private-name.pdf'),
+      status: 400
+    });
+    await collector.exportAllLogsToFile();
+    const output = decodeURIComponent(download.mock.calls[0][0].url.split(',').slice(1).join(','));
+    expect(output).toContain('Request failed');
+    expect(output).toContain('400');
+    expect(diagnosticsJson([console.error.mock.calls, output])).not.toMatch(/private-title|private-search|private-name/);
+  });
+
   it('preserves Error messages and handles circular error context', () => {
     const error = new Error('Example failure');
     error.context = { token: 'synthetic-token' };

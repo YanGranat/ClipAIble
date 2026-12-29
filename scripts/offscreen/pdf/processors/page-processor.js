@@ -6,6 +6,9 @@ import { CONFIG } from '../../../utils/config.js';
 import { processPageItemsToLines } from '../utils/item-transformer.js';
 import { groupLinesIntoElements } from './element-grouper.js';
 import { processLinesByColumns } from '../analyzers/column-detector.js';
+import { findReadingRegions } from '../analyzers/reading-regions.js';
+import { findCellRuns, joinRowPieces } from '../analyzers/row-pieces.js';
+import { analyzeGaps } from '../analyzers/gap-analyzer.js';
 import { calculateLineRight } from '../analyzers/column-detection-helpers.js';
 import { splitTableBlocksFromColumn1 } from './table-block-splitter.js';
 import { mergeColumnElementsIntoTables } from './table-column-merger.js';
@@ -13,10 +16,11 @@ import { extractPageGraphics, detectTableRegionsFromGraphics } from '../utils/gr
 import { DEFAULT_METRICS } from '../constants.js';
 import { extractPaintedTables } from '../utils/grid-cells.js';
 import { authoredFigureCaption } from '../figure-region.js';
+import { findCaptionedFigures } from '../caption-figures.js';
 import { findEquationRegions } from '../equation-regions.js';
 import { findNumberedListRegions } from './numbered-list-regions.js';
 import { withoutRunningMarginLines } from '../analyzers/running-margins.js';
-import { getPdfTextViewport } from '../utils/text-viewport.js';
+import { getPdfTextViewport, separateSidewaysText } from '../utils/text-viewport.js';
 
 /** Order the elements within one reading region, then let the page concatenate its regions. */
 function orderRegion(elements) {
@@ -50,8 +54,8 @@ function partitionAtPaintedTables(physical, baseFontSize) {
   return regions;
 }
 
-/** Group lines after reserving the original painted table positions. */
-function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery, equations) {
+/** Prepare grouping that keeps preserved equation images at their markers. */
+function readEquations(lines, metrics, equations) {
   const replacements = new Map();
   const ownedLines = new Set();
   for (const equation of equations) {
@@ -61,7 +65,7 @@ function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery,
   }
   const groupText = (columnLines, columnMetrics) => {
     if (columnMetrics.recoveredProseRegion !== 'lane') return groupLinesIntoElements(columnLines, columnMetrics);
-    const numbered = findNumberedListRegions(columnLines, metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE);
+    const numbered = findNumberedListRegions(columnLines, metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE, metrics.vocabulary);
     if (!numbered.length) return groupLinesIntoElements(columnLines, columnMetrics);
     const elements = [];
     let start = 0;
@@ -87,6 +91,74 @@ function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery,
     elements.push(...groupText(columnLines.slice(start), columnMetrics));
     return elements;
   };
+  return { replacements, ownedLines, groupText, group };
+}
+
+/** Group one lane, restoring the text of an equation whose image has no place in the result. */
+function groupReadingLane(lines, metrics, equations) {
+  const { replacements, group, groupText } = readEquations(lines, metrics, equations);
+  return lines.length ? (replacements.size ? group : groupText)(lines, metrics) : [];
+}
+
+/** Read the running text of a lane, and hand rows set in columns to the table analysis. */
+function groupTextLane(lines, viewport, metrics, pageNum, equations) {
+  const em = metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE;
+  const isEquation = line => equations.some(({ marker }) => marker === line);
+  const joinPieces = part => {
+    const joined = [];
+    for (let start = 0, end = 0; end <= part.length; end++) {
+      if (end < part.length && !isEquation(part[end])) continue;
+      joined.push(...joinRowPieces(part.slice(start, end), em, 1.8), ...part.slice(end, end + 1));
+      start = end + 1;
+    }
+    return joined;
+  };
+  const readText = part => groupReadingLane(joinPieces(part), metrics, equations);
+  const elements = [];
+  let start = 0;
+  for (const run of findCellRuns(lines, em)) {
+    const part = lines.slice(run.start, run.end);
+    if (part.some(isEquation)) continue;
+    const { columnIndex, recoveredProseRegion, ...pageMetrics } = metrics;
+    const table = classifyReadingRegion(part, viewport, pageMetrics, pageNum, 'disabled', equations);
+    if (!table.some(element => element.type === 'table')) continue;
+    elements.push(...readText(lines.slice(start, run.start)), ...table);
+    start = run.end;
+  }
+  return [...elements, ...readText(lines.slice(start))];
+}
+
+/** Keep the prose above a table apart from the prose below it. */
+function splitAtTables(lines, tables) {
+  const parts = [];
+  let rest = lines;
+  for (const table of tables) {
+    parts.push(rest.filter(line => line.y < table.paintedBounds.top));
+    rest = rest.filter(line => line.y >= table.paintedBounds.top);
+  }
+  return [...parts, rest];
+}
+
+/** Read each lane of parallel text in full, and leave the regions spanning them to the page-wide analysis. */
+function classifyReadingLanes(lines, viewport, metrics, pageNum, tables, equations) {
+  const markers = new Map(tables.map(table => [{ text: '', x: table.paintedBounds.left, y: table.paintedBounds.top, items: [], pageNum,
+    bounds: table.paintedBounds }, table]));
+  const { regions } = findReadingRegions([...lines, ...markers.keys()], metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE, metrics.gutters);
+  return regions.flatMap((region, columnIndex) => {
+    const text = region.lines.filter(line => !markers.has(line));
+    const owned = region.lines.flatMap(line => markers.get(line) || []).sort((a, b) => a.minY - b.minY);
+    const elements = region.role === 'lane'
+      ? splitAtTables(text, owned).flatMap(part => groupTextLane(part, viewport, { ...metrics, columnIndex, recoveredProseRegion: 'lane',
+        ...(text.length > 1 ? { gapAnalysis: analyzeGaps(text) } : {}) }, pageNum, equations))
+      : text.length ? classifyReadingRegion(text, viewport, metrics, pageNum, owned.length ? 'disabled' : 'fallback', equations) : [];
+    for (const element of [...elements, ...owned]) Object.assign(element, { columnIndex, columnX: region.x, recoveredProseRegion: region.role });
+    return orderRegion([...elements, ...owned]);
+  });
+}
+
+/** Group lines after reserving the original painted table positions. */
+function classifyReadingRegion(lines, viewport, metrics, pageNum, proseRecovery, equations) {
+  const { replacements, ownedLines, groupText, group } = readEquations(lines, metrics, equations);
   let elements = processLinesByColumns(lines, viewport, metrics, replacements.size ? group : groupText, proseRecovery);
   if (replacements.size) {
     const imageRefs = elements.map(element => element.pdfPageImageRef);
@@ -144,6 +216,7 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
       return image ? [image] : [];
     }
     const viewport = getPdfTextViewport(page, textContent);
+    const { items: uprightItems, sideways } = separateSidewaysText(page, textContent, viewport);
   
   // Step 1.5: EXTRACT GRAPHICS (lines, rectangles) for table border detection and underline detection
   // This is optional but can improve table detection for PDFs with visible borders
@@ -215,35 +288,43 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
       items === textItems ? textContent : { ...textContent, items }, page.commonObjs);
     return pageMargins.length ? withoutRunningMarginLines(extracted, pageMargins) : extracted;
   };
-  let lines = collectLines(textItems);
+  let lines = collectLines(uprightItems);
   log(`[PDF v3] processPage: Page ${pageNum} - got ${lines.length} lines from processPageItemsToLines`);
   
-  if (lines.length === 0) {
+  if (lines.length === 0 && !sideways.length) {
     logWarn(`[PDF v3] Page ${pageNum} has no lines after processing`);
     return [];
   }
   
   log(`[PDF v3] Page ${pageNum} processed: ${lines.length} lines`);
   const baseFontSize = metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE;
-  let physical = extractPaintedTables(lines, metrics.graphicsData?.[pageNum], baseFontSize);
+  const readPhysicalLayout = () => {
+    const layout = extractPaintedTables(lines, metrics.graphicsData?.[pageNum], baseFontSize);
+    return { ...layout, remainingLines: joinRowPieces(layout.remainingLines, baseFontSize) };
+  };
+  let physical = readPhysicalLayout();
   const caption = preserveFigure ? authoredFigureCaption(textItems, viewport) : null;
   const captionAscent = caption && textContent.styles?.[caption.fontName]?.ascent;
   const figure = caption ? await preserveFigure(page, pageNum, textItems, caption, physical.tables, captionAscent, viewport.rotation) : null;
   if (figure) {
-    const remaining = textItems.filter(item => !figure.region.labelSet.has(item));
+    const remaining = uprightItems.filter(item => !figure.region.labelSet.has(item));
     lines = collectLines(remaining);
-    physical = extractPaintedTables(lines, metrics.graphicsData?.[pageNum], baseFontSize);
+    physical = readPhysicalLayout();
   }
   let equations = [];
   if (preserveEquations) {
-    const regions = findEquationRegions(physical.remainingLines, viewport, baseFontSize, physical.tables);
+    const figures = figure ? [] : findCaptionedFigures(physical.remainingLines, baseFontSize, metrics.gutters, physical.tables, pageMargins, viewport);
+    const covered = new Set(figures.flatMap(region => [...region.owned]));
+    const formulas = findEquationRegions(physical.remainingLines, viewport, baseFontSize, physical.tables)
+      .filter(region => ![...region.owned].some(line => covered.has(line)));
     // Tagged content can carry authored math or alternative text that a crop cannot replace.
     let taggedOrUnknown = true;
-    if (regions.length) {
+    if (formulas.length) {
       try { taggedOrUnknown = typeof page.getStructTree !== 'function' || Boolean(await page.getStructTree()); }
       catch (error) { logWarn('[PDF] Structure tree unavailable for equation preservation', { pageNum, error: error.message }); }
     }
-    if (regions.length && !taggedOrUnknown) {
+    const regions = taggedOrUnknown ? figures : [...figures, ...formulas];
+    if (regions.length) {
       const images = await preserveEquations(page, pageNum, regions.map(region => region.crop), viewport.rotation);
       equations = regions.flatMap((region, index) => images[index] ? [{ ...region, image: images[index] }] : []);
       const reserved = new Set(equations.flatMap(equation => [...equation.owned]));
@@ -253,7 +334,10 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
   }
   const regions = partitionAtPaintedTables(physical, baseFontSize);
   let result;
-  if (!regions) {
+  const lanes = classifyReadingLanes(physical.remainingLines, viewport, metrics, pageNum, physical.tables, equations);
+  if (lanes.length) {
+    result = lanes;
+  } else if (!regions) {
     const elements = classifyReadingRegion(physical.remainingLines, viewport, metrics, pageNum, physical.tables.length ? 'disabled' : 'fallback', equations);
     result = orderRegion(elements.concat(physical.tables));
   } else {
@@ -266,6 +350,18 @@ export async function processPage(page, pageNum, metrics, preserveImagePage, pre
     const next = result.findIndex(item => (item.minY ?? item.lines?.[0]?.y ?? Infinity) >= figure.region.sourceTop);
     result.splice(next < 0 ? result.length : next, 0, figure.image);
   }
+  const isPictured = item => {
+    const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+    return equations.some(({ crop }) => crop.figure && x >= crop.left && x <= crop.right && y >= crop.top && y <= crop.bottom);
+  };
+  // Text along the side of a page is a margin note or a turned object, not a line of the body it runs beside.
+  const beside = sideways.flatMap(({ items, viewport }) => {
+    const remaining = items.filter(item => !figure?.region.labelSet.has(item) && !isPictured(item));
+    const turned = processPageItemsToLines(remaining, viewport, pageNum, metrics, null, { ...textContent, items: remaining }, page.commonObjs);
+    return groupLinesIntoElements(turned, { ...metrics, gapAnalysis: undefined }).map(element => ({
+      ...element, type: element.type === 'heading' ? 'paragraph' : element.type }));
+  });
+  result.push(...beside);
   return result;
 
   } catch (error) {

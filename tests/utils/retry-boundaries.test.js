@@ -75,6 +75,15 @@ describe('bounded transport retries', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([0, 0.99])('honors a one-minute Retry-After for any jitter (%s)', async random => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+    const request = vi.fn().mockRejectedValueOnce({ status: 429, response: new Response('', { headers: { 'Retry-After': '60' } }) }).mockResolvedValue('ready');
+    const result = callWithRetry(request).catch(error => error);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(await result).toBe('ready');
+  });
+
   it('cancels an in-progress backoff without another HTTP attempt', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

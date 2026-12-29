@@ -1,4 +1,5 @@
 // @ts-check
+import { PIPER_MODEL_BASE } from './src/piper-model-files.js';
 
 /** Adapt the supported Piper SDK source to packaged extension resources. */
 export function patchPiperTtsSource(source, filename) {
@@ -16,6 +17,8 @@ export function patchPiperTtsSource(source, filename) {
   if ((source.match(/const\s*\{\s*createPiperPhonemize\s*\}\s*=\s*await import\(["']\.\/piper-o91UDS6e\.js["']\)/g) || []).length !== 1) {
     throw new Error('Unsupported Piper SDK: phonemizer factory import');
   }
+  replaceOnce(/const HF_BASE = "https:\/\/huggingface\.co\/diffusionstudio\/piper-voices\/resolve\/main";/,
+    `const HF_BASE = ${JSON.stringify(PIPER_MODEL_BASE)};`, 'voice model base');
   replaceOnce(/const ONNX_BASE = "https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/onnxruntime-web\/1\.18\.0\/";/,
     'const ONNX_BASE = self.location.origin + "/lib/";', 'ONNX base');
   replaceOnce(/const WASM_BASE = "https:\/\/cdn\.jsdelivr\.net\/npm\/@diffusionstudio\/piper-wasm@1\.0\.0\/build\/piper_phonemize";/,
@@ -132,7 +135,10 @@ async function fetchPiperBlob(url, callback) {
   if (total && (!encoding || encoding === 'identity') && response.type !== 'cors' && loaded !== total) {
     throw new Error('Speech model download is incomplete');
   }
-  return new Blob(chunks, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
+  const blob = new Blob(chunks, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
+  // The worker entry supplies the digests of the published voices.
+  await self.verifyPiperFile(url, blob);
+  return blob;
 }
 
 async function writePiperBlob(url, blob) {

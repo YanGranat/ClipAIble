@@ -27,12 +27,14 @@ afterEach(() => { dom.window.close(); vi.unstubAllGlobals(); });
 
 describe('model selection persistence', () => {
   it('starts with the current catalog and offers managed reasoning variants', async () => {
+    delete stored.api_provider;
     await models.updateModelList();
     expect(elements.modelSelect.value).toBe('gpt-6.2-sol');
     expect([...elements.modelSelect.options].map(option => option.value)).toContain('gpt-6.2-sol-high');
     expect([...elements.modelSelect.options].map(option => option.value)).toContain('gpt-6.1-sol-high');
     expect([...elements.modelSelect.options].map(option => option.value)).toContain('gpt-6.1-terra-none');
-    expect(stored.model_by_provider.openai).toBe(stored.openai_model);
+    expect(stored.model_by_provider?.openai).toBeUndefined();
+    expect(stored.openai_model).toBeUndefined();
   });
 
   it('keeps an added custom model in the popup, QuickSave and the reopened selector', async () => {
@@ -229,9 +231,9 @@ describe('model selection persistence', () => {
       audioVoiceMap: {}, t: async key => key, getUILanguage: async () => 'en' });
     await settings.loadSettings();
     expect(elements.apiProviderSelect.value).toBe('claude');
-    expect(elements.modelSelect.value).toBe('claude-sonnet-5-5');
-    expect(resolveStoredModelSelection(stored)).toEqual({ provider: 'claude', model: 'claude-sonnet-5-5' });
-    expect(determineProviderAndModel(stored)).toEqual({ provider: 'claude', model: 'claude-sonnet-5-5' });
+    expect(elements.modelSelect.value).toBe('claude-sonnet-5-6');
+    expect(resolveStoredModelSelection(stored)).toEqual({ provider: 'claude', model: 'claude-sonnet-5-6' });
+    expect(determineProviderAndModel(stored)).toEqual({ provider: 'claude', model: 'claude-sonnet-5-6' });
   });
 
   it('resolves explicit custom provider bindings and rejects unsupported providers', () => {

@@ -5,7 +5,7 @@
 import { compareDomOrder, toAbsoluteUrl, normalizeImageUrl, cloneReadingContent, getDocumentFragmentTarget, readArticleMetadataText, readDeferredEquation, readSourceFragmentIds, safeGetComputedStyle, isElementVisible, isSourceExcluded, INTERFACE_REGIONS, readInlineEmoji } from './dom-utils.js';
 import { cleanHeadingText, stripObjMarkers, normalizeHeadingForDedup, isRealHeading } from './text-utils.js';
 import { compileClassExclusions, isIcon, isExcluded, isNavigationParagraph, readControlLabelIds, shouldSkipStronglyExcluded, isSubscriptionFormContent, semanticClassNames } from './filters.js';
-import { extractBestImageUrl, isCollapsedImageLayer, isDecorativeInlineGraphic, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems } from './images.js';
+import { extractBestImageUrl, imageSourceAlternatives, isCollapsedImageLayer, isDecorativeInlineGraphic, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems, getSelectedImageNaturalSize } from './images.js';
 import { getOriginalTextIfTranslated } from './translate.js';
 import { serializeReadingHtml, encodeOriginalText, preserveClonedMathInputs, preserveRangeMathInputs, imageFormula } from './inline-content.js';
 import { CANDIDATE_SELECTOR } from './constants.js';
@@ -13,8 +13,9 @@ import { isDocumentHeadline, isReadingOwned, isLayoutTable, isFlowContainer, isR
 import { collectAnnotationTargets, emittedReadingIds, reuseAnnotationCitations } from './annotations.js';
 import { attachGalleryCredits, projectAtomicMedia } from './atomic-media.js';
 import { hasReadingRoute } from '../page-address.js';
+import { ACTIVE_EDITOR_SELECTOR } from '../editable-fields.js';
 
-const CODE_NON_TEXT_NODES = 'svg,canvas,script,style,template,noscript';
+const CODE_NON_TEXT_NODES = 'svg,canvas,script,style,template,noscript,input,textarea,select,' + ACTIVE_EDITOR_SELECTOR;
 
 /**
  * Candidate element selector
@@ -50,7 +51,7 @@ function visibleShadowCode(host) {
   if (!host.shadowRoot || host.closest('table,pre,code,[hidden],[inert]')) return [];
   const win = host.ownerDocument.defaultView;
   return Array.from(host.shadowRoot.querySelectorAll('pre:has(> code)')).filter(pre =>
-    !pre.closest('pre pre,[hidden],[inert],form,[role="dialog"],[contenteditable]:not([contenteditable="false"])') &&
+    !pre.closest('pre pre,[hidden],[inert],form,[role="dialog"],' + ACTIVE_EDITOR_SELECTOR) &&
     isElementVisible(win, pre));
 }
 
@@ -178,7 +179,8 @@ function graphicReferences(owner, state, constants, win, baseUrl) {
     let url;
     try { url = new URL(href, baseUrl); } catch (_) { continue; }
     if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) continue;
-    const label = readArticleMetadataText(source) || Array.from(source.querySelectorAll('img')).map(image => image.alt).filter(Boolean).join(' ') || 'Source';
+    const label = readArticleMetadataText(source) || Array.from(source.querySelectorAll('img'))
+      .filter(image => !isSourceExcluded(image, state.selectionExclusions)).map(image => image.alt).filter(Boolean).join(' ') || 'Source';
     const link = owner.ownerDocument.createElement('a');
     link.setAttribute('href', href.startsWith('#') ? href : url.href);
     link.textContent = label;
@@ -299,6 +301,16 @@ function isStandaloneLinkedLabel(html, document) {
   return label.length > 0 && label.length <= 80 && label === fragment.content.textContent.trim();
 }
 
+/** Breadcrumbs, dates and bylines around the headline are not yet the article's own text. */
+function isReadingProse(item) {
+  if (['quote', 'code', 'table'].includes(item.type)) return true;
+  const texts = item.type === 'list' ? item.items.map(entry => entry.html) : item.type === 'paragraph' ? [item.html] : [];
+  return texts.some(html => {
+    const own = (html || '').replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '').replace(/<[^>]+>/g, '').trim();
+    return own.length >= 100 || own.length >= 30 && /[.!?…。！？]["»”’)]?$/.test(own);
+  });
+}
+
 /**
  * Parse elements into content items
  * @param {Window} win - Window object
@@ -366,7 +378,13 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
     const hasHeadlineRole = identifiesHeadline && (element.matches('[itemprop~="headline"],[data-type="document-title"]') ||
       Array.from(element.classList).some(name => /(?:^|[_-])(?:title|headline|hed)(?:$|[_-])/i.test(name.replace(/([a-z])([A-Z])/g, '$1-$2'))) ||
       element.closest('header,[class$="__header"]'));
-    if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || atStart && (tagName === 'h1' || identifiesHeadline)) {
+    const beforeProse = isTitleCandidate && tagName === 'h1' && !content.some(isReadingProse);
+    if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || beforeProse || atStart && (tagName === 'h1' || identifiesHeadline)) {
+      // A breadcrumb or ticker list printed above the headline belongs to the page, not to the article.
+      if (beforeProse && !state.selectedTitleElement) {
+        const kept = content.filter(item => item.id || item.type !== 'list');
+        content.splice(0, content.length, ...kept);
+      }
       for (const child of Array.from(element.querySelectorAll('*'))) {
         if (child !== state.standfirstElement) consumed.add(child);
       }
@@ -849,6 +867,10 @@ export function createImageItem(win, element, state, constants, baseUrl) {
   // Skip tracking pixels and decorative images
   if (isTrackingPixel(win, img)) return null;
   if (isDecorativeImage(win, img, constants.LOGO_PATTERNS || [])) return null;
+  // A strip of lettering set as a picture repeats the title that the export already prints.
+  const { height } = getSelectedImageNaturalSize(img);
+  if (state.mainTitleText && height > 0 && height <= 60 && !img.closest('figure') &&
+      normalizeHeadingForDedup(img.alt) === state.mainTitleText) return null;
   
   const absoluteSrc = toAbsoluteUrl(src, baseUrl);
   const normalizedSrc = normalizeImageUrl(absoluteSrc);
@@ -858,9 +880,11 @@ export function createImageItem(win, element, state, constants, baseUrl) {
     state.processedImages.add(normalizedSrc);
   }
 
+  const imageAlternatives = imageSourceAlternatives(img, absoluteSrc, baseUrl);
   return {
     type: 'image',
     src: absoluteSrc,
+    ...(imageAlternatives.length ? { imageAlternatives } : {}),
     alt: img.getAttribute('aria-label') || img.alt || img.title || '',
     caption: '',
     ...(img.matches('[role~="math"]') ? { isGraphic: true } : {}),
@@ -895,6 +919,14 @@ export function handleCode(element, composedText = null) {
   let text = composedText;
   if (text === null) {
     const clone = /** @type {Element} */ (element.cloneNode(true));
+    const win = element.isConnected ? element.ownerDocument.defaultView : null;
+    if (win) {
+      // Documentation tools hide helper lines that only the test runner needs; the reader never sees them.
+      const copies = clone.querySelectorAll('*');
+      const unseen = Array.from(element.querySelectorAll('*'), (node, index) =>
+        safeGetComputedStyle(win, node)?.display === 'none' ? copies[index] : null);
+      for (const copy of unseen) copy?.remove();
+    }
     for (const auxiliary of Array.from(clone.querySelectorAll(CODE_NON_TEXT_NODES))) auxiliary.remove();
     for (const lineBreak of Array.from(clone.querySelectorAll('br'))) lineBreak.replaceWith('\n');
     text = clone.textContent || '';
@@ -904,7 +936,7 @@ export function handleCode(element, composedText = null) {
   if (!text.trim()) return null;
   
   // Try to detect language from class
-  const className = element.className || '';
+  const className = [element, ...element.querySelectorAll('code')].map(node => node.getAttribute('class') || '').join(' ');
   const languageMatch = className.match(/(?:^|\s)(?:language-|brush:\s*)([\w+-]+)/);
   const language = languageMatch ? languageMatch[1] : '';
   
@@ -998,9 +1030,11 @@ export function handleList(element, excludedSelectors = [], referenceRoots = nul
 
   if (items.length === 0) return null;
   
+  const start = element.tagName === 'OL' && !element.hasAttribute('reversed') ? Number.parseInt(element.getAttribute('start') || '', 10) : 1;
   return {
     type: 'list',
     ordered: element.tagName === 'OL',
+    ...(Number.isSafeInteger(start) && start !== 1 ? { start } : {}),
     items
   };
 }
@@ -1102,6 +1136,7 @@ export function handleTable(element, excludedSelectors = [], referenceRoots = nu
   const firstCells = cells[visibleRows[0].index];
   const hasHeaders = firstCells.length > 0 && firstCells.every(cell => cell.tagName === 'TH');
   const rows = visibleRows.map(({ index }) => Array.from({ length: columns }, (_, column) => grid[index][column]?.html || ''));
+  if (columns === 1 && rows.every(row => !row[0])) return null;
   /** @type {import('../../types.js').TableLayoutRow[]} */
   const layoutRows = visibleRows.map(({ row, index }, visibleIndex) => ({
     group: row.parentElement?.tagName === 'THEAD' ? 'head' : row.parentElement?.tagName === 'TFOOT' ? 'foot' : 'body',

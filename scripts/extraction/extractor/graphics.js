@@ -5,10 +5,12 @@ import { MAX_IMAGE_BYTES, detectImageMime, imageDataUrlBytes, readImageBytes, im
 import { isExternalLinkAdornment, isSourceExcluded } from './dom-utils.js';
 import { isCollapsedImageLayer, isDecorativeInlineGraphic, isPlaceholderUrl } from './images.js';
 import { hasReadingRoute } from '../page-address.js';
+import { ACTIVE_EDITOR_SELECTOR } from '../editable-fields.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const GRAPHIC_SURFACE = 'svg:not(svg svg),canvas';
-const OMIT = 'figcaption,script,style,template,noscript,source,button,input,select,textarea,nav,footer,iframe,video,audio,object,embed,[role="button"],[role="navigation"],[contenteditable="true"]';
+const CONTROLS = 'button,input,select,textarea,nav,footer,[role="button"],[role="navigation"],' + ACTIVE_EDITOR_SELECTOR;
+const OMIT = 'figcaption,script,style,template,noscript,source,iframe,video,audio,object,embed,' + CONTROLS;
 const DEFINITIONS = 'defs,marker,pattern,linearGradient,radialGradient,clipPath,mask,symbol,title,desc';
 const FAILURE_IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=';
 const CAPTION_GLYPH_MAX_SIZE = 48;
@@ -33,7 +35,7 @@ function hidden(element, descendants = false) {
 }
 
 function controls(element) {
-  return !!element.closest('button,input,select,textarea,nav,footer,[role="button"],[role="navigation"],[contenteditable="true"]');
+  return !!element.closest(CONTROLS);
 }
 
 function isRenderedPlaceholder(element) {

@@ -3,8 +3,9 @@
 
 import { log } from '../utils/logging.js';
 import { mergeCrossPageParagraphs } from '../processors/cross-page.js';
+import { joinInterruptedParagraphs } from '../processors/interrupted-paragraphs.js';
 import { postProcessElements } from '../processors/post-processing.js';
-import { groupConsecutiveListItems } from '../processors/list-grouper.js';
+import { groupConsecutiveListItems, nestListItems } from '../processors/list-grouper.js';
 import { groupConsecutiveTables } from '../processors/table-grouper.js';
 import { extractTitle as extractTitleUtil } from '../utils/title-extractor.js';
 import {
@@ -51,7 +52,7 @@ export function processContent(elements, metrics, metadata, url, outline = null)
   log(`[PDF v3] Calculated average paragraph length - avgParagraphLength=${avgParagraphLength.toFixed(2)}, paragraphCount=${paragraphElements.length}`);
   
   // Merge cross-page paragraphs
-  const mergedElements = mergeCrossPageParagraphs(elements, enhancedMetrics);
+  const mergedElements = mergeCrossPageParagraphs(joinInterruptedParagraphs(elements, enhancedMetrics), enhancedMetrics);
   
   // Group consecutive list items into single list elements
   const groupedListElements = groupConsecutiveListItems(mergedElements, enhancedMetrics);
@@ -96,7 +97,7 @@ export function processContent(elements, metrics, metadata, url, outline = null)
   }
   
   // Post-process
-  const finalElements = postProcessElements(groupedTableElements);
+  const finalElements = nestListItems(postProcessElements(groupedTableElements));
   
   const headingsAfterPostProcess = finalElements.filter(el => el.type === 'heading');
   const finalElementTypeCounts = countBy(finalElements, el => el.type);

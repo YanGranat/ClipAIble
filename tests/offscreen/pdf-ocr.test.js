@@ -52,6 +52,37 @@ it('recognizes every page in order and skips emitting paragraphs for blank pages
   expect(terminate).toHaveBeenCalledOnce();
 });
 
+it('turns a page that was scanned sideways and reads the next pages the same way', async () => {
+  const { result, calls } = setup(turn => turn === 0 ? { text: 'Il gn dw', confidence: 34 } : turn === 90 ? { text: 'A readable page.', confidence: 93 } : { text: '', confidence: 0 },
+    'eng', { rotate: 0 });
+  renderPdfPage.mockImplementation(async (_page, _number, _scale, _operation, { rotation = 0 }) =>
+    ({ blob: new Blob([new Uint8Array([rotation])]), width: 1000, height: 1400 }));
+  expect((await result).content.map(({ text, pageNum }) => [text, pageNum])).toEqual([1, 2, 3].map(page => ['A readable page.', page]));
+  expect(renderPdfPage.mock.calls.map(([, page, , , { rotation = 0 }]) => [page, rotation])).toEqual([[1, 0], [1, 90], [2, 90], [3, 90]]);
+  expect(calls.filter(call => call.output?.text)).toHaveLength(4);
+});
+
+it('keeps the upright reading when every orientation is equally weak', async () => {
+  const { result } = setup(() => ({ text: 'Faint words', confidence: 55 }), 'eng', { rotate: 0 });
+  expect((await result).content).toHaveLength(3);
+  expect(renderPdfPage).toHaveBeenCalledTimes(4 * 3);
+});
+
+it('joins cut words and Japanese lines without a space', async () => {
+  const { result } = setup(page => ({ text: ['The learn-\ning rate is a learning measure', '灯台守は毎晩\n四十個のランプ', 'plain'][page - 1] }));
+  expect((await result).content.map(item => item.text)).toEqual(['The learning rate is a learning measure', '灯台守は毎晩四十個のランプ', 'plain']);
+});
+
+it('separates a large title from the paragraph it was read with', async () => {
+  const lines = [['Harbour records', 55], ['The record was kept', 30], ['for one winter.', 30]];
+  const { result } = setup(() => ({ text: lines.map(([text]) => text).join('\n'),
+    blocks: [{ paragraphs: [{ lines: lines.map(([text, rowHeight], index) => ({ text, confidence: 92, rowAttributes: { rowHeight }, bbox: { x0: 100, x1: 700, y0: 300 + index * 60, y1: 330 + index * 60 } })) }] }] }));
+  expect((await result).content.slice(0, 2)).toEqual([
+    { type: 'heading', level: 2, format: 'text', text: 'Harbour records', pageNum: 1 },
+    { type: 'paragraph', format: 'text', text: 'The record was kept for one winter.', pageNum: 1 }
+  ]);
+});
+
 const layoutBlock = (x0, x1, y0, y1, lines = 7, blocktype = 1) =>
   ({ blocktype, bbox: { x0, x1, y0, y1 }, paragraphs: [{ lines: Array(lines).fill({}) }] });
 
@@ -176,4 +207,24 @@ it.each([
   await result;
   expect(page.getOperatorList).toHaveBeenCalledWith({ intent: 'print' });
   expect(renderPdfPage.mock.calls.map(([, , scale]) => scale)).toEqual([expectedScale, expectedScale, expectedScale]);
+});
+
+it('checks the next page even after two unreadable scans and accepts the minimum gain', async () => {
+  const { result, onProgress } = setup(code =>
+    code === 31 ? { text: 'Recovered', confidence: 73 } : { text: 'Unclear', confidence: 58 }, 'eng', { rotate: 0 });
+  renderPdfPage.mockImplementation(async (_page, pageNum, _scale, _operation, { rotation = 0 }) =>
+    ({ blob: new Blob([new Uint8Array([pageNum * 10 + rotation / 90])]), width: 1000, height: 1400 }));
+  expect((await result).content.map(item => item.text)).toEqual(['Unclear', 'Unclear', 'Recovered']);
+  expect(onProgress.mock.calls).toEqual([[1, 3], [2, 3], [3, 3]]);
+});
+
+it('checks an empty recognition result and returns to upright pages after a rotated page', async () => {
+  const { result } = setup(code => {
+    if (code === 11) return { text: 'Left', confidence: 91 };
+    if (code === 20 || code === 30) return { text: 'Right', confidence: 94 };
+    return { text: '', confidence: 0 };
+  }, 'eng', { rotate: 0 });
+  renderPdfPage.mockImplementation(async (_page, pageNum, _scale, _operation, { rotation = 0 }) =>
+    ({ blob: new Blob([new Uint8Array([pageNum * 10 + rotation / 90])]), width: 1000, height: 1400 }));
+  expect((await result).content.map(item => item.text)).toEqual(['Left', 'Right', 'Right']);
 });

@@ -2,7 +2,9 @@
 // HTML utility functions for ClipAIble extension
 
 import { decodeEntities, renderRich, plainText, stripAttributes } from './tokenizer.js';
-import { markdownHtml, richMarkdown } from './markdown.js';
+import { markdownHtml, richMarkdown, escapeMarkdownText } from './markdown.js';
+
+export { escapeMarkdownText };
 
 /**
  * Escape HTML special characters
@@ -64,8 +66,9 @@ export function decodeHtmlEntities(text, singlePass = true) {
   return decodeEntities(text);
 }
 
-export function htmlToMarkdown(html, sourceUrl = '') {
-  return richMarkdown(html, sourceUrl);
+/** @param {{anchors?: Set<string>, hardBreaks?: boolean}} [options] */
+export function htmlToMarkdown(html, sourceUrl = '', options = {}) {
+  return richMarkdown(html, sourceUrl, options);
 }
 
 export function markdownToHtml(markdown, sourceUrl = '') {
@@ -85,9 +88,9 @@ export function adjustColorBrightness(hex, percent) {
   let g = parseInt(hex.slice(3, 5), 16);
   let b = parseInt(hex.slice(5, 7), 16);
   
-  r = Math.min(255, Math.max(0, r + Math.round(r * percent / 100)));
-  g = Math.min(255, Math.max(0, g + Math.round(g * percent / 100)));
-  b = Math.min(255, Math.max(0, b + Math.round(b * percent / 100)));
+  // A share of black is still black, so a nearly black page is lightened by a share of white.
+  const step = channel => Math.round((percent > 0 && Math.max(r, g, b) < 32 ? 255 : channel) * percent / 100);
+  [r, g, b] = [r, g, b].map(channel => Math.min(255, Math.max(0, channel + step(channel))));
   
   return '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
 }
@@ -104,7 +107,6 @@ export function cleanTitle(title) {
   return title
     .replace(/\u00AD/g, '')      // Soft hyphen
     .replace(/\uFEFF/g, '')       // Zero-width no-break space
-    .replace(/[\u2010-\u2015]/g, '-') // Various dashes to standard hyphen
     .replace(/\s+/g, ' ')         // Collapse multiple spaces
     .trim();
 }
@@ -124,9 +126,9 @@ export function cleanTitleFromServiceTokens(title, fallback = null) {
   
   let cleaned = title;
   
-  // Remove budget token patterns (budgettoken_budget, budget199985, etc.)
+  // Remove budget token patterns (budgettoken_budget, budget199985). A year such as Budget2025 is title text.
   cleaned = cleaned.replace(/budgettoken[_\s]*budget\d*/gi, '');
-  cleaned = cleaned.replace(/budget\d+/gi, '');
+  cleaned = cleaned.replace(/budget\d{5,}/gi, '');
   
   // Remove common service markers
   cleaned = cleaned.replace(/^\s*#{1,6}\s+|\s+#{1,6}\s*$/g, '');

@@ -216,10 +216,10 @@ describe('utils/pipeline-helpers', () => {
     });
 
     it.each([
-      [2, false, false, 'Ready: PDF. Image translation failures: 2.'],
-      [undefined, false, false, 'Ready: PDF'],
-      [undefined, true, false, 'Ready: PDF\nThe TL;DR could not be generated.'],
-      [2, true, false, 'Ready: PDF. Image translation failures: 2.\nThe TL;DR could not be generated.'],
+      [2, false, false, 'Saved: PDF. Image translation failures: 2.'],
+      [undefined, false, false, 'Saved: PDF'],
+      [undefined, true, false, 'Saved: PDF\nThe TL;DR could not be generated.'],
+      [2, true, false, 'Saved: PDF. Image translation failures: 2.\nThe TL;DR could not be generated.'],
       [2, true, true, null]
     ])('sends completion for image failure count %s, TL;DR failure %s, popup open %s', async (imageTranslationFailureCount, documentAbstractFailed, popupOpen, message) => {
       const { createNotification } = await import('../../scripts/background/notifications.js');

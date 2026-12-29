@@ -5,7 +5,18 @@ import { AUDIO_PREPARATION_PROMPT_KEY, loadPromptOverrides, readPromptOverrides 
 // Uses dependency injection pattern for better testability and modularity
 
 import { validateDeps } from '../utils/di-validation.js';
+import { captureExportSource, checkSourceUrl } from '../extraction/export-source.js';
+import { resolveLocalPdfTab } from '../utils/pdf.js';
+import { handleProcessingError } from '../utils/processing/pipeline-helpers.js';
 import { getScopedUpdateState, isCancelled } from '../state/processing.js';
+
+const SNAPSHOT_SETTLING_MS = 500;
+
+/** AI modes started from the popup arrive without page content. @param {import('../types.js').ProcessingData} data */
+function needsSourceSnapshot(data) {
+  return data.selectionText === undefined && !data.articleTabs &&
+    (data.mode === 'selector' || data.mode === 'extract') && !data.html && !data.sourceContentType && Number.isInteger(data.tabId);
+}
 
 /**
  * Initialize orchestration module with dependencies
@@ -76,6 +87,23 @@ export function initOrchestration(deps) {
   }
   if (isCancelled(data.processingRunId)) return false;
   
+  if (needsSourceSnapshot(data)) {
+    // Late page scripts get the same settling window the popup used to provide.
+    await new Promise(resolve => setTimeout(resolve, SNAPSHOT_SETTLING_MS));
+    if (isCancelled(data.processingRunId)) return false;
+    try {
+      const tab = await resolveLocalPdfTab(await chrome.tabs.get(data.tabId).catch(() => null));
+      if (!tab) throw Object.assign(new Error('The source tab was closed.'), { translationKey: 'errorTabClosedDuringProcessing' });
+      checkSourceUrl(data.url, tab.url);
+      const source = await captureExportSource(tab, data.mode);
+      Object.assign(data, source, { title: source.title || data.title });
+    } catch (error) {
+      await handleProcessingError(error, data, stopKeepAlive, { source: 'sourceCapture' });
+      return false;
+    }
+    if (isCancelled(data.processingRunId)) return false;
+  }
+
   log('Starting article processing', {
     mode: data.mode,
     model: data.model,

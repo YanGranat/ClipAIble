@@ -13,6 +13,7 @@ export const DEFAULT_GOOGLE_TTS_MODEL = 'gemini-3.8-flash-tts';
 const GOOGLE_TTS_FLASH_LITE_MODEL = 'gemini-3.8-flash-lite-tts';
 export const DEFAULT_GOOGLE_TTS_VOICE = 'Callirrhoe';
 export const DEFAULT_ELEVENLABS_TTS_MODEL = 'eleven_v4';
+export const DEFAULT_ELEVENLABS_TTS_FORMAT = 'mp3_44100_128';
 export const DEFAULT_ELEVENLABS_TTS_VOICE = 'WQP7cQUF5aAS6Axh5yaa';
 export const DEFAULT_QWEN_TTS_MODEL = 'qwen-audio-3.1-tts-flash';
 export const DEFAULT_QWEN_TTS_VOICE = 'longanhuan_v3.1';
@@ -91,8 +92,13 @@ export const OPENROUTER_TTS_MODELS = [
   { id: 'microsoft/mai-voice-2.1', name: 'Microsoft AI: MAI-Voice-2.1', responseFormat: 'pcm', maxInput: 6000, voices: maiVoices },
   { id: 'x-ai/grok-voice-tts-1.0', name: 'Grok Voice TTS 1.0', responseFormat: 'pcm', maxInput: 15000,
     voices: namedVoices(['eve', 'ara', 'rex', 'sal', 'leo']) },
-  { id: 'mistralai/voxtral-mini-tts-3-0', name: 'Mistral: Voxtral TTS 3', responseFormat: 'pcm', maxInput: 4000,
-    voices: [...voxtralVoices, ...voxtralStylePresets] }
+  ...[
+    { id: 'mistralai/voxtral-mini-tts-3-1', name: 'Mistral: Voxtral Mini TTS 3.1' },
+    { id: 'mistralai/voxtral-mini-tts-3-0', name: 'Mistral: Voxtral TTS 3' }
+  ].map(entry => ({
+    ...entry, responseFormat: /** @type {const} */ ('pcm'), maxInput: 4000,
+    voices: [...voxtralVoices, ...voxtralStylePresets]
+  }))
 ];
 
 /** @param {string | null | undefined} [model] */
@@ -171,6 +177,7 @@ export function resolveGoogleTtsSelection(model, voice) {
 
 export const ELEVENLABS_TTS_MODELS = [
   { id: DEFAULT_ELEVENLABS_TTS_MODEL, name: 'Eleven v4' },
+  { id: 'eleven_v4_turbo', name: 'Eleven v4 Turbo' },
   { id: 'eleven_flash_v2_5', name: 'Flash v2.5' },
   { id: 'eleven_v3', name: 'Eleven v3' },
   { id: 'eleven_multilingual_v2', name: 'Multilingual v2' },

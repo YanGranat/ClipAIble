@@ -2,6 +2,9 @@
 
 const SENTENCE_END = /(?:[.!?…]+[”’"')\]]*(?=\s)|[。！？]+[」』】）]*)/gu;
 const ABBREVIATION = /(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|inc|ltd|etc|e\.g|i\.e|vs|fig|al|no|vol|pp|p|т\.е|т\.д|т\.п|др|см|ср|\p{Lu})\.$/iu;
+
+/** Whether the text ends with a period that belongs to an abbreviation. @param {string} text */
+export const isAbbreviation = text => ABBREVIATION.test(text.slice(-16));
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Split narration by slicing, preserving punctuation, text order, and internal line breaks. */
@@ -25,7 +28,7 @@ export function splitNarrationText(text, maxLength, { preferCompleteSentences = 
     for (const match of window.matchAll(SENTENCE_END)) {
       const end = match.index + match[0].length;
       if (end > maxLength) break;
-      if (!ABBREVIATION.test(window.slice(Math.max(0, end - 16), end))) sentence = end;
+      if (!isAbbreviation(window.slice(0, end))) sentence = end;
     }
     const preferredBoundary = [paragraph, sentence, line].find(point => point > 0 && point >= preferredStart);
     const earlierBoundary = preferCompleteSentences ? Math.max(paragraph, sentence, line) : 0;

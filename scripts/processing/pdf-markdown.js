@@ -1,9 +1,13 @@
 // @ts-check
+import { markdownToHtml } from '../utils/html.js';
+import { joinPdfText, readVocabulary } from '../offscreen/pdf/utils/text-join.js';
 
 /** @typedef {import('../types.js').ContentItem} ContentItem */
+/** @typedef {{ indent: number, ordered: boolean, number: number, text: string, children: PdfListItem[] }} PdfListItem */
 
 const HEADING = /^(#{1,6})\s+(.+)$/;
-const LIST_ITEM = /^([-*+]|\d+\.)\s+(.+)$/;
+const LIST_ITEM = /^([-*+]|\d{1,9}[.)])\s+(.+)$/;
+const RULE = /^([-*_])(?:\s*\1){2,}$/;
 
 /** Identify a code fence using the same syntax in the crop and document passes. */
 export function readPdfMarkdownFence(line) {
@@ -60,10 +64,67 @@ function readTable(lines, start) {
   return { headers: header.cells, rows, next };
 }
 
+const indentOf = line => /^\s*/.exec(line)[0].replace(/\t/g, '    ').length;
+
+/** Give each deeper item to the item above it. */
+function nestItems(items) {
+  const root = [], open = [];
+  for (const item of items) {
+    while (open.length && (item.indent < open.at(-1).indent + 2 || open.length >= 24)) open.pop();
+    (open.at(-1)?.children || root).push(item);
+    open.push(item);
+  }
+  return root;
+}
+
+function renderNested(items) {
+  let html = '';
+  for (let index = 0; index < items.length;) {
+    const { ordered, number } = items[index];
+    const tag = ordered ? 'ol' : 'ul';
+    html += `<${tag}${ordered && number !== 1 ? ` start="${number}"` : ''}>`;
+    for (; index < items.length && items[index].ordered === ordered; index++) {
+      html += `<li>${markdownToHtml(items[index].text)}${renderNested(items[index].children)}</li>`;
+    }
+    html += `</${tag}>`;
+  }
+  return html;
+}
+
+/** Read one list with its loose items, wrapped lines, nested items and first number. */
+function readList(lines, start) {
+  const items = [];
+  let next = start;
+  for (let index = start, separated = false; index < lines.length; index++) {
+    const text = lines[index].trim();
+    if (!text) { separated = true; continue; }
+    const indent = indentOf(lines[index]);
+    const marker = RULE.test(text) ? null : LIST_ITEM.exec(text);
+    const first = items[0], last = items.at(-1);
+    if (marker) {
+      const ordered = /^\d/.test(marker[1]);
+      if (first && ordered !== first.ordered && indent < first.indent + 2) break;
+      items.push({ indent, ordered, number: ordered ? parseInt(marker[1], 10) : 0, text: marker[2], children: [] });
+    } else if (HEADING.test(text) || RULE.test(text) || text.startsWith('>') || readPdfMarkdownFence(text) || readTableRow(text)?.enclosed ||
+        /^\[(?:Figure|\[pdf-crop:)/.test(text) || (separated && indent < last.indent + 2)) {
+      break;
+    } else {
+      last.text += `${separated ? '<br><br>' : ' '}${text}`;
+    }
+    separated = false;
+    next = index + 1;
+  }
+  const root = nestItems(items);
+  const { ordered, number } = root[0];
+  return { next, list: { type: 'list', ordered, ...(ordered && number !== 1 ? { start: number } : {}),
+    items: root.map(item => item.children.length ? { html: markdownToHtml(item.text) + renderNested(item.children) } : item.text) } };
+}
+
 /** Apply continuation hints only at boundaries that can be joined as prose. */
 export function joinPdfMarkdownPages(parts, figures) {
   const figure = text => figures.has(text) || text === '[Figure]';
   const structured = text => HEADING.test(text) || readPdfMarkdownFence(text) || readTableRow(text)?.enclosed;
+  const vocabulary = readVocabulary(parts.flatMap(part => part.markdown.split('\n')).map(text => ({ text })));
   let markdown = '';
   for (const part of parts) {
     const next = part.markdown.trim();
@@ -71,10 +132,13 @@ export function joinPdfMarkdownPages(parts, figures) {
     if (markdown) {
       const lastLine = markdown.slice(markdown.lastIndexOf('\n') + 1).trim();
       const firstLine = next.split('\n', 1)[0].trim();
-      if (figure(lastLine) || figure(firstLine)) {
+      if (figure(lastLine) || figure(firstLine) || LIST_ITEM.test(firstLine)) {
         markdown += '\n\n';
+      } else if (part.mergeWithPrevious === 'direct' && !structured(lastLine) && /\p{L}[-\u2010\u00ad]$/u.test(lastLine) && /^\p{Ll}/u.test(next)) {
+        markdown = joinPdfText(markdown, next, vocabulary);
+        continue;
       } else if (part.mergeWithPrevious === 'direct') {
-        markdown += structured(lastLine) || structured(firstLine) || LIST_ITEM.test(firstLine) ? '\n' : ' ';
+        markdown += structured(lastLine) || structured(firstLine) ? '\n' : ' ';
       } else {
         markdown += part.mergeWithPrevious === 'newline' ? '\n' : '\n\n';
       }
@@ -97,8 +161,6 @@ export function parsePdfMarkdown(markdown, figures, fallbackTitle, hasMetadataTi
   /** @type {ContentItem[]} */
   const content = [];
   const paragraphs = [];
-  /** @type {ContentItem|null} */
-  let list = null;
   let title = fallbackTitle;
   let readingStarted = false;
 
@@ -111,10 +173,6 @@ export function parsePdfMarkdown(markdown, figures, fallbackTitle, hasMetadataTi
     if (paragraphs.length) {
       emit({ type: 'paragraph', text: paragraphs.join(' ') });
       paragraphs.length = 0;
-    }
-    if (list) {
-      emit(list);
-      list = null;
     }
   }
 
@@ -169,18 +227,29 @@ export function parsePdfMarkdown(markdown, figures, fallbackTitle, hasMetadataTi
       continue;
     }
 
-    const item = text.match(LIST_ITEM);
-    if (item) {
-      const ordered = /^\d/.test(item[1]);
-      if (!list || list.ordered !== ordered) {
-        flush();
-        list = { type: 'list', ordered, items: [] };
-      }
-      list.items.push(item[2]);
+    if (RULE.test(text)) {
+      flush();
       continue;
     }
 
-    if (list) flush();
+    // A wrapped sentence can continue with a year or a number; only "1." opens a list inside a paragraph.
+    if (LIST_ITEM.test(text) && (!paragraphs.length || !/^\d/.test(text) || /^1[.)]/.test(text))) {
+      flush();
+      const { list, next } = readList(lines, index);
+      emit(list);
+      index = next - 1;
+      continue;
+    }
+
+    if (text.startsWith('>')) {
+      flush();
+      const quote = [];
+      for (; index < lines.length && lines[index].trim().startsWith('>'); index++) quote.push(lines[index].trim().replace(/^>\s?/, '').trim());
+      index--;
+      emit({ type: 'quote', text: quote.join(' ').replace(/\s+/g, ' ').trim() });
+      continue;
+    }
+
     paragraphs.push(text);
   }
   flush();

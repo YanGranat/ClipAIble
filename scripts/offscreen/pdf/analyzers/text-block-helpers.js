@@ -3,6 +3,7 @@
 
 import { log } from '../../../utils/logging.js';
 import { DEFAULT_METRICS } from '../constants.js';
+import { calculateLineRight } from './column-detection-helpers.js';
 import { isColumnGap } from './visual-structure-analyzer.js';
 import { SECTION_NUMBER_PATTERN, UNICODE_SENTENCE_END_PATTERN } from '../utils/regex-patterns.js';
 import { isRightToLeftText } from '../core/text-collation.js';
@@ -161,77 +162,14 @@ export function checkBlockBoundary(effectiveGap, gapAnalysis, currentBlock, curr
     }
   }
   
-  // NEW: Check if current line is a short text (even if not bold) without period, with free space, followed by paragraph
-  // This handles: "Supernovae" (short, NOT bold, no period, free space) -> gap -> "Supernovae are..." (paragraph)
-  // ALSO: "Biomarkers in exoplanet atmospheres" (longer, but still a heading) -> gap -> paragraph
-  // CRITICAL: Even if text is not recognized as bold, if it has characteristics of a heading
-  // (short, no period, free space, followed by paragraph), it should be separated
-  let check11 = false;
-  if (current && current.text && next && next.text) {
-    const currentText = (current.text || '').trim();
-    const currentTextLength = currentText.length;
-    const nextText = (next.text || '').trim();
-    
-    // Check if current line doesn't end with period (likely heading, not sentence)
-    const currentEndsWithPeriod = /[.!?]\s*$/.test(currentText);
-    
-    // Check if current line is relatively short (likely heading, not paragraph)
-    // Use stricter threshold for non-bold text: very short (< 50 chars) or moderately short (< 100 chars)
-    // BUT: Also allow longer text (up to 50 chars) if it's a single line and has free space
-    const isCurrentVeryShort = currentTextLength > 0 && currentTextLength < 50;
-    const isCurrentShort = currentTextLength > 0 && currentTextLength < 100;
-    const isCurrentModerate = currentTextLength > 0 && currentTextLength < 50; // For headings like "Biomarkers in exoplanet atmospheres"
-    
-    // Check if current line has free space at the end (doesn't fill the line)
-    // Use items to calculate actual text width vs estimated line width
-    // CRITICAL: For headings like "Biomarkers in exoplanet atmospheres" (34 chars), 
-    // we need to be more lenient - if text is short/moderate and doesn't end with period, it likely has free space
-    let hasFreeSpace = false;
-    if (current.items && current.items.length > 0) {
-      // Calculate actual text width from items
-      const lastItem = current.items[current.items.length - 1];
-      const firstItem = current.items[0];
-      if (lastItem && firstItem && typeof lastItem.x === 'number' && typeof lastItem.width === 'number') {
-        const textEndX = lastItem.x + lastItem.width;
-        // Estimate line width: use last item's x + width, or assume typical line width (500-600px for A4)
-        // If text ends before 70% of typical line width (350px), it has free space
-        const estimatedLineWidth = 500; // Typical line width for A4 PDF
-        const textWidthRatio = textEndX / estimatedLineWidth;
-        // If text uses less than 30% of line width, it definitely has free space
-        // If text uses less than 50% and is short, it likely has free space
-        // ALSO: For moderate-length text (30-50 chars) without period, assume it has free space
-        hasFreeSpace = textWidthRatio < 0.3 || (textWidthRatio < 0.5 && isCurrentShort) || (isCurrentModerate && !currentEndsWithPeriod);
-      } else {
-        // Fallback: use heuristic for short/moderate text without period
-        hasFreeSpace = (isCurrentShort || isCurrentModerate) && !currentEndsWithPeriod;
-      }
-    } else {
-      // Fallback: use heuristic for short/moderate text without period
-      hasFreeSpace = (isCurrentShort || isCurrentModerate) && !currentEndsWithPeriod;
-    }
-    
-    // Check if next line starts a paragraph (starts with capital, likely longer text)
-    const nextStartsWithCapital = /^\p{Lu}/u.test(nextText);
-    const nextTextLength = nextText.length;
-    const isNextParagraph = nextStartsWithCapital && nextTextLength > 50;
-    
-    // Check if current line starts with capital (typical for headings)
-    const currentStartsWithCapital = /^\p{Lu}/u.test(currentText);
-    
-    // If current is short text (even if not bold) without period, has free space, starts with capital,
-    // and next is paragraph, then this is likely a heading that should be separated
-    // Use a more lenient gap threshold since there might not be a large visual gap
-    // For very short text (< 50 chars), use even more lenient threshold
-    // ALSO: For moderate-length text (30-50 chars) that looks like a heading, use lenient threshold
-    const gapThreshold = isCurrentVeryShort ? mean * 0.3 : (isCurrentModerate ? mean * 0.4 : mean * 0.5);
-    // Allow both short (< 100) and moderate (< 50) text if it has heading characteristics
-    const isHeadingCandidate = (isCurrentShort || isCurrentModerate) && !currentEndsWithPeriod && hasFreeSpace && currentStartsWithCapital && isNextParagraph;
-    if (isHeadingCandidate && effectiveGap >= gapThreshold) {
-      check11 = true;
-      log(`[PDF v3] analyzeTextBlocks: check11=true - Short heading (non-bold) detected: text="${currentText.substring(0, 40)}", length=${currentTextLength}, endsWithPeriod=${currentEndsWithPeriod}, hasFreeSpace=${hasFreeSpace}, gap=${effectiveGap.toFixed(2)}, mean=${mean.toFixed(2)}, threshold=${gapThreshold.toFixed(2)}`);
-    }
-  }
-  
+  // Compare the two printed widths within their lane, independent of page size and margins.
+  const text = current.text?.trim() || '';
+  const following = next?.text?.trim() || '';
+  const width = line => calculateLineRight(line, baseFontSize) - (line.x || 0);
+  const check11 = text.length < 100 && following.length > 50 && /^\p{Lu}/u.test(text) &&
+    /^\p{Lu}/u.test(following) && !UNICODE_SENTENCE_END_PATTERN.test(text) &&
+    (text.length < 50 || width(current) < width(next) * 0.5) && effectiveGap >= mean * (text.length < 50 ? 0.3 : 0.5);
+
   const isBlockBoundary = check1 || check2 || check3 || check4 || check5 || check6 || check7 || check8 || check9 || check10 || check11;
   
   log(`[PDF v3] analyzeTextBlocks: Gap analysis - gap=${effectiveGap.toFixed(2)}, check1=${check1}(${effectiveGap.toFixed(2)}>=${paragraphGapMin.toFixed(2)}), check2=${check2}(${effectiveGap.toFixed(2)}>=${(normalGapMax * 1.5).toFixed(2)}), check3=${check3}(${effectiveGap.toFixed(2)}>=${(mean * 2.0).toFixed(2)}), check4=${check4}(avgBlockGap=${avgBlockGap.toFixed(2)}, ${effectiveGap.toFixed(2)}>=${(avgBlockGap * 3.0).toFixed(2)}), check5=${check5}(fontSize=${avgFontSize.toFixed(2)}, ${effectiveGap.toFixed(2)}>=${(avgFontSize * 8.0).toFixed(2)}), check6=${check6}(fontSizeChange), check7=${check7}(shortBlock+fontSizeChange), check8=${check8}(nextShort+largeGap), check9=${check9}(shortHeading+longParagraph), check10=${check10}(shortBoldHeading+paragraph), check11=${check11}(shortHeadingNonBold+paragraph), isBlockBoundary=${isBlockBoundary}`);
@@ -250,9 +188,10 @@ export function checkBlockBoundary(effectiveGap, gapAnalysis, currentBlock, curr
  * @param {{columnGaps?: Array<any>, [key: string]: any}|null} visualStructure - Results from analyzeVisualStructure (optional)
  * @param {{baseFontSize?: number, [key: string]: any}} metrics - PDF metrics (for baseFontSize)
  * @param {number} lineIndex - Line index for logging
+ * @param {boolean} [rowDecision] - Boundary read off the printed rows, when they show one
  * @returns {Object|null} New block if boundary detected, null otherwise
  */
-export function processGapBetweenLines(current, next, gap, currentBlock, gapAnalysis, visualStructure, metrics, lineIndex) {
+export function processGapBetweenLines(current, next, gap, currentBlock, gapAnalysis, visualStructure, metrics, lineIndex, rowDecision = undefined) {
   const baseFontSize = metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE;
   const currentText = (current.text || '').substring(0, 50);
   const nextText = (next.text || '').substring(0, 50);
@@ -311,7 +250,7 @@ export function processGapBetweenLines(current, next, gap, currentBlock, gapAnal
   }
   
   // Check if gap indicates block boundary (pass next line for fontSize comparison)
-  const isBlockBoundary = checkBlockBoundary(effectiveGap, gapAnalysis, currentBlock, current, next, metrics);
+  const isBlockBoundary = rowDecision ?? checkBlockBoundary(effectiveGap, gapAnalysis, currentBlock, current, next, metrics);
   
   if (isBlockBoundary) {
     // This is a boundary - finish current block (without adding next line)

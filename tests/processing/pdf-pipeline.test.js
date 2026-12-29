@@ -195,6 +195,44 @@ describe('PDF pipeline integrity', () => {
     ]);
   });
 
+  it('asks for a page again after one malformed reply and stops after the second', async () => {
+    const malformed = Object.assign(new Error('AI response is not valid JSON'), { code: 'parse_error' });
+    callAIWithImageAndHistory.mockResolvedValueOnce(response('First page.')).mockRejectedValueOnce(malformed).mockResolvedValueOnce(response('Second page.'));
+    const result = await processPdfDocument(input, 'https://example.org/document.pdf');
+    expect(result.content.map(item => item.text)).toEqual(['First page.', 'Second page.']);
+    expect(callAIWithImageAndHistory).toHaveBeenCalledTimes(3);
+
+    callAIWithImageAndHistory.mockReset().mockResolvedValue({ result: { markdown: 'no text field' } });
+    await expect(processPdfDocument(input, 'https://example.org/document.pdf')).rejects.toThrow('page 1');
+    expect(callAIWithImageAndHistory).toHaveBeenCalledTimes(2);
+
+    const refused = Object.assign(new Error('Invalid key'), { code: 'auth_error' });
+    callAIWithImageAndHistory.mockReset().mockRejectedValue(refused);
+    await expect(processPdfDocument(input, 'https://example.org/document.pdf')).rejects.toThrow('Invalid key');
+    expect(callAIWithImageAndHistory).toHaveBeenCalledOnce();
+  });
+
+  it('keeps list numbers, nested items and wrapped items of the transcription', async () => {
+    getPdfMetadata.mockResolvedValue({ numPages: 2, metadata: { title: 'Manual' } });
+    callAIWithImageAndHistory.mockResolvedValueOnce(response('1. Open the box.\n\n2. Take out the parts:\n  - the frame\n  - the wheels\n\n[Figure]\n\n3. Read the\n   leaflet.'))
+      .mockResolvedValueOnce(response('4. Close the box.\n\n> A quoted line.\n\nThe harbour opened in\n2015. It closed later.'));
+    const { content } = await processPdfDocument(input, 'https://example.org/manual.pdf');
+    expect(content).toEqual([
+      { type: 'list', ordered: true, items: ['Open the box.', { html: 'Take out the parts:<ul><li>the frame</li><li>the wheels</li></ul>' }] },
+      { type: 'paragraph', text: '[Figure]' },
+      { type: 'list', ordered: true, start: 3, items: ['Read the leaflet.', 'Close the box.'] },
+      { type: 'quote', text: 'A quoted line.' },
+      { type: 'paragraph', text: 'The harbour opened in 2015. It closed later.' }
+    ]);
+  });
+
+  it('joins a word cut in two by the page break', async () => {
+    callAIWithImageAndHistory.mockResolvedValueOnce(response('The learning rate is low. A long learn-'))
+      .mockResolvedValueOnce({ ...response(''), result: { text: 'ing phase follows.', mergeWithPrevious: 'direct', metadata: {} } });
+    const { content } = await processPdfDocument(input, 'https://example.org/document.pdf');
+    expect(content.map(item => item.text)).toEqual(['The learning rate is low. A long learning phase follows.']);
+  });
+
   it('never treats a fenced comment or later body heading as the document title', async () => {
     getPdfMetadata.mockResolvedValue({ numPages: 2, metadata: {} });
     callAIWithImageAndHistory.mockResolvedValueOnce(response('~~~sh\n# Module setup\necho start\n~~~\n\n# Configuration')).mockResolvedValueOnce(response(''));
@@ -313,7 +351,7 @@ describe('PDF pipeline integrity', () => {
     expect(callAIWithImageAndHistory).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['file:///sample.pdf', 'https://example.org/article.pdf'])('retains signed assistant blocks between PDF pages: %s', async url => {
+  it.each(['file:///sample.pdf', 'https://example.org/article.pdf'])('retains all Gemini answer parts and their signatures between PDF pages: %s', async url => {
     const signed = [
       { type: 'thinking', thinking: 'A page comparison.', signature: 'sample-signature' },
       { type: 'text', text: '{"text":"Sample paragraph.","metadata":{}}', thoughtSignature: 'sample-thought-signature' }

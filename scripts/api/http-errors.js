@@ -2,7 +2,7 @@ import { tSync } from '../locales.js';
 
 const QUOTA_CODES = new Set([
   'insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active', 'credit_balance_too_low',
-  'organization_spend_limit_exceeded'
+  'organization_spend_limit_exceeded', 'enforced_spend_limit_reached'
 ]);
 const ELEVENLABS_QUOTA_CODES = new Set(['quota_exceeded', 'insufficient_credits', 'payment_required']);
 const QWEN_QUOTA_CODES = new Set(['arrearage', 'prepaidbilloverdue', 'postpaidbilloverdue', 'budgetlimitexceeded']);
@@ -44,11 +44,17 @@ export function isApiQuotaCode(code) {
   return typeof code === 'string' && QUOTA_CODES.has(code.toLowerCase());
 }
 
-/** @param {Response} response */
-function retryMetadata(response) {
+/** Google reports its retry delay in the error body instead of the Retry-After header. */
+function bodyRetryDelay(details) {
+  const delay = details.find(detail => typeof detail?.['@type'] === 'string' && detail['@type'].endsWith('/google.rpc.RetryInfo'))?.retryDelay;
+  return typeof delay === 'string' ? delay.match(/^(\d+(?:\.\d+)?)s$/)?.[1] : undefined;
+}
+
+/** @param {Response} response @param {string} [bodyDelay] */
+function retryMetadata(response, bodyDelay) {
   if (response.status < 200 || response.status > 599) return undefined;
   const headers = new Headers();
-  const header = response.headers?.get('Retry-After')?.trim();
+  const header = response.headers?.get('Retry-After')?.trim() || bodyDelay;
   if (header) {
     if (/^\d+(?:\.\d+)?$/.test(header)) headers.set('Retry-After', header);
     else {
@@ -71,10 +77,11 @@ export async function createApiError(response, provider, parsedBody) {
     try { payload = await (response.clone ? response.clone() : response).json(); } catch {}
   }
   const remote = payload?.error;
+  const details = Array.isArray(remote?.details) ? remote.details : [];
   const elevenLabs = provider === 'ElevenLabs';
   const qwen = provider === 'Qwen TTS';
   const detail = elevenLabs ? payload?.detail : undefined;
-  const candidates = [remote?.code, remote?.type, remote?.status, payload?.code, detail?.code, detail?.type, detail?.status]
+  const candidates = [remote?.details?.error_code, remote?.code, remote?.type, remote?.status, payload?.code, detail?.code, detail?.type, detail?.status]
     .map(value => typeof value === 'string' ? value.toLowerCase() : '');
   const quotaCode = candidates.find(value => {
     // DashScope uses insufficient_quota for a temporary token rate limit.
@@ -85,11 +92,14 @@ export async function createApiError(response, provider, parsedBody) {
   const parameter = REQUEST_PARAMETERS.has(remote?.param) ? remote.param : undefined;
   const status = response.status;
   const quota = status === 402 || Boolean(quotaCode);
+  // Gemini and xAI answer a wrong API key with HTTP 400.
+  const invalidKey = status === 401 || (status === 400 && (details.some(entry => entry?.reason === 'API_KEY_INVALID') ||
+    (provider === 'grok' && typeof remote === 'string' && /\bAPI key\b/i.test(remote))));
   let translationKey = response.ok ? 'errorAudioGenerationFailed' : 'errorApiError';
   /** @type {{status?: number, reason?: string}} */
   let translationParams = { status };
   if (quota) { translationKey = 'errorApiQuotaExceeded'; translationParams = {}; }
-  else if (status === 401) { translationKey = 'errorApiKeyInvalid'; translationParams = {}; }
+  else if (invalidKey) { translationKey = 'errorApiKeyInvalid'; translationParams = {}; }
   else if (status === 403) { translationKey = 'errorApiAccessForbidden'; translationParams = {}; }
   else if (status === 429) { translationKey = 'errorRateLimit'; translationParams = {}; }
   else if (providerCode) {
@@ -99,9 +109,9 @@ export async function createApiError(response, provider, parsedBody) {
   const retryWithoutResponseFormat = status === 400 && (parameter === 'response_format' ||
     (typeof remote?.message === 'string' && /response_format/i.test(remote.message) && /unsupported|not supported|unrecognized|unknown/i.test(remote.message)));
   return Object.assign(new Error(tSync(translationKey, 'en', translationParams)), {
-    status, response: retryMetadata(response), provider, providerCode, parameter,
-    code: quota ? 'rate_limit' : status === 401 || status === 403 ? 'auth_error' : status === 429 ? 'rate_limit' : 'provider_error',
-    retryable: !quota && [408, 429, 500, 502, 503, 504].includes(status),
+    status, response: retryMetadata(response, bodyRetryDelay(details)), provider, providerCode, parameter,
+    code: quota ? 'rate_limit' : invalidKey || status === 403 ? 'auth_error' : status === 429 ? 'rate_limit' : 'provider_error',
+    retryable: !quota && [408, 429, 500, 502, 503, 504, 529].includes(status) && response.headers?.get('x-should-retry') !== 'false',
     translationKey, translationParams, retryWithoutResponseFormat
   });
 }

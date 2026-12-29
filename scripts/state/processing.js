@@ -16,7 +16,7 @@ import { isPopupOpen } from '../background/popup-connection.js';
 import { removePrintJob, prunePrintJobs } from '../api/print-storage.js';
 import { closeOwnedPrintTab, getPrintTabJobId } from '../api/print-lifecycle.js';
 import { prunePdfOperations } from '../api/pdf-operation-storage.js';
-import { isValidProcessingRunId } from './processing-messages.js';
+import { isValidProcessingRunId, readRunSource } from './processing-messages.js';
 
 export { isValidProcessingRunId } from './processing-messages.js';
 
@@ -67,10 +67,12 @@ obsoleteController.abort(new DOMException('Processing cancelled', 'AbortError'))
 async function notifyTerminal(error, runId) {
   if (isPopupOpen() || notifiedRunId === runId) return;
   notifiedRunId = runId;
+  const source = processingState.sourceTitle;
   try {
     const language = await getUILanguage();
     if (runId !== processingRunId || isPopupOpen()) return;
-    await createNotification(tSync(error?.translationKey || 'statusError', language, error?.translationParams || {}));
+    const message = tSync(error?.translationKey || 'statusError', language, error?.translationParams || {});
+    await createNotification(source ? message + '\n' + source : message);
   } catch (failure) { logWarn('Failed to notify processing result', failure); }
 }
 
@@ -82,6 +84,13 @@ export function markProcessingRequestStarted(runId) {
   if (runId === processingRunId && processingState.isProcessing && !processingController.signal.aborted) {
     scheduleProcessingDeadline(runId);
   }
+}
+
+/** Pause only the current job while Chrome is waiting for a download destination. */
+export function pauseProcessingDeadline(runId) {
+  if (runId !== processingRunId || !processingState.isProcessing) return;
+  clearProcessingDeadline();
+  processingState.inactivityDeadlineAt = null;
 }
 
 function clearProcessingDeadline() {
@@ -624,7 +633,7 @@ export function isCancelled(runId) {
  * @param {string} [expectedRunId] - Operation selected by the caller
  * @returns {Promise<import('./processing-messages.js').ProcessingCancellation>}
  */
-export async function cancelProcessing(stopKeepAlive, expectedRunId) {
+export async function cancelProcessing(stopKeepAlive = deadlineStopKeepAlive, expectedRunId = undefined) {
   if (expectedRunId !== undefined && expectedRunId !== processingRunId) return { success: true };
   if (processingState.isProcessing || startingRunId !== null) {
     stopOwnedRequests();
@@ -649,7 +658,8 @@ export async function cancelProcessing(stopKeepAlive, expectedRunId) {
       error: null,
       startTime: null,
       currentStage: null,
-      completedStages: []
+      completedStages: [],
+      ...readRunSource(processingState)
     };
     // Queue removal before any housekeeping can wait, without blocking the cancellation reply.
     removeStoredProcessingState(cancellationId).catch(error => {
@@ -844,6 +854,7 @@ export function restoreStateFromStorage() {
                 currentStage: savedState.currentStage || null,
                 completedStages: Array.isArray(savedState.completedStages) ? savedState.completedStages : [],
                 outputFormat,
+                ...readRunSource(savedState),
                 ...(resumablePdf ? {
                   pdfPrintTabId: savedState.pdfPrintTabId,
                   pdfPrintJobId: savedState.pdfPrintJobId,
@@ -857,6 +868,8 @@ export function restoreStateFromStorage() {
                 scheduleProcessingDeadline(processingRunId, savedDeadline);
               }
               await saveToStorageWithRetry({ processingState: { ...processingState, lastUpdate: Date.now() } }, 3, processingRunId);
+              // The saved reason survives only until the next worker restart, so it cannot wait for the popup.
+              if (!resumablePdf) await notifyTerminal({ translationKey: statusTranslationKey }, processingRunId);
             }
           } else {
             await removeStoredProcessingState(restorationRunId);

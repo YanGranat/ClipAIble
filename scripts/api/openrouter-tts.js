@@ -82,7 +82,7 @@ export async function textToSpeech(text, apiKey, options = {}) {
       } catch {
         throw invalid('errorTtsInvalidAudio');
       }
-    }, { signal: options.signal, checkCancelled: check });
+    }, { ...CONFIG.SPEECH_RETRY, signal: options.signal, checkCancelled: check });
   } catch (error) {
     options.signal?.throwIfAborted();
     await check();

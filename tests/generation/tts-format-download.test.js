@@ -29,6 +29,22 @@ const id3v2 = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0];
 const mp3Frame = new Uint8Array(417);
 mp3Frame.set([0xff, 0xfb, 0x90, 0xc4]); // MPEG-1 Layer III, 44.1 kHz, 128 kbps, mono
 
+it.each([
+  [undefined, 'mp3_44100_128'],
+  ['mp3_44100_192', 'mp3_44100_192']
+])('uses the ElevenLabs default or saved output format %s throughout quick save', async (saved, expected) => {
+  const settings = { extraction_mode: 'automatic', audio_provider: 'elevenlabs', elevenlabs_api_key: 'synthetic-tts-key',
+    elevenlabs_model: 'eleven_v4_turbo', elevenlabs_format: saved, openai_api_key: 'synthetic-prep-key' };
+  const data = await prepareQuickSaveData(settings, 'audio', 1, '<main>Article.</main>', 'https://example.com/article', 'Article');
+  expect(data.elevenlabsFormat).toBe(expected);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3Frame.slice())));
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:synthetic-audio');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  await DocumentGeneratorFactory.generate('audio', data, { content: [{ type: 'paragraph', text: 'Article.' }], title: 'Article' }, undefined);
+  expect(new URL(fetch.mock.calls[0][0]).searchParams.get('output_format')).toBe(expected);
+  expect(JSON.parse(fetch.mock.calls[0][1].body).model_id).toBe('eleven_v4_turbo');
+});
+
 it.each([['pcm_24000', 'wav', 'audio/wav'], ['ulaw_8000', 'wav', 'audio/wav'], ['mp3_44100_128', 'mp3', 'audio/mpeg']])('downloads requested %s using the actual file format and MIME type', async (format, extension, mimeType) => {
   const bytes = format === 'ulaw_8000' ? [0xff, 0x80] : format.startsWith('pcm_') ? [1, 0, 2, 0] : [...id3v2, ...mp3Frame];
   vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes))));

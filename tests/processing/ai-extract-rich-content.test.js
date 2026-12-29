@@ -72,7 +72,7 @@ describe('HTML extraction response boundary', () => {
     mocks.split.mockReturnValue(count === 1 ? ['first'] : ['first', 'last']);
     mocks.ai.mockResolvedValueOnce(first);
     if (count === 2) mocks.ai.mockResolvedValueOnce({ content: [{ type: 'paragraph', text: link }, { type: 'paragraph', text: 'A final <em>observation</em>.' }] });
-    const data = { html: '<article>Source content.</article>', url: 'https://example.org/article', apiKey: 'synthetic-key', model: 'custom/text-engine', provider: 'deepseek' };
+    const data = { html: '<article>Source content.<img src="/figure.png"></article>', url: 'https://example.org/article', apiKey: 'synthetic-key', model: 'custom/text-engine', provider: 'deepseek' };
     const result = await processWithExtractMode(data);
     expect(result).toMatchObject({ title: first.title, author: first.author, publishDate: first.publishDate, detectedLanguage: 'en' });
     expect(result.content[0]).toMatchObject({ text: 'Measurements', html: '<em>Measurements</em>', level: 2 });

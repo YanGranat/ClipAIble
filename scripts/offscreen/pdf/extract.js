@@ -14,12 +14,16 @@ import { processContent } from './core/content-processor.js';
 import { analyzePdfMetrics } from './analyzers/metrics.js';
 import { analyzeGaps } from './analyzers/gap-analyzer.js';
 import { findRunningMargins } from './analyzers/running-margins.js';
+import { findDocumentGutters } from './analyzers/reading-regions.js';
+import { readVocabulary } from './utils/text-join.js';
 
 async function analyzeDocumentText(pdf, numPages, requestOptions) {
   const lines = await collectAllLinesForGapAnalysis(pdf, numPages, requestOptions);
   const metrics = analyzePdfMetrics(lines.flatMap(line => line.items || []), numPages);
   metrics.runningMargins = findRunningMargins(lines, numPages, metrics.baseFontSize);
   metrics.gapAnalysis = analyzeGaps(lines);
+  metrics.gutters = findDocumentGutters(lines, metrics.baseFontSize);
+  metrics.vocabulary = readVocabulary(lines);
   return { metrics, hasText: lines.length > 0 };
 }
 

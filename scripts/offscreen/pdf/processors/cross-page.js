@@ -1,5 +1,5 @@
-import { joinPdfText } from '../utils/text-join.js';
 // @ts-check
+import { joinPdfText } from '../utils/text-join.js';
 // Cross-page processor - handles merging elements across pages
 // Uses unified continuation detection logic with type-specific handling
 // Supports: paragraphs, headings, lists
@@ -14,9 +14,8 @@ import {
   PAGE_BREAK_CONTEXT
 } from '../constants.js';
 import {
-  SENTENCE_END_PATTERN,
-  CAPITAL_START_PATTERN,
   FIGURE_CAPTION_PATTERN,
+  TABLE_CAPTION_PATTERN,
   LIST_ITEM_PATTERNS
 } from '../utils/regex-patterns.js';
 import { analyzePageBreakContext } from '../utils/page-break-context.js';
@@ -37,7 +36,7 @@ export function shouldMergeParagraphs(prevPara, currentPara, metrics = {}) {
   const currentText = currentPara.text || '';
   
   if (!prevText || !currentText) return false;
-  if (FIGURE_CAPTION_PATTERN.test(prevText.trim()) || FIGURE_CAPTION_PATTERN.test(currentText.trim())) return false;
+  if ([prevText, currentText].some(text => FIGURE_CAPTION_PATTERN.test(text.trim()) || TABLE_CAPTION_PATTERN.test(text.trim()))) return false;
   
   const prevPage = prevPara.endPageNum || prevPara.pageNum;
   const prevColumn = prevPara.endColumnIndex ?? prevPara.columnIndex;
@@ -121,86 +120,6 @@ export function shouldMergeParagraphs(prevPara, currentPara, metrics = {}) {
   };
   
   return shouldContinueBlock(currentBlock, nextLine, metrics, true);
-}
-
-/**
- * Split a paragraph block if it contains multiple paragraphs
- * Checks if block starts with continuation but contains sentence end followed by capital letter
- * 
- * @param {{text?: string, pageNum?: number, columnIndex?: number, gapAfter?: number, lines?: Array<any>, [key: string]: any}} para - Paragraph element
- * @returns {Array<Object>} Array of split paragraphs (or single paragraph if no split needed)
- */
-function splitMergedParagraph(para) {
-  if (!para || !para.text || typeof para.text !== 'string') {
-    log(`[PDF v3] splitMergedParagraph: Invalid para - no split, para=${para ? 'exists' : 'null'}`);
-    return [para];
-  }
-  
-  const text = para.text.trim();
-  if (!text) {
-    log(`[PDF v3] splitMergedParagraph: Empty text - no split`);
-    return [para];
-  }
-  
-  log(`[PDF v3] splitMergedParagraph: Analyzing paragraph - page=${para.pageNum}, column=${para.columnIndex}, textLength=${text.length}, text="${text.substring(0, 200)}${text.length > 200 ? '...' : ''}"`);
-  
-  // Check if text starts with lowercase (continuation) but contains sentence end
-  const startsWithLowercase = /^\p{Ll}/u.test(text);
-  if (!startsWithLowercase) {
-    // Not a continuation, no need to split
-    log(`[PDF v3] splitMergedParagraph: Does not start with lowercase - no split`);
-    return [para];
-  }
-  
-  log(`[PDF v3] splitMergedParagraph: Starts with lowercase - searching for sentence boundaries`);
-  
-  // Find sentence boundaries: look for sentence end (. ! ?) followed by space and capital letter
-  // Pattern: sentence end, optional spaces, capital letter
-  const sentenceBoundaryPattern = /([.!?])\s+(\p{Lu})/gu;
-  let match;
-  let lastIndex = 0;
-  let splitIndex = -1;
-  
-  while ((match = sentenceBoundaryPattern.exec(text)) !== null) {
-    const boundaryIndex = match.index;
-    const afterBoundary = text.substring(boundaryIndex + match[0].length);
-    
-    log(`[PDF v3] splitMergedParagraph: Found potential boundary at index=${boundaryIndex}, afterBoundary="${afterBoundary.substring(0, 50)}", afterBoundaryLength=${afterBoundary.length}`);
-    
-    // Check if the text after boundary starts with capital and is substantial (not just one word)
-    // This helps avoid splitting on abbreviations or numbers
-    if (afterBoundary.length > PAGE_BREAK_CONTEXT.SPLIT_BOUNDARY_MIN_LENGTH && CAPITAL_START_PATTERN.test(afterBoundary)) {
-      // Found a likely paragraph boundary
-      splitIndex = boundaryIndex + match[1].length + 1; // Position after sentence end and space
-      log(`[PDF v3] splitMergedParagraph: Valid boundary found - splitIndex=${splitIndex}, boundaryChar="${match[1]}"`);
-      break;
-    } else {
-      log(`[PDF v3] splitMergedParagraph: Boundary rejected - afterBoundaryLength=${afterBoundary.length}, minLength=${PAGE_BREAK_CONTEXT.SPLIT_BOUNDARY_MIN_LENGTH}, startsWithCapital=${CAPITAL_START_PATTERN.test(afterBoundary)}`);
-    }
-  }
-  
-  if (splitIndex > 0 && splitIndex < text.length) {
-    // Split the paragraph
-    const continuationPart = {
-      ...para,
-      text: text.substring(0, splitIndex).trim()
-    };
-    
-    const newParagraphPart = {
-      ...para,
-      text: text.substring(splitIndex).trim()
-    };
-    
-    const contPartFullText = continuationPart.text ? continuationPart.text.substring(0, 200) : 'NO TEXT';
-    const newParaPartFullText = newParagraphPart.text ? newParagraphPart.text.substring(0, 200) : 'NO TEXT';
-    log(`[PDF v3] splitMergedParagraph: SPLIT paragraph - splitIndex=${splitIndex}, continuationPart="${contPartFullText}"(${continuationPart.text.length}), newParagraphPart="${newParaPartFullText}"(${newParagraphPart.text.length})`);
-    
-    return [continuationPart, newParagraphPart];
-  }
-  
-  // No split needed
-  log(`[PDF v3] splitMergedParagraph: No valid boundary found - no split, returning original`);
-  return [para];
 }
 
 /**
@@ -416,69 +335,34 @@ function shouldMergeList(prevList, currentList, metrics = {}) {
 
 /**
  * Merge two paragraph elements
- * Handles splitting if current block contains multiple paragraphs
  * 
  * @param {{text?: string, pageNum?: number, columnIndex?: number, lines?: Array<any>, [key: string]: any}} prev - Previous paragraph
  * @param {{text?: string, pageNum?: number, columnIndex?: number, lines?: Array<any>, [key: string]: any}} current - Current paragraph
- * @returns {Object|null} Merged paragraph or null if should not merge
+ * @returns {Object} Merged paragraph
  */
-function mergeParagraphElements(prev, current) {
-  // Before merging, check if current block contains multiple paragraphs
-  // If it starts with continuation but contains new paragraph, split it first
-  const splitCurrent = splitMergedParagraph(current);
-  
-  if (splitCurrent.length > 1) {
-    // Current block was split - merge only the continuation part
-    const continuationPart = splitCurrent[0];
-    // Preserve lines from both elements when merging
-    const mergedLines = [];
-    if (prev.lines && Array.isArray(prev.lines)) {
-      mergedLines.push(...prev.lines);
-    }
-    if (continuationPart.lines && Array.isArray(continuationPart.lines)) {
-      mergedLines.push(...continuationPart.lines);
-    }
-    const mergedPara = {
-      ...prev,
-      text: joinPdfText(prev.text, continuationPart.text),
-      endPageNum: current.pageNum, endColumnIndex: current.columnIndex, gapAfter: current.gapAfter,
-      lines: mergedLines.length > 0 ? mergedLines : prev.lines
-    };
-    
-    const prevFullText = prev.text ? prev.text.substring(0, 200) : 'NO TEXT';
-    const contPartFullText = continuationPart.text ? continuationPart.text.substring(0, 200) : 'NO TEXT';
-    const mergedFullText = mergedPara.text ? mergedPara.text.substring(0, 300) : 'NO TEXT';
-    log(`[PDF v3] mergeCrossPageParagraphs: MERGED paragraphs (with split) - prevPage=${prev.pageNum}, currentPage=${current.pageNum}, prevColumn=${prev.columnIndex}, currentColumn=${current.columnIndex}, prevText="${prevFullText}", continuationPart="${contPartFullText}", mergedText="${mergedFullText}", mergedLength=${mergedPara.text ? mergedPara.text.length : 0}, remainingParts=${splitCurrent.slice(1).length}`);
-    
-    return {
-      merged: mergedPara,
-      remaining: splitCurrent.slice(1)
-    };
-  } else {
-    // No split needed, merge normally
-    // Preserve lines from both elements when merging
-    const mergedLines = [];
-    if (prev.lines && Array.isArray(prev.lines)) {
-      mergedLines.push(...prev.lines);
-    }
-    if (current.lines && Array.isArray(current.lines)) {
-      mergedLines.push(...current.lines);
-    }
-    const mergedPara = {
-      ...prev,
-      text: joinPdfText(prev.text, current.text),
-      endPageNum: current.pageNum, endColumnIndex: current.columnIndex, gapAfter: current.gapAfter,
-      lines: mergedLines.length > 0 ? mergedLines : prev.lines
-    };
-    
-    // Log full merge details
-    const prevFullText = prev.text ? prev.text.substring(0, 200) : 'NO TEXT';
-    const currentFullText = current.text ? current.text.substring(0, 200) : 'NO TEXT';
-    const mergedFullText = mergedPara.text ? mergedPara.text.substring(0, 300) : 'NO TEXT';
-    log(`[PDF v3] mergeCrossPageParagraphs: MERGED paragraphs - prevPage=${prev.pageNum}, currentPage=${current.pageNum}, prevColumn=${prev.columnIndex}, currentColumn=${current.columnIndex}, prevText="${prevFullText}", currentText="${currentFullText}", mergedText="${mergedFullText}", mergedLength=${mergedPara.text ? mergedPara.text.length : 0}`);
-    
-    return { merged: mergedPara, remaining: [] };
+function mergeParagraphElements(prev, current, vocabulary) {
+  // Preserve lines from both elements when merging
+  const mergedLines = [];
+  if (prev.lines && Array.isArray(prev.lines)) {
+    mergedLines.push(...prev.lines);
   }
+  if (current.lines && Array.isArray(current.lines)) {
+    mergedLines.push(...current.lines);
+  }
+  const mergedPara = {
+    ...prev,
+    text: joinPdfText(prev.text, current.text, vocabulary),
+    endPageNum: current.pageNum, endColumnIndex: current.columnIndex, gapAfter: current.gapAfter,
+    lines: mergedLines.length > 0 ? mergedLines : prev.lines
+  };
+
+  // Log full merge details
+  const prevFullText = prev.text ? prev.text.substring(0, 200) : 'NO TEXT';
+  const currentFullText = current.text ? current.text.substring(0, 200) : 'NO TEXT';
+  const mergedFullText = mergedPara.text ? mergedPara.text.substring(0, 300) : 'NO TEXT';
+  log(`[PDF v3] mergeCrossPageParagraphs: MERGED paragraphs - prevPage=${prev.pageNum}, currentPage=${current.pageNum}, prevColumn=${prev.columnIndex}, currentColumn=${current.columnIndex}, prevText="${prevFullText}", currentText="${currentFullText}", mergedText="${mergedFullText}", mergedLength=${mergedPara.text ? mergedPara.text.length : 0}`);
+
+  return mergedPara;
 }
 
 /**
@@ -488,7 +372,7 @@ function mergeParagraphElements(prev, current) {
  * @param {{text?: string, pageNum?: number, columnIndex?: number, [key: string]: any}} current - Current heading
  * @returns {Object} Merged heading
  */
-function mergeHeadingElements(prev, current) {
+function mergeHeadingElements(prev, current, vocabulary) {
   // Preserve lines from both elements when merging
   const mergedLines = [];
   if (prev.lines && Array.isArray(prev.lines)) {
@@ -499,7 +383,7 @@ function mergeHeadingElements(prev, current) {
   }
   const mergedHeading = {
     ...prev,
-    text: joinPdfText(prev.text, current.text),
+    text: joinPdfText(prev.text, current.text, vocabulary),
       endPageNum: current.pageNum, endColumnIndex: current.columnIndex, gapAfter: current.gapAfter,
     lines: mergedLines.length > 0 ? mergedLines : prev.lines
   };
@@ -520,7 +404,7 @@ function mergeHeadingElements(prev, current) {
  * @param {{text?: string, pageNum?: number, columnIndex?: number, items?: Array<any>, minY?: number, maxY?: number, [key: string]: any}} current - Current list item or list element
  * @returns {Object} Merged list element
  */
-function mergeListElements(prev, current) {
+function mergeListElements(prev, current, vocabulary) {
   // If both are grouped lists (have items array), merge items
   if (prev.items && Array.isArray(prev.items) && 
       current.items && Array.isArray(current.items)) {
@@ -557,7 +441,7 @@ function mergeListElements(prev, current) {
   }
   const mergedList = {
     ...prev,
-    text: joinPdfText(prev.text, current.text),
+    text: joinPdfText(prev.text, current.text, vocabulary),
       endPageNum: current.pageNum, endColumnIndex: current.columnIndex, gapAfter: current.gapAfter,
     lines: mergedLines.length > 0 ? mergedLines : prev.lines
   };
@@ -610,20 +494,15 @@ export function mergeCrossPageParagraphs(allElements, metrics = {}) {
       if (shouldMerge) {
         // Type-specific merging logic
         if (prev.type === 'paragraph' && current.type === 'paragraph') {
-          const mergeResult = mergeParagraphElements(prev, current);
-          if (mergeResult) {
-            merged[merged.length - 1] = mergeResult.merged;
-            // Add remaining parts as separate paragraphs
-            merged.push(...mergeResult.remaining);
-            i++;
-            continue;
-          }
+          merged[merged.length - 1] = mergeParagraphElements(prev, current, metrics.vocabulary);
+          i++;
+          continue;
         } else if (prev.type === 'heading' && current.type === 'heading') {
-          merged[merged.length - 1] = mergeHeadingElements(prev, current);
+          merged[merged.length - 1] = mergeHeadingElements(prev, current, metrics.vocabulary);
           i++;
           continue;
         } else if (prev.type === 'list' && current.type === 'list') {
-          merged[merged.length - 1] = mergeListElements(prev, current);
+          merged[merged.length - 1] = mergeListElements(prev, current, metrics.vocabulary);
           i++;
           continue;
         }

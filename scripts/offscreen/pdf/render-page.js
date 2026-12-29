@@ -1,16 +1,17 @@
 // @ts-check
+import { readPaintedObjects } from './painted-objects.js';
 import { CONFIG } from '../../utils/config.js';
 import { createPdfError } from '../../utils/pdf-errors.js';
 import { getPdfRenderViewport } from './render-viewport.js';
 import { loadPdfJs } from './utils/pdf-loader.js';
 
 /** Read visible bounds before encoding without keeping a full second pixel buffer. */
-function findVisibleBounds(context, width, height) {
+function findVisibleBounds(context, width, height, x0 = 0, y0 = 0) {
   const rows = Math.max(1, Math.floor(65536 / width));
   let left = width, top = height, right = -1, bottom = -1;
   for (let y = 0; y < height; y += rows) {
     const count = Math.min(rows, height - y);
-    const { data } = context.getImageData(0, y, width, count);
+    const { data } = context.getImageData(x0, y0 + y, width, count);
     for (let row = 0; row < count; row++) {
       for (let x = 0; x < width; x++) {
         const i = (row * width + x) * 4;
@@ -25,16 +26,33 @@ function findVisibleBounds(context, width, height) {
   return right < 0 ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 }
 
-function containsIsolatedInk(context, x, y, width, height) {
+function containsIsolatedInk(context, x, y, width, height, openBottom = false) {
   const { data } = context.getImageData(x, y, width, height);
   let ink = false;
   for (let index = 0; index < data.length; index += 4) {
     if (data[index] >= 245 && data[index + 1] >= 245 && data[index + 2] >= 245) continue;
     const pixel = index / 4, column = pixel % width;
-    if (pixel < width || pixel >= (height - 1) * width || column === 0 || column === width - 1) return false;
+    if (pixel < width || (!openBottom && pixel >= (height - 1) * width) || column === 0 || column === width - 1) return false;
     ink = true;
   }
   return ink;
+}
+
+/** A figure is painted with pictures or drawn paths. Text alone stays text. */
+async function getFigureObjects(page, viewport) {
+  const { OPS, AnnotationMode } = await loadPdfJs();
+  const operators = await page.getOperatorList({ intent: 'print', annotationMode: AnnotationMode.DISABLE });
+  return readPaintedObjects(operators, OPS, viewport.transform);
+}
+
+function holdsPaintedFigure(objects, region) {
+  let area = 0, paths = 0;
+  for (const { kind, left, right, top, bottom } of objects) {
+    if (left < region.x - 2 || right > region.x + region.width + 2 || top < region.y - 2 || bottom > region.y + region.height + 2) continue;
+    if (kind === 'path') paths++;
+    else area += (right - left) * (bottom - top);
+  }
+  return paths >= 8 || area >= region.width * region.height * 0.05;
 }
 
 /** @param {HTMLCanvasElement} canvas @param {ReturnType<typeof import('./render-operations.js').startPdfRender>} operation */
@@ -79,7 +97,7 @@ export async function renderPdfEquationRegions(page, pageNum, operation, equatio
  * @param {Object} options
  * @param {boolean} [options.trimBlankMargins]
  * @param {(viewport: any, width: number, height: number) => Promise<any>} [options.selectRegion]
- * @param {Array<{left: number, right: number, top: number, bottom: number}>} [options.equationRegions] - known regions at page scale 1
+ * @param {Array<{left: number, right: number, top: number, bottom: number, figure?: boolean, lowest?: number}>} [options.equationRegions] - known regions at page scale 1
  * @param {string} [options.mimeType]
  * @param {number} [options.rotation] - coordinate frame used to measure the region
  */
@@ -112,16 +130,29 @@ async function renderPdfPageImpl(page, pageNum, scale, operation, {
     operation.check();
     if (equationRegions) {
       const output = [];
+      const objects = equationRegions.some(region => region.figure) ? await getFigureObjects(page, viewport) : [];
+      operation.check();
       for (const region of equationRegions) {
         const x = Math.max(0, Math.ceil(region.left * viewport.scale));
         const y = Math.max(0, Math.ceil(region.top * viewport.scale));
         const w = Math.min(width, Math.floor(region.right * viewport.scale)) - x;
-        const h = Math.min(height, Math.floor(region.bottom * viewport.scale)) - y;
-        if (w < 3 || h < 3 || !containsIsolatedInk(context, x, y, w, h)) {
+        let h = Math.min(height, Math.floor(region.bottom * viewport.scale)) - y;
+        const lowest = region.figure ? Math.min(height, Math.floor(region.lowest * viewport.scale)) - y : h;
+        while (h < lowest && w >= 3 && h >= 3 && !containsIsolatedInk(context, x, y, w, h)) h++;
+        if (w < 3 || h < 3 || !containsIsolatedInk(context, x, y, w, h, region.figure && region.lowest > region.bottom) ||
+            (region.figure && !holdsPaintedFigure(objects, { x, y, width: w, height: h }))) {
           output.push(null);
           continue;
         }
-        cropped = cropCanvas(canvas, x, y, w, h);
+        const ink = region.figure && findVisibleBounds(context, w, h, x, y);
+        if (ink) {
+          // Padding must stay inside the verified region, clear of the caption and neighbouring lane.
+          const left = Math.max(0, ink.x - 4), top = Math.max(0, ink.y - 4);
+          const right = Math.min(w, ink.x + ink.width + 4), bottom = Math.min(h, ink.y + ink.height + 4);
+          cropped = cropCanvas(canvas, x + left, y + top, right - left, bottom - top);
+        } else {
+          cropped = cropCanvas(canvas, x, y, w, h);
+        }
         output.push(await encodePdfCanvas(cropped, operation, 'image/png'));
         cropped.width = cropped.height = 0;
         cropped = undefined;

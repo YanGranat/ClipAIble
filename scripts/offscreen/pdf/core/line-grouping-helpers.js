@@ -194,7 +194,7 @@ export function createLineFromSubCluster(subCluster, xTolerance, lineIndex = 0) 
   let maxFontSize = 0;
   
   for (const item of subCluster) {
-    const itemY = item.y || 0;
+    const itemY = item.baseline ?? (item.y || 0);
     const itemHeight = item.height || item.fontSize || 0;
     
     if (itemY < topY) topY = itemY;

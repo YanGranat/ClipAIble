@@ -10,6 +10,8 @@ import { startKeyThesesGeneration } from './key-theses.js';
 import { detectPdfPage, getOriginalPdfUrl } from '../utils/pdf.js';
 import { processPdfDocument } from '../processing/pdf.js';
 import { getModelProvider } from '../utils/model-catalog.js';
+import { checkVideoSource, detectVideoPlatform } from '../utils/video.js';
+import { extractYouTubeSubtitles } from '../extraction/video-subtitles.js';
 
 function responseOnce(sendResponse) {
   let sent = false;
@@ -26,6 +28,23 @@ function runGeneration(start, data, startKeepAlive, stopKeepAlive, respond) {
     logError('Independent generation failed', error);
     respond({ error: error?.userMessage || error?.message || 'Generation failed', ...getErrorTranslation(error) });
   });
+}
+
+/** @param {number} tabId @param {import('../utils/video.js').VideoSource} video @param {string} title */
+async function readVideoCaptions(tabId, video, title) {
+  const checkCurrentVideo = async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) throw Object.assign(new Error('The video tab was closed.'), { translationKey: 'errorTabClosedDuringProcessing' });
+    checkVideoSource(video, tab.url);
+  };
+  await checkCurrentVideo();
+  const extracted = await extractYouTubeSubtitles(tabId).catch(error => {
+    throw error?.translationKey ? error : Object.assign(new Error('No subtitles found.', { cause: error }), { translationKey: 'errorNoSubtitles' });
+  });
+  await checkCurrentVideo();
+  if (!extracted?.subtitles?.length) throw Object.assign(new Error('No subtitles found.'), { translationKey: 'errorNoSubtitles' });
+  return { title: extracted.metadata?.title || title,
+    content: extracted.subtitles.map(({ text }) => /** @type {import('../types.js').ContentItem} */ ({ type: 'paragraph', text })) };
 }
 
 export function handleExtractContentOnly(request, sender, sendResponse, processWithSelectorMode,
@@ -45,7 +64,9 @@ export function handleExtractContentOnly(request, sender, sendResponse, processW
   }
   const hasLiveSource = mode === 'automatic' && Number.isInteger(tabId) && tabId > 0 &&
     Number.isSafeInteger(sourceHtmlLength) && sourceHtmlLength > 0;
-  if (!url || !apiKey || !model || (!isPdf && !html && !hasLiveSource)) {
+  const video = detectVideoPlatform(url);
+  const hasCaptions = video?.platform === 'youtube' && Number.isInteger(tabId) && tabId > 0;
+  if (!url || !apiKey || !model || (!isPdf && !html && !hasLiveSource && !hasCaptions)) {
     respond({ error: 'Missing required parameters' });
     return true;
   }
@@ -81,7 +102,9 @@ export function handleExtractContentOnly(request, sender, sendResponse, processW
         useCache, tabId, outputFormat: 'markdown', generateAbstract: false, generateToc: false
       };
       let result;
-      if (isPdf) {
+      if (hasCaptions) {
+        result = await readVideoCaptions(tabId, video, title);
+      } else if (isPdf) {
         const pdfUrl = pdfInfo.originalUrl || (tabId ? await getOriginalPdfUrl(tabId) : null) || url;
         checkExtraction();
         result = await processPdfDocument(processingData, pdfUrl);

@@ -93,6 +93,7 @@ describe('OpenAI model request compatibility', () => {
   it.each([
     ['gpt-6.2-sol-low', 'gpt-6.2-sol', 'low'],
     ['gpt-6.2-astra-high', 'gpt-6.2-astra', 'high'],
+    ['gpt-6.3-astra-xhigh', 'gpt-6.3-astra', 'xhigh'],
     ['gpt-6.1-sol-low', 'gpt-6.1-sol', 'low'],
     ['gpt-6-astra-high', 'gpt-6-astra', 'high'],
     ['gpt-6.1-terra-high', 'gpt-6.1-terra', 'high'],

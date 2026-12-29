@@ -10,7 +10,7 @@ import { checkResponseOwner, createProviderResponseError, parseStructuredProvide
 import { assertRasterDecodes, createImageTranslationPrompt, parseBase64Image, readRasterBase64 } from './image-data.js';
 import { callWithRetry } from '../utils/retry.js';
 import { decryptApiKey } from '../utils/encryption.js';
-import { GEMINI_IMAGE_MODEL, getDefaultModel, getModelMetadata } from '../utils/model-catalog.js';
+import { GEMINI_IMAGE_MODEL, getDefaultModel, getModelMetadata, getRequestReasoningEffort } from '../utils/model-catalog.js';
 import { isGeminiImageModel } from './image-translation-catalog.js';
 
 export function getGeminiModelName(model) {
@@ -22,17 +22,19 @@ export function getGeminiModelName(model) {
  * Preserve JSON/output settings while applying the model's supported reasoning configuration.
  * @param {string} model
  * @param {{thinkingConfig?: {thinkingBudget?: number, thinkingLevel?: string}, temperature?: number, topP?: number, topK?: number, [key: string]: unknown}} [generationConfig]
+ * @param {import('../types.js').ModelRequestOptions} [options]
  */
-export function getGeminiGenerationConfig(model, generationConfig = {}) {
+export function getGeminiGenerationConfig(model, generationConfig = {}, options = {}) {
   const metadata = getModelMetadata('gemini', model || getDefaultModel('gemini'), { strict: true });
   const config = { ...generationConfig };
-  if (metadata?.reasoningEffort) {
+  const effort = getRequestReasoningEffort(metadata, options);
+  if (effort) {
     config.thinkingConfig = { ...config.thinkingConfig };
-    if (metadata.reasoningEffort === 'none') {
+    if (effort === 'none') {
       config.thinkingConfig.thinkingBudget = 0;
       delete config.thinkingConfig.thinkingLevel;
     } else {
-      config.thinkingConfig.thinkingLevel = metadata.reasoningEffort;
+      config.thinkingConfig.thinkingLevel = effort;
       delete config.thinkingConfig.thinkingBudget;
     }
     delete config.temperature;
@@ -80,7 +82,7 @@ export async function callGeminiAPI(systemPrompt, userPrompt, apiKey, model, jso
       responseMimeType: 'application/json'
     };
   }
-  requestBody.generationConfig = getGeminiGenerationConfig(model, requestBody.generationConfig);
+  requestBody.generationConfig = getGeminiGenerationConfig(model, requestBody.generationConfig, requestOptions.modelRequest);
   
   let response;
   
@@ -357,7 +359,7 @@ async function requestGeminiImage(systemPrompt, userPrompt, imageData, apiKey, m
       responseMimeType: 'application/json'
     };
   }
-  requestBody.generationConfig = getGeminiGenerationConfig(model, requestBody.generationConfig);
+  requestBody.generationConfig = getGeminiGenerationConfig(model, requestBody.generationConfig, requestOptions.modelRequest);
   
   let response;
   

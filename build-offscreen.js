@@ -21,6 +21,22 @@ export const OCR_RUNTIME_ASSETS = Object.freeze({
   'TESSERACT-CORE-LICENSE': 'tesseract.js-core/LICENSE'
 });
 
+/**
+ * Remove the library's CDN defaults for executable code and language data. ClipAIble always passes
+ * packaged paths, and the store reviews the compiled files for remotely hosted code.
+ * @param {string} source
+ */
+export function packageOcrWorker(source) {
+  const defaults = [/"https:\/\/cdn\.jsdelivr\.net\/npm\/tesseract\.js-core@v"\.concat\(\w+\.substring\(1\)\)/g,
+    /"https:\/\/cdn\.jsdelivr\.net\/npm\/@tesseract\.js-data\/"\.concat\(\w+,\w+\?"\/4\.0\.0_best_int":"\/4\.0\.0"\)/g];
+  for (const pattern of defaults) {
+    if ((source.match(pattern) || []).length !== 1) throw new Error('Unsupported Tesseract worker: remote default path');
+    source = source.replace(pattern, '""');
+  }
+  if (/https?:\/\/cdn\./.test(source)) throw new Error('Unsupported Tesseract worker: unexpected remote path');
+  return '/*! Modified for ClipAIble: remote default paths for the core and language data were removed. */\n' + source;
+}
+
 async function build() {
   try {
     console.log('🔨 Building offscreen bundle...');
@@ -89,7 +105,9 @@ async function build() {
     const ocrDir = path.join(outdir, 'ocr');
     await fs.mkdir(ocrDir, { recursive: true });
     await Promise.all(Object.entries(OCR_RUNTIME_ASSETS).map(([target, source]) =>
-      fs.copyFile(require.resolve(source), path.join(ocrDir, target))
+      target === 'worker.min.js'
+        ? fs.readFile(require.resolve(source), 'utf8').then(text => fs.writeFile(path.join(ocrDir, target), packageOcrWorker(text)))
+        : fs.copyFile(require.resolve(source), path.join(ocrDir, target))
     ));
     
     console.log('✅ Offscreen bundle created successfully!');

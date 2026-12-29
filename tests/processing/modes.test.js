@@ -654,7 +654,7 @@ describe('processing/modes', () => {
           title: 'Title',
           tabId: 1
         })
-      ).rejects.toThrow('Tab closed during processing');
+      ).rejects.toMatchObject({ message: 'Tab closed during processing', translationKey: 'errorTabClosedDuringProcessing' });
     });
 
     it.each([0, 16 * 1024 * 1024])('bounds extraction time for an omitted snapshot of %s characters', async sourceHtmlLength => {
@@ -841,7 +841,7 @@ describe('processing/modes', () => {
           'https://example.com',
           vi.fn()
         )
-      ).rejects.toThrow('Tab closed during processing');
+      ).rejects.toMatchObject({ message: 'Tab closed during processing', translationKey: 'errorTabClosedDuringProcessing' });
     });
 
     it('should handle script execution error', async () => {
@@ -897,7 +897,7 @@ describe('processing/modes', () => {
         { articleContainer: '.article' },
         'https://example.com',
         vi.fn()
-      )).rejects.toThrow('page changed');
+      )).rejects.toMatchObject({ translationKey: 'errorSourcePageChanged' });
       expect(global.chrome.scripting.executeScript).not.toHaveBeenCalled();
     });
 
@@ -908,7 +908,7 @@ describe('processing/modes', () => {
         { articleContainer: '.article' },
         'https://example.com/#/original-report',
         vi.fn()
-      )).rejects.toThrow('page changed');
+      )).rejects.toMatchObject({ translationKey: 'errorSourcePageChanged' });
       expect(global.chrome.scripting.executeScript).not.toHaveBeenCalled();
     });
   });

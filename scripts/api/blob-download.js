@@ -1,7 +1,7 @@
 // @ts-check
 import { setupOffscreenDocument } from './offscreen-document.js';
 import { putDownload, removeDownload, pruneExpiredDownloads } from './download-storage.js';
-import { getProcessingSignal } from '../state/processing.js';
+import { cancelProcessing, getProcessingSignal, markProcessingRequestStarted, pauseProcessingDeadline } from '../state/processing.js';
 import { CONFIG } from '../utils/config.js';
 import { logWarn } from '../utils/logging.js';
 import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
@@ -23,6 +23,7 @@ export async function downloadBlob(blob, filename, processingRunId) {
   let downloadId;
   let listener;
   let timer;
+  let renewUrl;
   let rejectPending;
   const abort = () => rejectPending?.(signal.reason || new DOMException('Cancelled', 'AbortError'));
   const cancelled = new Promise((_, reject) => { rejectPending = reject; });
@@ -45,16 +46,34 @@ export async function downloadBlob(blob, filename, processingRunId) {
         if (!item || item.id !== downloadId) return;
         const state = item.state?.current || item.state;
         if (state === 'complete') resolve(downloadId);
-        else if (state === 'interrupted') reject(saveFileError('Download interrupted', 'DOWNLOAD_INTERRUPTED'));
+        else if (state === 'interrupted') {
+          if (runId && (item.error?.current || item.error) === 'USER_CANCELED') void cancelProcessing(undefined, runId);
+          reject(saveFileError('Download interrupted', 'DOWNLOAD_INTERRUPTED'));
+        }
       };
       listener = delta => { if (downloadId === undefined) terminal = delta; else inspect(delta); };
       chrome.downloads.onChanged.addListener(listener);
+      if (saveAs) {
+        clearTimeout(timer);
+        pauseProcessingDeadline(runId);
+        // Renew the existing offscreen URL while the picker is open. An abandoned URL still expires.
+        renewUrl = setInterval(() => {
+          void message('CREATE_DOWNLOAD_URL').then(current => {
+            if (current?.url !== response.url) reject(saveFileError('Download URL expired', 'DOWNLOAD_UNAVAILABLE'));
+          }).catch(reject);
+        }, CONFIG.API_TIMEOUT_MS / 2);
+      }
       chrome.downloads.download({ url: response.url, filename, saveAs }).then(async id => {
         downloadId = id;
         if (finished || signal?.aborted) { await chrome.downloads.cancel(id).catch(() => {}); return; }
         inspect(terminal);
         const [item] = await chrome.downloads.search({ id }); inspect(item);
-      }).catch(error => reject(saveFileError(error.message, 'DOWNLOAD_FAILED')));
+      }).catch(error => {
+        if (runId && /^(?:USER_CANCELED|Download canceled by the user[.]?)$/i.test(error.message)) {
+          void cancelProcessing(undefined, runId);
+        }
+        reject(saveFileError(error.message, 'DOWNLOAD_FAILED'));
+      });
     });
   })();
   signal?.addEventListener('abort', abort, { once: true });
@@ -63,6 +82,10 @@ export async function downloadBlob(blob, filename, processingRunId) {
   try { const result = await Promise.race([work, cancelled]); successful = true; return result; }
   finally {
     finished = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+    if (renewUrl !== undefined) {
+      clearInterval(renewUrl);
+      markProcessingRequestStarted(runId);
+    }
     if (listener) chrome.downloads.onChanged.removeListener(listener);
     if (downloadId !== undefined && !successful) await chrome.downloads.cancel(downloadId).catch(() => {});
     await message('RELEASE_DOWNLOAD_URL').catch(error => logWarn('Download URL cleanup failed', { error: error.message }));

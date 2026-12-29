@@ -21,7 +21,7 @@ import { initializeDOMElements, initializeModules, finalizeInitialization } from
 import { STORAGE_KEYS, DEFAULT_STYLES, STYLE_PRESETS, ELEMENT_IDS } from './constants.js';
 import { getElement, setElementDisplay, setElementGroupDisplay, setDisplayForIds, renderFontSelection } from './utils/dom-helpers.js';
 import { formatTime } from './utils/format-helpers.js';
-import { debouncedSaveSettings } from './utils/settings-helpers.js';
+import { debouncedSaveSettings, SETTINGS_SAVE_FAILED } from './utils/settings-helpers.js';
 
 import { startTimerDisplay, stopTimerDisplay } from './utils/timer-helpers.js';
 
@@ -117,8 +117,8 @@ function setElementDisplayLocal(key, displayValue) {
   return setElementDisplay(key, displayValue, elements);
 }
 
-function setElementGroupDisplayLocal(key, displayValue) {
-  return setElementGroupDisplay(key, displayValue, elements);
+function setElementGroupDisplayLocal(key, visible) {
+  return setElementGroupDisplay(key, visible, elements);
 }
 
 // Wrapped functions to pass required parameters
@@ -156,6 +156,9 @@ async function initPopup() {
   try {
     // Initialize DOM elements
     initializeDOMElements(elements);
+    document.addEventListener(SETTINGS_SAVE_FAILED, () => {
+      void t('settingsNotSaved').then(message => showToast(message, 'error', { key: 'settingsNotSaved' }));
+    });
     document.getElementById('openAdvancedSettings')?.addEventListener('click', () => {
       void chrome.runtime.openOptionsPage().catch(() => {
         void t('promptOpenFailed').then(message => showToast(message, 'error', { key: 'promptOpenFailed', params: {} }));

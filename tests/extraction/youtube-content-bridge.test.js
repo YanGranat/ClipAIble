@@ -92,6 +92,16 @@ describe('YouTube content bridge request ownership', () => {
     expect(sent).toEqual([]);
   });
 
+  it('discards page logs and error details even for an active request', () => {
+    register(firstId);
+    dom.window.document.dispatchEvent(new dom.window.CustomEvent('ClipAIbleSubtitleMessage', { detail: {
+      type: 'ClipAIbleYouTubeSubtitles', requestId: firstId, error: 'Private caption error',
+      pageLogs: ['Private player state'], debug: { reason: 'Private metadata' }
+    } }));
+    expect(sent).toEqual([{ type: 'ClipAIbleYouTubeSubtitles', action: 'youtubeSubtitlesResult', requestId: firstId,
+      error: 'Subtitle extraction failed.' }]);
+  });
+
   it('does not expose page-requested network access', () => {
     dom.window.fetch = vi.fn();
     const detail = { type: 'ClipAIbleSubtitleFetchRequest', requestId: firstId, url: 'https://example.org/resource' };
@@ -100,11 +110,12 @@ describe('YouTube content bridge request ownership', () => {
     expect(dom.window.fetch).not.toHaveBeenCalled();
   });
 
-  it('ignores postMessages with a foreign source or origin', () => {
+  it('accepts no subtitle data from window message broadcasts', () => {
     register(firstId);
     const data = { type: 'ClipAIbleYouTubeSubtitles', requestId: firstId, result: { requestId: firstId, subtitles: [{ start: 0, duration: 1, text: 'Sample' }] } };
     dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: dom.window, origin: 'https://example.org' }));
     dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: null, origin: dom.window.location.origin }));
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: dom.window, origin: dom.window.location.origin }));
     expect(sent).toEqual([]);
   });
 
@@ -115,6 +126,7 @@ describe('YouTube content bridge request ownership', () => {
     dispatch(firstId);
     await vi.advanceTimersByTimeAsync(3000);
     expect(dom.window.document.getElementById(`ClipAIblePendingSubtitles-${firstId}`)).not.toBeNull();
+    expect(chrome.runtime.sendMessage.mock.calls.map(([message]) => message.action)).toEqual(['youtubeSubtitlesResult']);
     clear(firstId);
     expect(dom.window.document.querySelector('[data-subtitles]')).toBeNull();
   });

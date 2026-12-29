@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { getExportSelectionIssue } from '../../scripts/processing/export-credentials.js';
+import { preparePopupRequest } from '../../scripts/message-handlers/popup-request.js';
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { initProcessing } from '../../popup/core/processing.js';
-import { getExportSelectionIssue, readExportOptions } from '../../popup/core/export-readiness.js';
+import { readExportOptions } from '../../popup/core/export-readiness.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { tSync } from '../../scripts/locales.js';
 
@@ -36,7 +38,8 @@ beforeEach(() => {
   showToast = vi.fn();
   processing = initProcessing({ elements, t: async key => key, log: noop, logError: noop, logWarn: noop,
     showToast, setStatus: noop, setProgress: noop, stopTimerDisplay: noop,
-    decryptApiKey, getProviderFromModel: () => 'openai',
+    sendRequest: async message => chrome.runtime.sendMessage(await preparePopupRequest(message, decryptApiKey)),
+    getProviderFromModel: () => 'openai',
     startStatePolling: noop, checkProcessingState: async () => {}, stateRefs: {} });
 });
 

@@ -117,3 +117,34 @@ it('bounds a pending image fetch by the operation deadline', async () => {
   expect(await result).toMatchObject({ code: 'IMAGE_TIMEOUT' });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('keeps later images as links when the print document has no room for them', async () => {
+  fetch.mockImplementation(async () => new Response(pngBytes()));
+  const sources = Array.from({ length: 20 }, (_, index) => `https://example.org/${index}.png`);
+  const html = await embedImages(sources.map(src => `<img src="${src}" alt="Photo">`).join('') + '<p>Text</p>',
+    sources.map(src => ({ type: 'image', src, alt: 'Photo' })), null, escapeAttr, { maxEmbeddedChars: png.length * 3 });
+  expect(html.match(/<img /g)).toHaveLength(3);
+  expect(html.match(/<a href="https:\/\/example\.org\/\d+\.png">Photo<\/a>/g)).toHaveLength(17);
+  expect(html.endsWith('<p>Text</p>')).toBe(true);
+  // The remaining batches are not downloaded.
+  expect(fetch).toHaveBeenCalledTimes(8);
+});
+
+it('uses another published rendition when the browser hides a redirect destination', async () => {
+  fetch.mockResolvedValueOnce({ type: 'opaqueredirect' }).mockResolvedValueOnce(new Response(pngBytes()));
+  const source = 'https://example.org/large';
+  const alternative = 'https://example.org/medium';
+  const result = await imageToBase64(source, { imageAlternatives: ['file:///no', alternative] });
+  expect(result).toBe(png);
+  expect(fetch.mock.calls.map(call => call[0])).toEqual([source, alternative]);
+  for (const [, init] of fetch.mock.calls) expect(init).toMatchObject({ redirect: 'manual', credentials: 'omit' });
+});
+
+it('counts each printed occurrence of a repeated image against the string budget', async () => {
+  const src = 'https://example.org/repeated';
+  fetch.mockImplementation(async () => new Response(pngBytes()));
+  const content = [1, 2, 3].map(() => ({ type: 'image', src }));
+  const html = await embedImages(('<img src="' + src + '">').repeat(3), content, null, escapeAttr, { maxEmbeddedChars: png.length });
+  expect(html.match(/<img /g)).toHaveLength(1);
+  expect(html.match(/<a href=/g)).toHaveLength(2);
+});

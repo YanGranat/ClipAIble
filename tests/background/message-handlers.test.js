@@ -52,10 +52,6 @@ vi.mock('../../scripts/message-handlers/processing.js', () => ({
   handlePrintJobFailed: vi.fn(() => true)
 }));
 
-vi.mock('../../scripts/message-handlers/video.js', () => ({
-  handleExtractYouTubeSubtitlesForSummary: vi.fn(() => Promise.resolve(true))
-}));
-
 vi.mock('../../scripts/message-handlers/complex.js', () => ({
   handleExtractContentOnly: vi.fn(() => Promise.resolve(true)),
   handleGenerateSummary: vi.fn(() => Promise.resolve(true)),
@@ -69,7 +65,6 @@ import * as cacheHandlers from '../../scripts/message-handlers/cache.js';
 import * as settingsHandlers from '../../scripts/message-handlers/settings.js';
 import * as processingHandlers from '../../scripts/message-handlers/processing.js';
 import * as complexHandlers from '../../scripts/message-handlers/complex.js';
-import * as videoHandlers from '../../scripts/message-handlers/video.js';
 import { acceptPrivacyDisclosure } from '../../scripts/privacy-consent.js';
 
 describe('background.js message handlers', () => {
@@ -93,7 +88,22 @@ describe('background.js message handlers', () => {
   });
 
   describe('routeMessage', () => {
-    it.each(['clearStats', 'clearSelectorCache', 'cancelProcessing', 'getState', 'exportLogs'])('rejects %s from a content-script sender', action => {
+    it('resolves a popup credential only for its owner and removes the input snapshots before processing', async () => {
+      await acceptPrivacyDisclosure();
+      const respond = vi.fn();
+      const data = {
+        mode: 'selector', outputFormat: 'markdown', provider: 'claude', model: 'example-model',
+        tabId: 8, url: 'https://example.org/article', title: 'Report', html: '', apiKey: '',
+        popupInputs: { apiKey: { value: 'synthetic-key', dataset: { provider: 'claude' } } }
+      };
+      expect(routeMessage({ action: 'processArticle', data }, mockSender, respond, mockDeps)).toBe(true);
+      await vi.waitFor(() => expect(processingHandlers.handleProcessArticle).toHaveBeenCalledOnce());
+      const forwarded = processingHandlers.handleProcessArticle.mock.calls[0][0].data;
+      expect(forwarded).toMatchObject({ provider: 'claude', apiKey: 'synthetic-key', tabId: 8, url: data.url, html: '' });
+      expect(forwarded).not.toHaveProperty('popupInputs');
+    });
+
+    it.each(['clearStats', 'clearSelectorCache', 'cancelProcessing', 'getState', 'exportLogs', 'logError'])('rejects %s from a content-script sender', action => {
       const respond = vi.fn();
       routeMessage({ action }, { id: 'test-extension-id', tab: { id: 1 }, url: 'https://www.youtube.com/watch?v=sample' }, respond, mockDeps);
       expect(respond).toHaveBeenCalledWith(expect.objectContaining({ error: expect.any(String) }));
@@ -255,7 +265,6 @@ describe('background.js message handlers', () => {
     it.each([
       ['processArticle', processingHandlers.handleProcessArticle],
       ['generatePdfDebugger', processingHandlers.handleGeneratePdfDebugger],
-      ['extractYouTubeSubtitlesForSummary', videoHandlers.handleExtractYouTubeSubtitlesForSummary],
       ['extractContentOnly', complexHandlers.handleExtractContentOnly],
       ['generateSummary', complexHandlers.handleGenerateSummary],
       ['generateKeyTheses', complexHandlers.handleGenerateKeyTheses]

@@ -2,8 +2,8 @@
 // Content discovery functions for extraction
 // Finds the main content container using multiple strategies
 
-import { getDocumentFragmentTarget, readArticleMetadataText, safeGetComputedStyle, INTERFACE_REGIONS } from './dom-utils.js';
-import { DOCUMENT_CONTENTS, EDITORIAL_CONTAINERS, isEditorialOwner, isDocumentHeadline, isNewsletterEdition, linkedArticlePreview } from './reading-context.js';
+import { getDocumentFragmentTarget, readArticleMetadataText, safeGetComputedStyle, compareDomOrder, INTERFACE_REGIONS } from './dom-utils.js';
+import { DOCUMENT_CONTENTS, EDITORIAL_CONTAINERS, isEditorialOwner, isDocumentHeadline, isNewsletterEdition, linkedArticlePreview, ownTextLength } from './reading-context.js';
 
 /**
  * Recognize a captioned illustration embedded in an article's prose body.
@@ -109,20 +109,25 @@ export function findSeparatedArticleBody(headline, win) {
   const headlineArticle = headline.closest(articleSelector);
   if (!headlineArticle || headlineArticle.querySelectorAll('p').length > 2) return null;
   const identity = Array.from(headlineArticle.classList).find(name => /^(?:post|article|entry)[-_]\d{3,}$/i.test(name));
-  if (!identity) return null;
+  const proseBlocks = article => Array.from(article.querySelectorAll('p,div')).filter(block =>
+    ownTextLength(block) >= 55 && !isOutsideArticleBody(block, article) &&
+    safeGetComputedStyle(win, block)?.display !== 'none');
+  if (!identity && proseBlocks(headlineArticle).length > 2) return null;
 
-  for (let scope = headlineArticle.parentElement, depth = 0; scope && scope !== win.document.body && depth < 6;
+  // Without a shared record class the headline block must be followed by the only article of the page with prose.
+  const main = headlineArticle.closest('main,[role~="main"]');
+  for (let scope = identity ? headlineArticle.parentElement : main, depth = 0; scope && scope !== win.document.body && depth < (identity ? 6 : 1);
     scope = scope.parentElement, depth++) {
     const candidates = [];
     for (const article of scope.querySelectorAll(articleSelector)) {
-      if (article === headlineArticle || !article.classList.contains(identity) || article.contains(headlineArticle) ||
+      if (article === headlineArticle || article.contains(headlineArticle) ||
           headlineArticle.contains(article) || isOutsideArticleBody(article, scope) || linkedArticlePreview(article)) continue;
-      const prose = Array.from(article.querySelectorAll('p')).filter(paragraph =>
-        paragraph.textContent.trim().length >= 55 && !isOutsideArticleBody(paragraph, article) &&
-        safeGetComputedStyle(win, paragraph)?.display !== 'none');
+      if (identity ? !article.classList.contains(identity)
+        : compareDomOrder(headlineArticle, article) > 0 || article.querySelector('h1')) continue;
+      const prose = proseBlocks(article);
       if (prose.length < 3) continue;
       let proseRoot = prose[0].parentElement;
-      while (!prose.every(paragraph => proseRoot.contains(paragraph))) proseRoot = proseRoot.parentElement;
+      while (!prose.every(block => proseRoot.contains(block))) proseRoot = proseRoot.parentElement;
       candidates.push({ article, proseRoot, headlineArticle });
     }
     if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
@@ -791,5 +796,12 @@ export function findMainContent(win, doc, isExcluded, debugInfo, pushDebugLog) {
     }
   }
   
+  // Manual pages and other bare documents write their text straight into BODY, beside a small navigation table.
+  const ownText = element => (element.textContent || '').trim().length;
+  const bareText = Array.from(doc.body?.children || []).filter(child =>
+    child.matches('p,pre,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,dl') && !isExcluded(child) &&
+    safeGetComputedStyle(win, child)?.display !== 'none').reduce((sum, child) => sum + ownText(child), 0);
+  if (bareText >= 1000 && bareText > (bestCandidate ? ownText(bestCandidate) : 0) * 2) return doc.body;
+
   return bestCandidate && maxScore > 0 ? bestCandidate : null;
 }

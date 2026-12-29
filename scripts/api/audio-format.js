@@ -44,7 +44,7 @@ function isMp3IndexFrame(view, offset, end, version, channels) {
 }
 
 /** Validate complete Layer III frames and return the audio bytes without file metadata. @param {ArrayBuffer} buffer */
-function readMp3(buffer) {
+export function readMp3(buffer) {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   const firstFrame = mp3TagSize(bytes);

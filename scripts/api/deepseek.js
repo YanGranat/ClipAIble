@@ -5,6 +5,7 @@ import {
   postChatCompletion, readChatCompletion, unwrapChatJson
 } from './chat-completions.js';
 import { checkResponseOwner, createProviderResponseError } from './provider-response.js';
+import { fetchProviderEndpoint } from './fetch-buffered-response.js';
 import { createApiError, isApiBoundaryError, isNetworkFailure } from './http-errors.js';
 import { assertCompleteAIResponse } from './response-validation.js';
 import { CONFIG } from '../utils/config.js';
@@ -66,7 +67,7 @@ async function openDeepSeekStream(apiKey, body, options) {
         await checkResponseOwner(options);
         attempt.signal.throwIfAborted();
         options.onRequestStart?.();
-        const response = await fetch(endpoint.url, {
+        const response = await fetchProviderEndpoint(endpoint.url, {
           signal: attempt.signal, method: 'POST', body,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey }
         });

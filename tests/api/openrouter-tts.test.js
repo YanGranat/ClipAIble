@@ -27,6 +27,7 @@ const pcmModels = [
   ['elevenlabs/eleven-v4', 'george', 10000],
   ['microsoft/mai-voice-2.1', 'en-US-Harper:MAI-Voice-2.1', 6000],
   ['x-ai/grok-voice-tts-1.0', 'eve', 15000],
+  ['mistralai/voxtral-mini-tts-3-1', 'voice_3150', 4000],
   ['mistralai/voxtral-mini-tts-3-0', 'voice_3150', 4000]
 ];
 const pcm = (...samples) => new Response(new Uint8Array(samples), {
@@ -80,8 +81,9 @@ it.each([
   });
 });
 
-it('includes the compatibility presets and current native catalog for Voxtral TTS 3', () => {
-  const voices = getOpenRouterTtsModel('mistralai/voxtral-mini-tts-3-0').voices;
+it.each(['mistralai/voxtral-mini-tts-3-1', 'mistralai/voxtral-mini-tts-3-0'])('includes the complete voice catalog for %s', model => {
+  const voices = getOpenRouterTtsModel(model).voices;
+  expect(voices).toHaveLength(66);
   expect(new Set(voices.map(voice => voice.id)).size).toBe(66);
   expect(voices).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 'voice_3132' }), expect.objectContaining({ id: 'voice_3140' }),
@@ -199,7 +201,7 @@ it('localizes an exhausted network failure and releases the retry timers', async
   const result = textToSpeech('Article.', key).catch(error => error);
   await vi.advanceTimersByTimeAsync(CONFIG.RETRY_TIMEOUT_MS + 1);
   expect(await result).toMatchObject({ translationKey: 'errorNetwork', retryable: false });
-  expect(fetch).toHaveBeenCalledTimes(CONFIG.RETRY_MAX_ATTEMPTS + 1);
+  expect(fetch).toHaveBeenCalledTimes(CONFIG.SPEECH_RETRY.maxRetries + 1);
   expect(vi.getTimerCount()).toBe(0);
 });
 

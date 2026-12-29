@@ -14,15 +14,17 @@
  */
 
 const TEXT_IMAGE = Object.freeze(['text', 'image']);
-const OPENAI_REASONING = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+const STANDARD_REASONING = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+const OPENAI_REASONING = STANDARD_REASONING;
 const OPENAI_OPTIONAL_REASONING = Object.freeze(['none', ...OPENAI_REASONING]);
-const CLAUDE_REASONING = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+const CLAUDE_REASONING = STANDARD_REASONING;
 const GEMINI_REASONING = Object.freeze(['low', 'medium', 'high']);
 const GEMINI_EXTENDED_REASONING = Object.freeze([...GEMINI_REASONING, 'xhigh']);
+const HELIUM_REASONING = Object.freeze(['minimal', ...GEMINI_EXTENDED_REASONING]);
 const DEEPSEEK_REASONING = Object.freeze(['low', 'high', 'max']);
 const DEEPSEEK_OPTIONAL_REASONING = Object.freeze([...DEEPSEEK_REASONING, 'none']);
 const KIMI_REASONING = Object.freeze(['none', 'low', 'high', 'max']);
-const OPENROUTER_DEEPSEEK_FLASH = 'deepseek/deepseek-v4.1-flash-1017';
+const OPENROUTER_DEEPSEEK_FLASH = 'deepseek/deepseek-v4.1-flash-1214';
 const GPT51_REASONING = Object.freeze(['none', 'low', 'medium', 'high']);
 const GPT52_REASONING = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh']);
 const ANNOTATION_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -67,19 +69,19 @@ function openAIModel(apiModel, reasoningEfforts, reasoningEffort) {
 export const MODEL_CATALOG = Object.freeze({
   openai: Object.freeze([
     ...openAIModel('gpt-6.2-sol', OPENAI_REASONING, 'medium'),
-    ...openAIModel('gpt-6.2-astra', OPENAI_REASONING),
+    ...openAIModel('gpt-6.3-astra', OPENAI_REASONING),
     ...openAIModel('gpt-6.1-sol', OPENAI_REASONING, 'medium'),
     ...openAIModel('gpt-6.1-terra', OPENAI_OPTIONAL_REASONING),
-    ...openAIModel('gpt-6-luna', OPENAI_OPTIONAL_REASONING),
-    ...openAIModel('gpt-6-astra', OPENAI_REASONING)
+    ...openAIModel('gpt-6-luna', OPENAI_OPTIONAL_REASONING)
   ]),
   claude: Object.freeze([
-    model('claude', 'claude-sonnet-5-5', { reasoningEfforts: CLAUDE_REASONING }),
-    model('claude', 'claude-opus-5-5', { reasoningEfforts: CLAUDE_REASONING }),
+    model('claude', 'claude-sonnet-5-6', { reasoningEfforts: CLAUDE_REASONING }),
+    model('claude', 'claude-opus-5-6', { reasoningEfforts: CLAUDE_REASONING }),
     model('claude', 'claude-fable-5-2', { reasoningEffort: 'high', reasoningEfforts: CLAUDE_REASONING }),
     model('claude', 'claude-haiku-5-5', { reasoningEfforts: Object.freeze(['none', ...CLAUDE_REASONING]) })
   ]),
   gemini: Object.freeze([
+    model('gemini', 'gemini-helium', { reasoningEfforts: HELIUM_REASONING }),
     model('gemini', 'gemini-4-hydrogen', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
     model('gemini', 'gemini-4-neon', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
     model('gemini', 'gemini-4-carbon', { reasoningEfforts: GEMINI_REASONING })
@@ -92,21 +94,28 @@ export const MODEL_CATALOG = Object.freeze({
   ]),
   openrouter: Object.freeze([
     model('openrouter', 'openai/gpt-6.2-sol', { reasoningEffort: 'medium', reasoningEfforts: OPENAI_REASONING }),
-    model('openrouter', 'openai/gpt-6.2-astra', { reasoningEfforts: OPENAI_REASONING }),
+    model('openrouter', 'openai/gpt-6.3-astra', { reasoningEfforts: OPENAI_REASONING }),
     model('openrouter', 'openai/gpt-6.1-sol', { reasoningEffort: 'medium', reasoningEfforts: OPENAI_REASONING }),
     model('openrouter', 'openai/gpt-6.1-terra', { id: 'openai/gpt-6.1-terra-none', reasoningEffort: 'none', reasoningEfforts: OPENAI_OPTIONAL_REASONING }),
     model('openrouter', 'openai/gpt-6-luna', { reasoningEfforts: OPENAI_OPTIONAL_REASONING }),
+    model('openrouter', 'google/gemini-helium', { reasoningEfforts: HELIUM_REASONING }),
     model('openrouter', 'google/gemini-4-hydrogen', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
     model('openrouter', 'google/gemini-4-neon', { reasoningEfforts: GEMINI_EXTENDED_REASONING }),
     model('openrouter', 'google/gemini-4-carbon', { reasoningEfforts: GEMINI_REASONING }),
-    model('openrouter', 'anthropic/claude-sonnet-5.5', { reasoningEfforts: CLAUDE_REASONING }),
+    model('openrouter', 'anthropic/claude-sonnet-5.6', { reasoningEfforts: CLAUDE_REASONING }),
+    model('openrouter', 'anthropic/claude-opus-5.6', { reasoningEfforts: CLAUDE_REASONING }),
     model('openrouter', 'anthropic/claude-fable-5.2', { reasoningEffort: 'high', reasoningEfforts: CLAUDE_REASONING }),
     model('openrouter', 'x-ai/grok-4.7', { reasoningEfforts: Object.freeze(['low', 'medium', 'high', 'xhigh']) }),
     model('openrouter', OPENROUTER_DEEPSEEK_FLASH, { reasoningEfforts: DEEPSEEK_OPTIONAL_REASONING }),
+    model('openrouter', 'moonshotai/kimi-k3.2-flash', {
+      inputModalities: Object.freeze(['text', 'image', 'video']), reasoningEfforts: STANDARD_REASONING
+    }),
     model('openrouter', 'moonshotai/kimi-k3.1-pro', {
       inputModalities: Object.freeze(['text', 'image', 'video']), reasoningEfforts: KIMI_REASONING
     }),
-    model('openrouter', 'z-ai/glm-5.4', { inputModalities: Object.freeze(['text', 'image', 'video']) }),
+    model('openrouter', 'z-ai/glm-5.4', {
+      inputModalities: Object.freeze(['text', 'image', 'video']), reasoningEfforts: Object.freeze(['low', 'high', 'max'])
+    }),
     model('openrouter', 'qwen/qwen3.8-flash', { id: 'qwen/qwen3.8-flash-no-thinking', reasoningEnabled: false }),
     model('openrouter', 'qwen/qwen4-max', { reasoningEfforts: Object.freeze(['none', 'low', 'high', 'xhigh']) })
   ])
@@ -118,8 +127,8 @@ const REPLACED_MODELS = Object.freeze({
     'gpt-5.1': 'gpt-6.1-terra-none', 'gpt-5.1-high': 'gpt-6.2-sol-high'
   }),
   claude: Object.freeze({
-    'claude-sonnet-4-5': 'claude-sonnet-5-5', 'claude-sonnet-4-5-20250929': 'claude-sonnet-5-5',
-    'claude-opus-4-5': 'claude-opus-5-5', 'claude-opus-4-5-20251101': 'claude-opus-5-5',
+    'claude-sonnet-4-5': 'claude-sonnet-5-6', 'claude-sonnet-4-5-20250929': 'claude-sonnet-5-6',
+    'claude-opus-4-5': 'claude-opus-5-6', 'claude-opus-4-5-20251101': 'claude-opus-5-6',
     'claude-haiku-4-5': 'claude-haiku-5-5', 'claude-haiku-4-5-20251001': 'claude-haiku-5-5'
   }),
   gemini: Object.freeze({ 'gemini-3-pro-preview': 'gemini-4-carbon', 'gemini-3-flash-preview': 'gemini-4-hydrogen' }),
@@ -129,7 +138,7 @@ const REPLACED_MODELS = Object.freeze({
     'openai/gpt-5.1': 'openai/gpt-6.1-terra-none',
     'google/gemini-3-pro-preview': 'google/gemini-4-carbon',
     'google/gemini-3-flash-preview': 'google/gemini-4-hydrogen',
-    'anthropic/claude-sonnet-4.5': 'anthropic/claude-sonnet-5.5',
+    'anthropic/claude-sonnet-4.5': 'anthropic/claude-sonnet-5.6',
     'deepseek/deepseek-v4.1-flash': OPENROUTER_DEEPSEEK_FLASH,
     'qwen/qwen3-235b-a22b-2507': 'qwen/qwen3.8-flash-no-thinking'
   })
@@ -158,6 +167,10 @@ const REMOVED_PRESETS = Object.freeze({
 });
 
 const LEGACY_MODELS = Object.freeze({
+  claude: Object.freeze([
+    model('claude', 'claude-sonnet-5-5', { reasoningEfforts: CLAUDE_REASONING }),
+    model('claude', 'claude-opus-5-5', { reasoningEfforts: CLAUDE_REASONING })
+  ]),
   gemini: Object.freeze([
     model('gemini', 'gemini-4-argon', { reasoningEfforts: GEMINI_REASONING })
   ]),
@@ -169,6 +182,8 @@ const LEGACY_MODELS = Object.freeze({
     model('deepseek', 'deepseek-v4-pro', { displayName: 'DeepSeek V4 Pro', inputModalities: Object.freeze(['text']), reasoningEnabled: true, reasoningEfforts: DEEPSEEK_REASONING })
   ]),
   openai: Object.freeze([
+    ...openAIModel('gpt-6.2-astra', OPENAI_REASONING),
+    ...openAIModel('gpt-6-astra', OPENAI_REASONING),
     model('openai', 'gpt-5.2', { reasoningEffort: 'medium', reasoningEfforts: GPT52_REASONING }),
     model('openai', 'gpt-5.2', { id: 'gpt-5.2-high', reasoningEffort: 'high', reasoningEfforts: GPT52_REASONING }),
     model('openai', 'gpt-5.2-2025-12-11', { reasoningEfforts: GPT52_REASONING }),
@@ -177,6 +192,9 @@ const LEGACY_MODELS = Object.freeze({
     model('openai', 'gpt-5.1-2025-11-13', { reasoningEfforts: GPT51_REASONING })
   ]),
   openrouter: Object.freeze([
+    model('openrouter', 'openai/gpt-6.2-astra', { reasoningEfforts: OPENAI_REASONING }),
+    model('openrouter', 'anthropic/claude-sonnet-5.5', { reasoningEfforts: CLAUDE_REASONING }),
+    model('openrouter', 'deepseek/deepseek-v4.1-flash-1017', { reasoningEfforts: DEEPSEEK_OPTIONAL_REASONING }),
     model('openrouter', 'deepseek/deepseek-v4.1-flash', { reasoningEfforts: DEEPSEEK_OPTIONAL_REASONING }),
     model('openrouter', 'deepseek/deepseek-v4.1-flash', { id: 'deepseek/deepseek-v4.1-flash-no-thinking', reasoningEnabled: false, reasoningEfforts: DEEPSEEK_OPTIONAL_REASONING }),
     model('openrouter', 'deepseek/deepseek-v4-pro', { inputModalities: Object.freeze(['text']) }),
@@ -260,6 +278,20 @@ function getExactModelMetadata(provider, id) {
 
 function effortOf(metadata) {
   return metadata.reasoningEnabled === false ? 'none' : metadata.reasoningEffort || null;
+}
+
+/**
+ * Select a supported classification effort without guessing capabilities for custom IDs.
+ * @param {ModelMetadata | null} metadata
+ * @param {import('../types.js').ModelRequestOptions} [options]
+ */
+export function getRequestReasoningEffort(metadata, { shortResponse, reasoningEffort } = {}) {
+  const levels = metadata?.reasoningEfforts;
+  if (shortResponse && levels) {
+    const lightest = ['none', 'minimal', 'low'].find(level => levels.includes(level));
+    if (lightest) return lightest;
+  }
+  return reasoningEffort && levels?.includes(reasoningEffort) ? reasoningEffort : metadata?.reasoningEffort;
 }
 
 function baseLabel(metadata, translate) {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { initOrchestration } from '../../scripts/background/orchestration.js';
 import { handleProcessArticle } from '../../scripts/message-handlers/processing.js';
@@ -227,4 +227,42 @@ it('prevents a cancelled translation from generating a document or completing a 
   expect(generate).not.toHaveBeenCalled();
   expect(getProcessingRunId()).toBe(next);
   expect(getProcessingState()).toMatchObject({ isProcessing: true, error: null });
+});
+
+describe('AI snapshot taken by the background task', () => {
+  const snapshot = { url: 'https://example.org/article', title: 'Heading', sourceContentType: 'text/html', html: '<article>Snapshot</article>' };
+  const popupRequest = mode => request(mode, { html: '', title: 'Tab title', apiKey: 'synthetic-key', model: 'gpt-6.2-sol' });
+  beforeEach(() => chrome.scripting.executeScript.mockResolvedValue([{ result: snapshot }]));
+
+  it.each([['selector', processWithSelectorMode], ['extract', processWithExtractMode]])('captures the page for %s after admission', async (mode, process) => {
+    const { reply } = popupRequest(mode);
+    await vi.waitFor(() => expect(getProcessingState().isProcessing).toBe(true));
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    expect(await reply).toMatchObject({ started: true });
+    expect(process.mock.calls[0][0]).toMatchObject({ html: snapshot.html, title: 'Heading', url: snapshot.url });
+  });
+
+  it.each([
+    ['errorSourcePageChanged', () => chrome.tabs.get.mockResolvedValue({ id: 7, url: 'https://example.org/other' })],
+    ['errorTabClosedDuringProcessing', () => chrome.tabs.get.mockRejectedValue(new Error('No tab with id: 7.'))]
+  ])('reports %s to the popup and to the saved state', async (key, arrange) => {
+    arrange();
+    const { reply } = popupRequest('extract');
+    expect(await reply).toMatchObject({ started: false, translationKey: key });
+    expect(getProcessingState()).toMatchObject({ isProcessing: false, errorTranslationKey: key });
+    expect(processWithExtractMode).not.toHaveBeenCalled();
+  });
+
+  it('stops a run cancelled during the settling window before touching the page', async () => {
+    const { reply } = popupRequest('selector');
+    await vi.waitFor(() => expect(getProcessingState().isProcessing).toBe(true));
+    await cancelProcessing(vi.fn());
+    expect(await reply).toMatchObject({ started: false });
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+  });
+
+  it('leaves a supplied document and live Automatic extraction alone', async () => {
+    await request('selector', { apiKey: 'synthetic-key', model: 'gpt-6.2-sol' }).reply;
+    expect(processWithSelectorMode.mock.calls[0][0].html).toContain('Captured content');
+  });
 });

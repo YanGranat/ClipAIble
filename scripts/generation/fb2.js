@@ -1,7 +1,7 @@
 import { fb2ListParagraphs } from './fb2-list.js';
 import { downloadBlob } from '../api/blob-download.js';
 import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
+import { documentText, quoteHtml, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, tableCellHtml, listHtml, prepareDocumentContent, localDocumentName, flatTableProjection, documentByline } from './document-content.js';
 // @ts-check
 // FB2 (FictionBook 2) generation module for ClipAIble extension
 // FB2 is an XML-based format popular for e-readers in Russian-speaking countries
@@ -309,7 +309,7 @@ async function collectFb2Images(content, updateState, options) {
         return { item, imageSource: null, index };
       }
       
-      imageSource = await imageToBase64(imageSource, options);
+      imageSource = await imageToBase64(imageSource, { ...options, imageAlternatives: item.imageAlternatives });
       
       return { item, imageSource, index };
     }
@@ -721,6 +721,12 @@ function createFb2Anchor(id) {
   return ` id="${escapeXml(xmlIdentifier(id))}"`;
 }
 
+/** Write rich text as the paragraphs that FB2 allows inside a section or a quotation. */
+function paragraphsToFb2(html, indentStr, id = '') {
+  return fb2ListParagraphs(html, typeof id === 'string' ? id : '').map(part =>
+    `\n${indentStr}  <p${createFb2Anchor(part.id)}>${escapeXml('\u00a0'.repeat(part.depth * 3) + part.prefix)}${serializeXmlInline(part.html, 'fb2')}</p>`).join('');
+}
+
 /**
  * Convert content item to FB2 XML
  */
@@ -751,14 +757,14 @@ function contentItemToFb2(item, sourceUrl = '', indent = 1) {
     case 'paragraph': {
       const text = documentText(item, sourceUrl);
       if (!text.trim()) return '';
-      return `\n${indentStr}  <p${anchor}>${serializeXmlInline(text, 'fb2')}</p>`;
+      return paragraphsToFb2(text, indentStr, item.id);
     }
     
     case 'quote':
     case 'blockquote': {
-      const text = documentText(item, sourceUrl);
+      const text = quoteHtml(item, sourceUrl);
       if (!text.trim()) return '';
-      return `\n${indentStr}  <cite><p${anchor}>${serializeXmlInline(text, 'fb2')}</p></cite>`;
+      return `\n${indentStr}  <cite>${paragraphsToFb2(text, indentStr, item.id)}</cite>`;
     }
     
     case 'code': {
@@ -774,8 +780,7 @@ function contentItemToFb2(item, sourceUrl = '', indent = 1) {
     }
     
     case 'list': {
-      return fb2ListParagraphs(listHtml(item, sourceUrl)).map(part =>
-        `\n${indentStr}  <p${createFb2Anchor(part.id)}>${escapeXml('\u00a0'.repeat(part.depth * 3) + part.prefix)}${serializeXmlInline(part.html, 'fb2')}</p>`).join('');
+      return paragraphsToFb2(listHtml(item, sourceUrl), indentStr);
     }
     
     case 'image': {

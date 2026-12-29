@@ -3,6 +3,7 @@
 // Handles model list updates, custom models, hidden models
 
 import { tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
+import { reportSettingsSaveFailure } from '../utils/settings-helpers.js';
 import { getModelCatalog, getModelMetadata, resolveHiddenModel, resolveSavedModel, resolveStoredModelSelection, normalizeModelSelection, parseModelSelection } from '../../scripts/utils/model-catalog.js';
 
 /**
@@ -120,7 +121,7 @@ export function initModels(deps) {
     const [settings, language] = await Promise.all([chrome.storage.local.get(settingsKeys), getUILanguage()]);
     if (!isCurrent()) return;
     const customIds = providerValues(settings[STORAGE_KEYS.CUSTOM_MODELS], provider);
-    const byProvider = isRecord(settings[STORAGE_KEYS.MODEL_BY_PROVIDER]) ? settings[STORAGE_KEYS.MODEL_BY_PROVIDER] : {};
+    const byProvider = recordValue(settings[STORAGE_KEYS.MODEL_BY_PROVIDER]);
     let saved = typeof preferredModel === 'string' ? preferredModel : byProvider[provider];
     if (!saved && renderedProvider === provider) saved = elements.modelSelect.value;
     if (!saved && renderedProvider === null) {
@@ -143,7 +144,11 @@ export function initModels(deps) {
     elements.modelSelect.dataset.provider = provider;
     if (chosen) {
       elements.modelSelect.value = chosen;
-      await persistSelection(provider, chosen, isCurrent);
+      // Merely opening an untouched profile must not claim a choice ahead of an import.
+      if (preferredModel || settings[STORAGE_KEYS.API_PROVIDER] || settings[STORAGE_KEYS.MODEL] !== undefined ||
+          Object.hasOwn(byProvider, provider) || providerValues(settings[STORAGE_KEYS.HIDDEN_MODELS], provider).length) {
+        await persistSelection(provider, chosen, isCurrent);
+      }
     }
   }
 
@@ -210,9 +215,9 @@ export function initModels(deps) {
         e.stopPropagation();
         if (revision !== dropdownRevision || elements.apiProviderSelect.value !== provider) return;
         if (isCustom) {
-          await removeCustomModel(modelValue, provider);
+          await removeCustomModel(modelValue, provider).catch(reportSettingsSaveFailure);
         } else {
-          await hideDefaultModel(modelValue, provider);
+          await hideDefaultModel(modelValue, provider).catch(reportSettingsSaveFailure);
         }
       });
       const actions = document.createElement('span');
@@ -254,7 +259,16 @@ export function initModels(deps) {
     const locale = UI_LOCALES[uiLang] || UI_LOCALES.en;
     if (elements.apiProviderSelect.value !== provider) return;
     
-    const modelName = prompt(locale.addModelPrompt || 'Enter model name:');
+    // Hidden models have no other way back, and their exact IDs are not shown anywhere else.
+    const settings = await chrome.storage.local.get(settingsKeys);
+    if (elements.apiProviderSelect.value !== provider) return;
+    const visible = new Set(visibleModels(settings, provider, null).map(entry => entry.value));
+    const hiddenModels = getModelCatalog(provider).map(entry => entry.id).filter(id => !visible.has(id));
+    const message = locale.addModelPrompt || 'Enter model name:';
+    const modelName = hiddenModels.length
+      ? prompt(message + '\n\n' + tSync('hiddenModelsList', uiLang, { models: hiddenModels.join(', ') }),
+        elements.modelSelect.options.length ? '' : hiddenModels[0])
+      : prompt(message);
     
     if (!modelName || !modelName.trim()) {
       return;

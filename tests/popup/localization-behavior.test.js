@@ -140,7 +140,7 @@ describe('live localized messages', () => {
     elements.savePdfBtn = document.createElement('button');
     const state = initState({ elements, t, setStatus: ui.setStatus, setProgress: vi.fn(), stopTimerDisplay: vi.fn(), stateRefs: {} });
     await state.updateUIFromState({ isProcessing: false, statusTranslationKey: 'statusDone', outputFormat: 'audio' });
-    expect(elements.statusText.textContent).toBe('Ready: Audio');
+    expect(elements.statusText.textContent).toBe('Saved: Audio');
 
     language = 'ru';
     await ui.applyLocalization();
@@ -229,9 +229,7 @@ describe('independent generation errors', () => {
     });
     chrome.tabs = { query: vi.fn(async () => [{ id: 1, url, title: article.title }]), get: vi.fn(async id => ({ id, url, title: article.title })) };
     chrome.scripting = { executeScript: vi.fn(async () => [{ result: article }]) };
-    chrome.runtime = { sendMessage: vi.fn(async ({ action }) => action === 'extractYouTubeSubtitlesForSummary'
-      ? { success: true, result: { subtitles: [{ text: 'Water slows near the bank.' }] } }
-      : failure) };
+    chrome.runtime = { sendMessage: vi.fn(async () => failure) };
     const deps = { elements, STORAGE_KEYS, t, getUILanguage: async () => language, log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(),
       showToast: ui.showToast };
     return init(deps)[`handleGenerate${suffix}`]();

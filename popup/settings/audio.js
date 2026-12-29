@@ -86,7 +86,7 @@ export function initAudio(deps) {
 
   function showSupertonicModel(show) {
     if (elements.supertonicModelGroup) {
-      setElementGroupDisplay('supertonicModelGroup', show ? 'flex' : 'none');
+      setElementGroupDisplay('supertonicModelGroup', show);
     }
     supertonic.setActive(show);
   }
@@ -95,7 +95,6 @@ export function initAudio(deps) {
     for (const voice of voices) elements.audioVoice.add(new Option(voice.name, voice.id));
     const selected = currentValue || getDefaultTtsVoice(provider, elements.qwenModel?.value);
     restoreTtsSelect(elements.audioVoice, selected);
-    if (!currentValue) saveAudioVoice(provider, selected);
   }
 
   function markVoiceUnavailable(voice, disabled = false) {
@@ -134,32 +133,32 @@ export function initAudio(deps) {
    */
   function hideAllAudioFields() {
     // Audio provider selector
-    setElementGroupDisplay('audioProviderGroup', 'none');
+    setElementGroupDisplay('audioProviderGroup', false);
     showSupertonicModel(false);
     
     // Provider-specific API keys
-    setElementGroupDisplay('elevenlabsApiKeyGroup', 'none');
-    setElementGroupDisplay('qwenApiKeyGroup', 'none');
-    for (const group of ['qwenModelGroup', 'qwenWorkspaceGroup', 'qwenRegionGroup']) setElementGroupDisplay(group, 'none');
-    setElementGroupDisplay('respeecherApiKeyGroup', 'none');
-    setElementGroupDisplay('googleTtsApiKeyGroup', 'none');
+    setElementGroupDisplay('elevenlabsApiKeyGroup', false);
+    setElementGroupDisplay('qwenApiKeyGroup', false);
+    for (const group of ['qwenModelGroup', 'qwenWorkspaceGroup', 'qwenRegionGroup']) setElementGroupDisplay(group, false);
+    setElementGroupDisplay('respeecherApiKeyGroup', false);
+    setElementGroupDisplay('googleTtsApiKeyGroup', false);
     
     // Provider-specific settings
-    setElementGroupDisplay('elevenlabsModelGroup', 'none');
-    setElementGroupDisplay('elevenlabsFormatGroup', 'none');
-    setElementGroupDisplay('elevenlabsAdvancedGroup', 'none');
-    setElementGroupDisplay('googleTtsModelGroup', 'none');
-    setElementGroupDisplay('openrouterTtsModelGroup', 'none');
-    setElementGroupDisplay('openrouterTtsVoiceGroup', 'none');
-    setElementGroupDisplay('openrouterTtsKeyGroup', 'none');
-    setElementGroupDisplay('googleTtsVoiceGroup', 'none');
-    setElementGroupDisplay('googleTtsPromptGroup', 'none');
-    setElementGroupDisplay('respeecherAdvancedGroup', 'none');
+    setElementGroupDisplay('elevenlabsModelGroup', false);
+    setElementGroupDisplay('elevenlabsFormatGroup', false);
+    setElementGroupDisplay('elevenlabsAdvancedGroup', false);
+    setElementGroupDisplay('googleTtsModelGroup', false);
+    setElementGroupDisplay('openrouterTtsModelGroup', false);
+    setElementGroupDisplay('openrouterTtsVoiceGroup', false);
+    setElementGroupDisplay('openrouterTtsKeyGroup', false);
+    setElementGroupDisplay('googleTtsVoiceGroup', false);
+    setElementGroupDisplay('googleTtsPromptGroup', false);
+    setElementGroupDisplay('respeecherAdvancedGroup', false);
     
     // Generic audio settings (voice, speed, instructions)
-    setElementGroupDisplay('audioVoiceGroup', 'none');
-    setElementGroupDisplay('audioSpeedGroup', 'none');
-    setElementGroupDisplay('openaiInstructionsGroup', 'none');
+    setElementGroupDisplay('audioVoiceGroup', false);
+    setElementGroupDisplay('audioSpeedGroup', false);
+    setElementGroupDisplay('openaiInstructionsGroup', false);
   }
 
   // Update voice list based on TTS provider
@@ -230,7 +229,6 @@ export function initAudio(deps) {
         // No saved value - use default
         elements.audioVoice.value = CONFIG.DEFAULT_RESPEECHER_VOICE;
       }
-      saveAudioVoice(provider, elements.audioVoice.value);
     } else if (provider === 'offline') {
       const automatic = new Option(tSync('piperAutomaticVoice', document.documentElement.lang), 'auto');
       automatic.dataset.i18n = 'piperAutomaticVoice';
@@ -245,7 +243,7 @@ export function initAudio(deps) {
       for (const voice of SUPER_OUTPUT_VOICES) elements.audioVoice.add(new Option(voice.name, voice.id));
       const selected = resolveSupertonicVoice(currentValue);
       elements.audioVoice.value = selected;
-      if (selected !== currentValue) saveAudioVoice(provider, selected);
+      if (currentValue && selected !== currentValue) saveAudioVoice(provider, selected);
     } else {
       populateVoices(provider, OPENAI_TTS_VOICES.map(id => ({ id, name: id[0].toUpperCase() + id.slice(1) })), currentValue);
       if (currentValue && !OPENAI_TTS_VOICES.includes(currentValue)) markVoiceUnavailable(currentValue);
@@ -289,26 +287,26 @@ export function initAudio(deps) {
     showSupertonicModel(isSupertonic);
     
     // Show/hide ElevenLabs-specific fields
-    setElementGroupDisplay('elevenlabsApiKeyGroup', isElevenLabs ? 'flex' : 'none');
-    setElementGroupDisplay('elevenlabsModelGroup', isElevenLabs ? 'flex' : 'none');
-    setElementGroupDisplay('elevenlabsFormatGroup', isElevenLabs ? 'flex' : 'none');
-    setElementGroupDisplay('elevenlabsAdvancedGroup', isElevenLabs ? 'block' : 'none');
+    setElementGroupDisplay('elevenlabsApiKeyGroup', isElevenLabs);
+    setElementGroupDisplay('elevenlabsModelGroup', isElevenLabs);
+    setElementGroupDisplay('elevenlabsFormatGroup', isElevenLabs);
+    setElementGroupDisplay('elevenlabsAdvancedGroup', isElevenLabs);
     
     // Show/hide Google TTS-specific fields
     // Note: format is already 'audio' at this point (checked at function start)
-    setElementGroupDisplay('googleTtsApiKeyGroup', isGoogle ? 'flex' : 'none');
-    setElementGroupDisplay('googleTtsModelGroup', isGoogle ? 'flex' : 'none');
-    setElementGroupDisplay('googleTtsVoiceGroup', isGoogle ? 'flex' : 'none');
-    setElementGroupDisplay('googleTtsPromptGroup', isGoogle ? 'block' : 'none');
-    setElementGroupDisplay('openrouterTtsModelGroup', isOpenRouter ? 'flex' : 'none');
-    setElementGroupDisplay('openrouterTtsVoiceGroup', isOpenRouter ? 'flex' : 'none');
-    setElementGroupDisplay('openrouterTtsKeyGroup', isOpenRouter ? 'flex' : 'none');
+    setElementGroupDisplay('googleTtsApiKeyGroup', isGoogle);
+    setElementGroupDisplay('googleTtsModelGroup', isGoogle);
+    setElementGroupDisplay('googleTtsVoiceGroup', isGoogle);
+    setElementGroupDisplay('googleTtsPromptGroup', isGoogle);
+    setElementGroupDisplay('openrouterTtsModelGroup', isOpenRouter);
+    setElementGroupDisplay('openrouterTtsVoiceGroup', isOpenRouter);
+    setElementGroupDisplay('openrouterTtsKeyGroup', isOpenRouter);
     
     // Show/hide Qwen-specific fields
-    setElementGroupDisplay('qwenApiKeyGroup', isQwen ? 'flex' : 'none');
-    setElementGroupDisplay('qwenModelGroup', isQwen ? 'flex' : 'none');
+    setElementGroupDisplay('qwenApiKeyGroup', isQwen);
+    setElementGroupDisplay('qwenModelGroup', isQwen);
     const workspaceRequired = isQwen && isQwenAudioModel(elements.qwenModel?.value);
-    for (const group of ['qwenWorkspaceGroup', 'qwenRegionGroup']) setElementGroupDisplay(group, workspaceRequired ? 'flex' : 'none');
+    for (const group of ['qwenWorkspaceGroup', 'qwenRegionGroup']) setElementGroupDisplay(group, workspaceRequired);
     /** @type {Array<[string, boolean]>} */
     const capabilityGroups = [['elevenlabsSimilarity', capabilities.similarity], ['elevenlabsStyle', capabilities.style], ['elevenlabsSpeakerBoost', capabilities.speakerBoost]];
     for (const [name, supported] of capabilityGroups) {
@@ -317,20 +315,20 @@ export function initAudio(deps) {
     }
     
     // Show/hide Respeecher-specific fields
-    setElementGroupDisplay('respeecherApiKeyGroup', isRespeecher ? 'flex' : 'none');
-    setElementGroupDisplay('respeecherAdvancedGroup', isRespeecher ? 'block' : 'none');
+    setElementGroupDisplay('respeecherApiKeyGroup', isRespeecher);
+    setElementGroupDisplay('respeecherAdvancedGroup', isRespeecher);
     
     // Show/hide OpenAI instructions (only for OpenAI provider)
     const isOpenAI = provider === 'openai';
-    setElementGroupDisplay('openaiInstructionsGroup', isOpenAI ? 'block' : 'none');
+    setElementGroupDisplay('openaiInstructionsGroup', isOpenAI);
     
     // Show/hide generic voice selector (for OpenAI, ElevenLabs, Qwen, Respeecher)
     // Hide for Google TTS (it has its own voice selector)
-    setElementGroupDisplay('audioVoiceGroup', !(isGoogle || isOpenRouter) ? 'flex' : 'none');
+    setElementGroupDisplay('audioVoiceGroup', !(isGoogle || isOpenRouter));
     
     // Speed control only for providers that support it
     // Hide completely for Qwen/Respeecher/Google (they don't support speed)
-    setElementGroupDisplay('audioSpeedGroup', supportsSpeed ? 'flex' : 'none');
+    setElementGroupDisplay('audioSpeedGroup', supportsSpeed);
     
     const audioSpeed = getElement('audioSpeed');
     if (audioSpeed) {

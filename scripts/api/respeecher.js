@@ -182,10 +182,11 @@ function detectLanguage(text) {
   return 'en';
 }
 
+/** Choose the model for the whole narration. A language without its own model follows its script: the English model cannot read Cyrillic. */
 export function resolveRespeecherLanguage(text, language) {
   const base = String(language || 'auto').toLowerCase().split(/[-_]/)[0];
   if (base === 'uk' || base === 'ua') return 'ua';
-  if (base !== 'auto') return base;
+  if (base === 'en') return 'en';
   return detectLanguage(text);
 }
 
@@ -377,6 +378,7 @@ export async function textToSpeech(text, apiKey, options = {}) {
         return fetchResponse;
       },
       {
+        ...CONFIG.SPEECH_RETRY,
         signal: options.signal,
         checkCancelled: () => checkCancellation('Respeecher TTS retry', options.processingRunId),
         onRetry: (attempt, delay) => {

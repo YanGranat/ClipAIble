@@ -32,37 +32,35 @@ export function setElementDisplay(key, displayValue, elements) {
 }
 
 /**
- * Safely set display style for element group (finds .setting-item parent)
+ * Show or hide the .setting-item that owns an element.
  * @param {string} key - Key in elements object
- * @param {string} displayValue - CSS display value
+ * @param {boolean} visible
  * @param {Object} elements - Elements object
  */
-export function setElementGroupDisplay(key, displayValue, elements) {
+export function setElementGroupDisplay(key, visible, elements) {
   const el = getElement(key, elements);
-  if (el) setGroupDisplay(el, displayValue);
+  if (el) setGroupDisplay(el, visible);
 }
 
-function setGroupDisplay(element, displayValue) {
+/** Visibility is a class. The stylesheet alone decides how a visible group is laid out. */
+function setGroupDisplay(element, visible) {
   const group = element.closest('.setting-item') || element;
-  if (!(group instanceof HTMLElement)) return;
-  const hidden = displayValue === 'none' || displayValue === '';
-  group.classList.toggle('hidden', hidden);
-  group.style.display = hidden ? 'none' : displayValue;
+  group.classList.toggle('hidden', !visible);
 }
 
 /**
- * Set display style for multiple elements by ID
+ * Show or hide the groups that own several elements.
  * @param {string[]} ids - Array of element IDs
- * @param {string} displayValue - CSS display value
+ * @param {boolean} visible
  */
-export function setDisplayForIds(ids, displayValue) {
+export function setDisplayForIds(ids, visible) {
   ids.forEach(id => {
     const el = document.getElementById(id);
     if (!el) {
       logWarn(`Element not found by ID: ${id}`);
       return;
     }
-    setGroupDisplay(el, displayValue);
+    setGroupDisplay(el, visible);
   });
 }
 

@@ -124,7 +124,10 @@ export async function findFigureRegion(page, textItems, captionItem, paintedTabl
   const rasterCaption = captionAscent > 0 && captionAscent <= 1 ? locateText(captionItem, viewport, captionAscent) : caption;
   const rasterLimit = Math.floor(rasterCaption.top - band * 0.12);
   const rasterOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject]);
-  const count = Math.min(operators.fnArray.length, boxes.length);
+  // Optimized operator lists can differ from the sequence that recorded these bounds.
+  // Leave such pages to the caption-based pass, which uses its own coordinate transforms.
+  if (operators.fnArray.length !== boxes.length) return null;
+  const count = boxes.length;
   if (count > 100000) return null;
   for (let index = 0; index < count; index++) {
     const op = operators.fnArray[index];

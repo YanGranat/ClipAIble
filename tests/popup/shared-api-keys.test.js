@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { initSharedApiKeys } from '../../popup/settings/shared-api-keys.js';
+import { setupAllApiKeyToggles } from '../../popup/handlers/api-keys.js';
 import { setupTtsKeyHandlers } from '../../popup/handlers/tts-keys.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
 
@@ -118,3 +119,24 @@ it.each([
   expect(elements[other].value).toBe('sk-synthetic-unrelated-draft');
   expect(elements.apiKey.value).toBe('sk-synthetic-article-draft');
 });
+
+it.each([['openaiImageKey', 'saveOpenaiImageKey', 'openai_api_key'], ['googleTtsApiKey', 'saveGoogleTtsApiKey', 'google_tts_api_key'],
+  ['openrouterTtsKey', 'saveOpenrouterTtsKey', 'openrouter_tts_api_key']])(
+  'removes the stored key after the user clears %s and saves', async (field, button, slot) => {
+    const input = elements[field], remove = vi.fn(async () => {});
+    chrome.storage.local.remove = remove;
+    chrome.storage.local.get.mockResolvedValue({ openrouter_keys_separated: true, [slot]: 'ENC:sample' });
+    setupAllApiKeyToggles(elements, vi.fn(), () => '********', vi.fn());
+    input.value = '';
+    elements[button].click();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.any(String), 'error', expect.anything()));
+    expect(remove).not.toHaveBeenCalled();
+    input.value = '********';
+    input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward' }));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8]);
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    elements[button].click();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('apiKeyRemoved', 'success', { key: 'apiKeyRemoved' }));
+    expect(remove).toHaveBeenCalledExactlyOnceWith([slot]);
+  });

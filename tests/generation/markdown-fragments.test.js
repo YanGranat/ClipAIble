@@ -101,7 +101,7 @@ it('preserves rich inline spaces through paragraph, list, quote and table export
   expect(content).toEqual(before);
 });
 
-it('exports existing paragraph, inline-reference and list-note identities', async () => {
+it('exports the inline-reference and list-note identities that links in the document open', async () => {
   const content = [
     { type: 'paragraph', id: 'memo-intro', html: 'Text<sup id="memo-ref"><a href="#memo-note">1</a></sup> after.' },
     { type: 'list', ordered: true, items: [{ id: 'memo-note', html: 'Note <a href="#memo-ref">Back</a>' }] },
@@ -109,9 +109,8 @@ it('exports existing paragraph, inline-reference and list-note identities', asyn
   ];
   const before = structuredClone(content);
   const output = await generateMarkdown({ title: 'References', language: 'en', content });
-  for (const id of ['memo-intro', 'memo-ref', 'memo-note', 'plain-target']) {
-    expect(output.split(`id="${id}"`)).toHaveLength(2);
-  }
+  for (const id of ['memo-ref', 'memo-note']) expect(output.split(`id="${id}"`)).toHaveLength(2);
+  for (const id of ['memo-intro', 'plain-target']) expect(output).not.toContain(`id="${id}"`);
   expect(output).toContain('[1](#memo-note)');
   expect(output).toContain('[Back](#memo-ref)');
   expect(output).toContain('A literal \\<tag\\>.');
@@ -147,7 +146,7 @@ it.each(['code', 'paragraph'])('preserves exact fenced code whitespace in a %s i
     { type: 'heading', level: 2, text: 'Final observations', id: 'closing' }
   ];
   const output = await generateMarkdown({ title: 'Measurements', content, language: 'en' });
-  expect(output).toBe(`# Measurements\n\nFirst observation.\n\n${fenced}\n\n<a id="closing"></a>\n## Final observations\n`);
+  expect(output).toBe(`# Measurements\n\nFirst observation.\n\n${fenced}\n\n## Final observations\n`);
 });
 
 it.each([

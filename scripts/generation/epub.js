@@ -1,6 +1,6 @@
 import { downloadBlob } from '../api/blob-download.js';
 import { shouldPromptForDownload } from '../utils/storage/download-preferences.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
+import { documentText, quoteHtml, documentPlainText, documentMarkdown, imageCaptionItem, passiveImageReference, renderTableHtml, tableCellHtml, tableValueRows, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // EPUB generation module for ClipAIble extension
 // EPUB is a ZIP archive with specific structure
@@ -11,6 +11,7 @@ import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, pa
 
 import { log, logError, logWarn } from '../utils/logging.js';
 import { stripHtml, markdownToHtml, sanitizeHtml } from '../utils/html.js';
+import { tokenizeHtml } from '../utils/html/tokenizer.js';
 import { imageToBase64, processImagesInBatches } from '../utils/images.js';
 import ZipWriter from '../../lib/zip-writer.js';
 import { getDocumentLocalization, getDocumentLanguageTag, getDocumentDirection, formatDateForDisplay, getLocaleFromLanguage } from '../utils/config.js';
@@ -106,7 +107,7 @@ export async function generateEpub(data, updateState) {
   const headings = collection
     ? chapters.map(chapter => ({ text: chapter.title, id: chapter.file, level: 1 }))
     : chapters[0].headings;
-  const showContents = collection || (generateToc && headings.length > 1);
+  const showContents = collection || headings.length > 1;
 
   const zip = new ZipWriter();
   
@@ -157,7 +158,7 @@ export async function generateEpub(data, updateState) {
   zip.file('OEBPS/style.css', generateEpubStyles());
 
   let contentOpf = generateContentOpf(bookId, safeTitle, safeAuthor, langCode, publishDate,
-    collection ? '' : sourceUrl, showContents, chapters);
+    collection ? '' : sourceUrl, showContents && (collection || generateToc), chapters);
   if (imageManifest.length > 0) {
     contentOpf = addImagesToOpf(contentOpf, imageManifest);
   }
@@ -468,9 +469,12 @@ function generateContentXhtml(content, title, author, pubDate, sourceUrl, headin
   }
   
   const langAttr = getDocumentLanguageTag(langCode);
+  const direction = getDocumentDirection(langAttr);
+  // EPUB style sheets must not set text direction, so isolate inline code with its dir attribute.
+  if (direction === 'rtl') contentHtml = contentHtml.replace(/<code(?![^>]*\sdir=)/g, '<code dir="ltr"');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(langAttr)}" dir="${getDocumentDirection(langAttr)}">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(langAttr)}" dir="${direction}">
 <head>
   <meta charset="UTF-8"/>
   <title>${escapedTitle}</title>
@@ -494,7 +498,7 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
   
   switch (item.type) {
     case 'heading': {
-      const level = Math.min(Math.max(item.level || 2, 1), 6);
+      const level = Math.min(Math.max(Math.trunc(Number(item.level)) || 2, 1), 6);
       const text = documentText(item, sourceUrl);
       // Prefer original item.id, then headings array, then fallback
       const id = item.id || headings[headingIndex]?.id || `heading-${headingIndex}`;
@@ -513,12 +517,13 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
       const text = documentText(item, sourceUrl);
       if (!text.trim()) return '';
       const idAttr = item.id ? ` id="${escapeXml(item.id)}"` : '';
-      return `    <blockquote${idAttr}><p>${serializeXmlInline(text, 'xhtml')}</p></blockquote>\n`;
+      const blocks = quoteBlocks(quoteHtml(item, sourceUrl)) || `<p>${text}</p>`;
+      return `    <blockquote${idAttr}>${serializeXmlInline(blocks, 'xhtml', true)}</blockquote>\n`;
     }
     
     case 'code': {
       const code = item.text || item.code || '';
-      return `    <pre><code>${escapeXml(code)}</code></pre>\n`;
+      return `    <pre dir="ltr"><code>${escapeXml(code)}</code></pre>\n`;
     }
     
     case 'list': {
@@ -589,7 +594,7 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
     }
     
     case 'table': {
-      return `    ${renderTableHtml(item, sourceUrl, { xhtml: true, assumeFirstRowHeader: true })}\n`;
+      return `    ${fitWideTable(renderTableHtml(item, sourceUrl, { xhtml: true, assumeFirstRowHeader: true }), item, sourceUrl)}\n`;
     }
     
     case 'subtitle': {
@@ -604,6 +609,59 @@ function contentItemToXhtml(item, headings, headingIndex, sourceUrl = '') {
       return '';
     }
   }
+}
+
+/** An XHTML quotation holds blocks only, so text between them gets its own paragraph. */
+function quoteBlocks(html) {
+  let output = '', loose = '', blocks = 0, inline = 0;
+  const flush = () => {
+    const text = loose.replace(/^(?:\s|<br>)+|(?:\s|<br>)+$/g, '');
+    if (text) output += `<p>${text}</p>`;
+    loose = '';
+  };
+  for (const token of tokenizeHtml(html)) {
+    const block = token.type === 'tag' && /^(?:p|ul|ol|pre|blockquote|h[1-6]|table)$/.test(token.name);
+    if (block && !blocks) {
+      if (inline) return ''; // A formatting tag around whole blocks is not valid in a book.
+      flush();
+    }
+    if (block) { blocks += token.closing ? -1 : 1; output += token.raw; }
+    else if (blocks) output += token.raw;
+    else if (token.type === 'tag' && token.name === 'hr') { flush(); output += token.raw; }
+    else {
+      if (token.type === 'tag' && token.name !== 'br') inline += token.closing ? -1 : 1;
+      loose += token.raw;
+    }
+  }
+  flush();
+  return output;
+}
+
+// The text column of a small reading screen, in ems of the table's own type.
+const READER_TABLE_EMS = 26;
+const WIDE_SCRIPT = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
+
+/** Keep a grid that cannot fit its longest words inside the page, sharing the width between its columns. */
+function fitWideTable(html, item, sourceUrl) {
+  const words = [], needs = [];
+  for (const row of tableValueRows(item)) {
+    if (!Array.isArray(row)) continue;
+    row.forEach((value, column) => {
+      const text = stripHtml(tableCellHtml(item, value, sourceUrl));
+      const longest = text.split(/[\s-]+/).reduce((width, word) => Math.max(width, WIDE_SCRIPT.test(word) ? 2 : word.length * 0.55), 0);
+      words[column] = Math.max(words[column] || 0, longest);
+      needs[column] = Math.max(needs[column] || 0, Math.min(longest, 20) + Math.min(text.length * 0.55 / 6, 8) + 0.5);
+    });
+  }
+  const columns = words.length;
+  if (columns < 2 || words.reduce((sum, width) => sum + width + 1, 0) <= READER_TABLE_EMS) return html;
+  const total = needs.reduce((sum, width) => sum + width, 0);
+  const cols = needs.map(width => `<col style="width:${(width / total * 100).toFixed(1)}%"/>`);
+  return html.replace(/^<table([^>]*)>((?:<colgroup span="\d+"><\/colgroup>)*)/, (_match, attributes, groups) => {
+    let grouped = [...groups.matchAll(/span="(\d+)"/g)].map(span => `<colgroup>${cols.splice(0, Number(span[1])).join('')}</colgroup>`).join('');
+    if (cols.length) grouped += `<colgroup>${cols.join('')}</colgroup>`;
+    return `<table${attributes} class="table-wide">${grouped}`;
+  });
 }
 
 /**
@@ -625,19 +683,19 @@ function sanitizeHtmlForXhtml(html, sourceUrl = '', plainText = false) {
  * Generate EPUB styles
  */
 function generateEpubStyles() {
-  return `/* EPUB Styles - Clean reading experience */
+  return `/* EPUB Styles - Clean reading experience.
+   The reading application owns the text and page colors, so shades here must work on light and dark pages. */
 
 body {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 1em;
   line-height: 1.6;
   margin: 1em;
-  color: #333;
 }
 
 .article-header {
   margin-bottom: 2em;
-  border-bottom: 1px solid #ddd;
+  border-bottom: 1px solid #aaa;
   padding-bottom: 1em;
 }
 
@@ -648,7 +706,7 @@ body {
 }
 
 .meta {
-  color: #666;
+  opacity: 0.75;
   font-size: 0.9em;
   margin: 0.5em 0;
 }
@@ -671,7 +729,7 @@ h2 {
   font-size: 1.4em;
   margin-top: 1.5em;
   margin-bottom: 0.5em;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid #aaa;
   padding-bottom: 0.3em;
 }
 
@@ -700,15 +758,17 @@ a {
 blockquote {
   margin: 1em 0;
   padding: 0.5em 1em;
-  border-inline-start: 3px solid #ccc;
-  background: #f9f9f9;
+  border-inline-start: 3px solid #aaa;
+  background: rgba(128, 128, 128, 0.12);
   font-style: italic;
 }
 
 pre {
-  background: #f4f4f4;
+  background: rgba(128, 128, 128, 0.12);
   padding: 1em;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
   font-family: "Courier New", monospace;
   font-size: 0.9em;
   line-height: 1.4;
@@ -718,7 +778,7 @@ pre {
 code {
   font-family: "Courier New", monospace;
   font-size: 0.9em;
-  background: #f4f4f4;
+  background: rgba(128, 128, 128, 0.12);
   padding: 0.1em 0.3em;
   border-radius: 2px;
 }
@@ -726,12 +786,6 @@ code {
 pre code {
   background: none;
   padding: 0;
-}
-
-[dir="rtl"] :is(pre, code):not([dir]) {
-  direction: ltr;
-  unicode-bidi: isolate;
-  text-align: start;
 }
 
 ul, ol {
@@ -752,7 +806,7 @@ figure {
 figcaption {
   display: block;
   font-size: 0.9em;
-  color: #666;
+  opacity: 0.75;
   font-style: italic;
   margin-top: 0.5em;
   padding: 0 1em;
@@ -771,9 +825,23 @@ table {
 }
 
 th, td {
-  border: 1px solid #ddd;
+  border: 1px solid #aaa;
   padding: 0.5em;
   text-align: start;
+}
+
+/* A page of a reading application has no horizontal scrolling. */
+.table-wide {
+  table-layout: fixed;
+  font-size: 0.65em;
+  line-height: 1.3;
+}
+
+.table-wide th, .table-wide td {
+  padding: 0.25em;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 
 .table-muted {
@@ -781,13 +849,13 @@ th, td {
 }
 
 th {
-  background: #f4f4f4;
+  background: rgba(128, 128, 128, 0.12);
   font-weight: bold;
 }
 
 hr {
   border: none;
-  border-top: 1px solid #ddd;
+  border-top: 1px solid #aaa;
   margin: 2em 0;
 }
 
@@ -845,7 +913,7 @@ async function embedEpubImages(zip, content, updateState, options) {
         return { item, imageData: null, index };
       }
       
-      imageData = await imageToBase64(imageData, options);
+      imageData = await imageToBase64(imageData, { ...options, imageAlternatives: item.imageAlternatives });
       
       return { item, imageData, index };
     }

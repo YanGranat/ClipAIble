@@ -133,8 +133,10 @@ export function shouldIgnoreMetadataTitle(title) {
   
   const lower = trimmed.toLowerCase();
   const ignoredTitles = ['anonymous', '(anonymous)', 'untitled', 'untitled pdf'];
+  // Word processors and layout programs store the name of the working file here.
+  const fileName = /\.(?:indd|docx?|pdf|qx[dp]|tex|dvi|e?ps|rtf|odt|pptx?|xlsx?|cdr|ai|fm|pages|pub|wpd)$/i.test(trimmed);
   
-  return ignoredTitles.includes(lower);
+  return ignoredTitles.includes(lower) || fileName;
 }
 
 /** Use the file's name without copying its address or query into the document. */
@@ -173,7 +175,7 @@ function removeMetadataTitleHeading(elements, title) {
  * Priority:
  * 1. Metadata title (if not ignored)
  * 2. First short heading (<=100 chars)
- * 3. First sentence of first paragraph
+ * 3. File name when there is no heading, otherwise the first sentence
  * 4. First sentence of first element (convert heading to paragraph if needed)
  * 5. Filename
  * 
@@ -198,7 +200,7 @@ export function extractTitle({ metadataTitle, elements, url }) {
   
   // Priority 1: Metadata title (if not ignored)
   if (metadataTitle && !shouldIgnoreMetadataTitle(metadataTitle)) {
-    title = metadataTitle.trim();
+    title = metadataTitle.trim().replace(/^Microsoft (?:Office )?(?:Word|PowerPoint|Excel) - /i, '');
     removeMetadataTitleHeading(finalElements, title);
     log('[PDF v3] Title extracted from metadata', { title });
     return { title, elements: finalElements };
@@ -225,7 +227,13 @@ export function extractTitle({ metadataTitle, elements, url }) {
       }))
     });
     
-    const firstHeading = finalElements.find(el => el.type === 'heading');
+    let firstHeading = finalElements.find(el => el.type === 'heading');
+    // A label above the title of the first page is set smaller than the title.
+    for (const element of finalElements) {
+      if (!firstHeading || element.pageNum !== firstHeading.pageNum || element.type === 'paragraph') break;
+      if (element.type !== 'heading' || !element.text?.trim()) continue;
+      if (element.fontSize > firstHeading.fontSize * 1.15 && element.text.trim().length <= ELEMENT_DECISION.HEADING_MAX_LENGTH) firstHeading = element;
+    }
     log(`[PDF v3] extractTitle: Searching for heading - found=${!!firstHeading}, elementsCount=${finalElements.length}, types=${finalElements.map(el => el.type).join(',')}`);
     
     if (firstHeading && firstHeading.text) {
@@ -262,6 +270,13 @@ export function extractTitle({ metadataTitle, elements, url }) {
     }
   }
   
+  // A body paragraph must remain complete. Use the document's name rather than
+  // repeating its opening words in a generated title.
+  if (!finalElements.some(element => element.type === 'heading')) {
+    const filename = getPdfFilenameTitle(url);
+    if (filename) return { title: filename, elements: finalElements };
+  }
+
   // Priority 3: First sentence of first paragraph
   if (finalElements.length > 0) {
     const titleFromSentence = extractTitleFromFirstSentence(finalElements);

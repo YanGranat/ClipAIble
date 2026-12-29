@@ -109,7 +109,8 @@ export async function callWithRetry(fn, options = {}) {
             const required = Number.isFinite(seconds) ? seconds * 1000 : Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
             delay = Math.max(delay, required);
             if (delay > maximumDelay) throw exhaust(error);
-            delay += delay * Math.random() * 0.2;
+            // Jitter must not push an acceptable server delay over the limit.
+            delay += Math.min(delay * Math.random() * 0.2, maximumDelay - delay);
           } else delay *= 0.8 + Math.random() * 0.4;
           delay = Math.max(0, Math.floor(delay));
           if (delay > maximumDelay || delay >= deadline - Date.now()) throw exhaust(error);

@@ -24,7 +24,17 @@ export function transformTextItems(textItems, viewport, pageNum) {
     return [];
   }
 
-  return textItems
+  // PDF.js emits a measured word space between runs of different fonts as an item of its own.
+  const spaced = new Set();
+  let space = false;
+  for (const item of textItems) {
+    if (!item.str) continue;
+    if (!item.str.trim()) { space = !item.hasEOL; continue; }
+    if (space) spaced.add(item);
+    space = false;
+  }
+
+  const transformed = textItems
     .filter(item => item.str && item.str.trim().length > 0)
     .map((item, index) => {
       const transform = item.transform || [1, 0, 0, 1, 0, 0];
@@ -58,9 +68,69 @@ export function transformTextItems(textItems, viewport, pageNum) {
         transform: transform,
         // Store any direct formatting info if PDF.js provides it (usually it doesn't)
         directFontWeight: item.fontWeight || null,
-        directFontStyle: item.fontStyle || null
+        directFontStyle: item.fontStyle || null,
+        ...(spaced.has(item) ? { spaceBefore: true } : {})
       };
     });
+  attachDropCaps(transformed);
+  attachScripts(transformed);
+  return transformed;
+}
+
+/** An initial set over several rows belongs to the first of them. */
+function attachDropCaps(items) {
+  if (items.length > 3000) return;
+  for (const cap of items) {
+    if (cap.dir === 'rtl' || !/^[\p{Pi}\p{Ps}"']?\p{Lu}$/u.test(cap.str.trim())) continue;
+    const beside = items.filter(item => item !== cap && item.str.trim() && item.fontSize * 1.8 <= cap.fontSize &&
+      item.x - cap.x - cap.width > -item.fontSize * 0.3 && item.x - cap.x - cap.width < item.fontSize * 0.8 &&
+      item.y > cap.y - cap.fontSize && item.y <= cap.y + item.fontSize * 0.3);
+    if (new Set(beside.map(item => Math.round(item.y))).size < 2) continue;
+    const first = beside.reduce((top, item) => item.y < top.y ? item : top);
+    if (!/^\p{L}/u.test(first.str.trim())) continue;
+    cap.baseline = first.y;
+    cap.fontSize = first.fontSize;
+    cap.width = first.x - cap.x;
+  }
+}
+
+const RAISED = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', '+': '⁺', '-': '⁻', '−': '⁻' };
+const LOWERED = { 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉', '+': '₊', '-': '₋', '−': '₋' };
+
+/** Keep exponents, indices and note marks on the baseline of the text they are attached to. */
+function attachScripts(items) {
+  for (const [index, item] of items.entries()) {
+    for (const base of [items[index - 1], items[index - 1]?.scriptBase, items[index + 1]]) {
+      if (!base || item.dir === 'rtl' || base.dir === 'rtl' || item.fontSize > (base.baseSize || base.fontSize) * 0.85) continue;
+      const em = base.baseSize || base.fontSize;
+      const gap = base !== items[index + 1] ? item.x - base.x - base.width : base.x - item.x - item.width;
+      if (gap < -em * 0.2 || gap > em * 0.25) continue;
+      const baseline = base.baseline ?? base.y;
+      const rise = (baseline - item.y) / em;
+      if (rise < -0.4 || rise > 0.75 || Math.abs(rise) < 0.08) continue;
+      item.baseline = baseline;
+      item.baseSize = em;
+      item.raised = rise > 0;
+      if (base !== items[index + 1]) item.scriptBase = base.scriptBase || base;
+      const digits = rise > 0 ? RAISED : LOWERED;
+      if (/^[\d+\-−,]*\d[\d+\-−,]*$/u.test(item.str.trim())) item.str = item.str.replace(/[\d+\-−]/gu, sign => digits[sign]);
+      break;
+    }
+  }
+  for (const item of items) delete item.scriptBase;
+  // An exponent printed over an index shares its place. Read the exponent through first.
+  for (let start = 0; start < items.length;) {
+    let end = start;
+    while (end < items.length && items[end].raised !== undefined && items[end].baseline === items[start].baseline) end++;
+    const run = items.slice(start, end);
+    const raised = run.filter(item => item.raised), lowered = run.filter(item => !item.raised);
+    if (raised.length && lowered.length && Math.min(...raised.map(item => item.x + item.width)) > Math.min(...lowered.map(item => item.x)) &&
+      Math.min(...lowered.map(item => item.x + item.width)) > Math.min(...raised.map(item => item.x))) {
+      const left = Math.min(...run.map(item => item.x));
+      [...raised.sort((a, b) => a.x - b.x), ...lowered.sort((a, b) => a.x - b.x)].forEach((item, index) => { item.sortX = left + index * 1e-3; });
+    }
+    start = Math.max(end, start + 1);
+  }
 }
 
 /**

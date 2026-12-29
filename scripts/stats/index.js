@@ -39,7 +39,7 @@ function getDefaultStats() {
       audio: 0
     },
     byMonth: {},  // { "2025-12": 5, "2025-11": 3 }
-    topSites: {}, // { "medium.com": 12, "habr.com": 5 }
+    topSites: {}, // Counts by hostname
     totalProcessingTime: 0, // in milliseconds
     lastSaved: null, // timestamp
     history: [],
@@ -268,7 +268,8 @@ async function recordSaveUnlocked(data) {
  */
 export async function getFormattedStats() {
   try {
-    const stats = await loadStats();
+    // Zeros would hide a record that can no longer be read or extended.
+    const stats = await readStats();
     
     // Get top 5 sites
     const topSitesArray = Object.entries(stats.topSites)

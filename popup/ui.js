@@ -275,6 +275,7 @@ export function initUI(deps) {
         : translation.params;
       text = formatMessage(translation.key, currentLanguage, params);
       if (translation.detailKey) text += '\n' + formatMessage(translation.detailKey, currentLanguage);
+      if (translation.source) text = translation.source + '\n' + text;
     }
     elements.statusDot.className = 'status-dot';
     if (type === 'processing') {
@@ -337,7 +338,7 @@ export function initUI(deps) {
     toast.textContent = message;
     document.body.appendChild(toast);
 
-    const timeout = setTimeout(() => toast.remove(), 3000);
+    const timeout = setTimeout(() => toast.remove(), Math.min(15000, Math.max(3000, message.length * 70)));
     return () => { clearTimeout(timeout); toast.remove(); };
   }
 

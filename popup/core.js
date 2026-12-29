@@ -6,11 +6,12 @@ import { markdownToHtml as renderMarkdown } from '../scripts/utils/html/html.js'
 // content processing, summary generation, and state management
 
 // Import submodules
+import { inspectExportRequirements } from '../scripts/processing/export-credentials.js';
 import { initSummary } from './core/summary.js';
 import { initKeyTheses } from './core/key-theses.js';
 import { initProcessing } from './core/processing.js';
 import { initState } from './core/state.js';
-import { getActiveExportTab, getExportPageIssue, inspectExportRequirements, readExportCredentials, readExportOptions } from './core/export-readiness.js';
+import { getActiveExportTab, getExportPageIssue, readExportCredentials, readExportOptions } from './core/export-readiness.js';
 import { AUDIO_PREPARATION_PROMPT_KEY } from '../scripts/settings/prompt-catalog.js';
 import { OPENROUTER_KEY_SLOTS } from '../scripts/utils/storage/openrouter-key-slots.js';
 import { SUPERTONIC_MODEL_STATUS_KEY } from '../scripts/api/supertonic-config.js';
@@ -60,8 +61,11 @@ export function initCore(deps) {
 
   const markdownToHtmlFn = markdownToHtml || renderMarkdown;
 
+  // Resolve the popup's tab before installing its buttons. The worker will recheck the URL.
+  const sourceTab = getActiveExportTab().catch(() => null);
   const generationDependencies = {
-    elements, STORAGE_KEYS, t, getUILanguage, logError, log, logWarn, showToast, decryptApiKey,
+    sourceTab,
+    elements, STORAGE_KEYS, t, getUILanguage, logError, log, logWarn, showToast,
     getProviderFromModel, markdownToHtmlFn, sanitizeMarkdownHtml
   };
   const summaryModule = initSummary(generationDependencies);
@@ -80,12 +84,13 @@ export function initCore(deps) {
     startTimerDisplay,
     checkSummaryStatus: summaryModule.checkSummaryStatus,
     checkKeyThesesStatus: keyThesesModule.checkKeyThesesStatus,
+    getActiveTab: getActiveExportTab,
     async getExportReadiness() {
       const options = readExportOptions(elements, getProviderFromModel);
-      const inputs = readExportCredentials(elements);
       const tab = await getActiveExportTab();
       const pageIssue = getExportPageIssue(tab);
       if (pageIssue) return pageIssue;
+      const inputs = readExportCredentials(elements, options, tab.url);
       return (await inspectExportRequirements(options, inputs, decryptApiKey, t, tab.url)).issue;
     },
     stateRefs
@@ -115,6 +120,7 @@ export function initCore(deps) {
 
   // Initialize processing after the popup state owner.
   const processingModule = initProcessing({
+    sourceTab,
     elements,
     t,
     logError,
@@ -124,7 +130,6 @@ export function initCore(deps) {
     setStatus,
     setProgress,
     stopTimerDisplay,
-    decryptApiKey,
     getProviderFromModel,
     startStatePolling: stateModule.startStatePolling,
     checkProcessingState: stateModule.checkProcessingState,

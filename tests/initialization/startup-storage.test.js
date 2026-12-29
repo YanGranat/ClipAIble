@@ -16,28 +16,40 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   { audio_voice_map: { current: { offline: 'en_US-lessac-medium' } } },
-  { audio_voice_map: { offline: 'en_GB-alan-medium' } },
-  { audio_voice: 'en_US-ljspeech-high' }
-])('migrates a saved English Piper voice once and preserves subsequent manual choices', async old => {
+  { audio_voice_map: { offline: 'en_US-lessac-medium' } },
+  { audio_voice: 'en_US-lessac-medium' }
+])('migrates only the former Piper default and preserves a subsequent manual selection', async old => {
   Object.assign(data, { audio_provider: 'offline' }, old);
   await initializeDefaultSettings();
   expect(data.audio_voice_map).toEqual({ current: { offline: 'auto' }, version: 2 });
   expect(data.audio_voice).toBe('auto');
-  data.audio_voice_map.current.offline = data.audio_voice = 'en_US-amy-medium';
+  data.audio_voice_map.current.offline = data.audio_voice = 'en_US-lessac-medium';
   await initializeDefaultSettings();
-  expect(data.audio_voice_map.current.offline).toBe('en_US-amy-medium');
-  expect(data.audio_voice).toBe('en_US-amy-medium');
+  expect(data.audio_voice_map.current.offline).toBe('en_US-lessac-medium');
+  expect(data.audio_voice).toBe('en_US-lessac-medium');
 });
 
-it('preserves the other active provider, its voice and non-English Piper preferences', async () => {
+it.each([
+  { audio_voice_map: { current: { offline: 'en_US-lessac-high', openai: 'marin' } } },
+  { audio_voice_map: { offline: 'en_GB-alan-medium' } },
+  { audio_voice: 'en_US-ljspeech-high' },
+  { audio_voice_map: { current: { offline: 'fr_FR-siwis-medium' } } }
+])('preserves an explicitly selected legacy Piper voice', async old => {
+  Object.assign(data, { audio_provider: 'offline' }, old);
+  const before = structuredClone(data);
+  await initializeDefaultSettings();
+  expect(data).toEqual(before);
+});
+
+it('keeps a different provider active when migrating the former Piper default', async () => {
   Object.assign(data, { audio_provider: 'openai', audio_voice: 'marin',
-    audio_voice_map: { current: { offline: 'en_US-amy-medium', openai: 'marin' } } });
+    audio_voice_map: { current: { offline: 'en_US-lessac-medium', openai: 'marin' } } });
   await initializeDefaultSettings();
   expect(data).toMatchObject({ audio_provider: 'openai', audio_voice: 'marin',
     audio_voice_map: { current: { offline: 'auto', openai: 'marin' } } });
-  data.audio_voice_map = { current: { offline: 'fr_FR-siwis-medium' } };
+  data.audio_voice_map = { current: { offline: 'en_US-amy-medium' } };
   await initializeDefaultSettings();
-  expect(data.audio_voice_map.current.offline).toBe('fr_FR-siwis-medium');
+  expect(data.audio_voice_map.current.offline).toBe('en_US-amy-medium');
 });
 
 it('propagates a failed migration read so startup can be retried', async () => {
@@ -47,9 +59,12 @@ it('propagates a failed migration read so startup can be retried', async () => {
   expect(storage.set).not.toHaveBeenCalled();
 });
 
-it('propagates a failed defaults write while preserving existing preferences', async () => {
+it('keeps untouched cache controls absent and propagates failed migration writes', async () => {
   const error = new Error('Storage unavailable');
   delete data.use_selector_cache;
+  await initializeDefaultSettings();
+  expect(data).not.toHaveProperty('use_selector_cache');
+  data.transcription_settings_cleaned = false;
   storage.set.mockRejectedValueOnce(error);
   await expect(initializeDefaultSettings()).rejects.toBe(error);
   expect(data.enable_selector_caching).toBe(false);

@@ -50,8 +50,10 @@ function collateLeftToRight(items, xTolerance) {
   let previousEnd = null;
   for (const item of items) {
     const start = item.x || 0;
-    if (previousEnd !== null && start > previousEnd + xTolerance) text += ' ';
-    previousEnd = start + (item.width || 0);
+    // An item number is a word of its own, however tight the setting.
+    const tolerance = item.spaceBefore || /^\s*\(?\d{1,3}[.)]$/.test(text) && /^\p{L}/u.test(item.str ?? item.text ?? '') ? 0 : xTolerance;
+    if (previousEnd !== null && item.sortX === undefined && start > previousEnd + tolerance) text += ' ';
+    previousEnd = Math.max(item.sortX === undefined ? -Infinity : previousEnd ?? -Infinity, start + (item.width || 0));
     text += (item.str || '').replace(/\u00AD/g, '');
   }
   return text;
@@ -64,7 +66,7 @@ function collateLeftToRight(items, xTolerance) {
  * @returns {string} Line text
  */
 export function collateLine(items, xTolerance = 3) {
-  const sortedItems = [...items].sort((a, b) => a.x - b.x);
+  const sortedItems = [...items].sort((a, b) => (a.sortX ?? a.x) - (b.sortX ?? b.x));
   const text = isRightToLeftText(sortedItems)
     ? collateRightToLeft(sortedItems, xTolerance)
     : collateLeftToRight(sortedItems, xTolerance);

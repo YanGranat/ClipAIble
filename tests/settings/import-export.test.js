@@ -35,12 +35,14 @@ it('round trips direct downloads and rejects non-boolean opt-ins', async () => {
 });
 
 it('distinguishes a historical Piper recording preference from an explicit choice in a new backup', async () => {
-  stored = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_US-amy-medium' }, version: 2 } };
+  stored = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_US-lessac-medium' }, version: 2 } };
   const backup = await exportSettings();
   stored = {};
   await importSettings(backup.data);
-  expect(readAudioPreferences(stored).voices.offline).toBe('en_US-amy-medium');
+  expect(readAudioPreferences(stored).voices.offline).toBe('en_US-lessac-medium');
   await importSettings(JSON.stringify({ settings: { audio_voice_map: { offline: 'en_US-amy-medium' } } }), { overwriteExisting: true });
+  expect(readAudioPreferences(stored).voices.offline).toBe('en_US-amy-medium');
+  await importSettings(JSON.stringify({ settings: { audio_voice_map: { offline: 'en_US-lessac-medium' } } }), { overwriteExisting: true });
   expect(readAudioPreferences(stored).voices.offline).toBe('auto');
 });
 
@@ -291,13 +293,33 @@ describe('settings import and export', () => {
     expect(stored).toEqual(oldSettings);
     stored = {};
     await importSettings(JSON.stringify({ settings: oldSettings }));
-    expect(stored).toEqual({ ...currentSettings, use_selector_cache: true, enable_selector_caching: true });
+    expect(stored).toEqual(currentSettings);
   });
 
   it('keeps an explicitly saved current voice model when overwrite is off', async () => {
     stored = { google_tts_model: 'gemini-3.8-flash-tts' };
     await importSettings(JSON.stringify({ settings: { google_tts_model: 'gemini-2.5-flash-preview-tts' } }));
     expect(stored.google_tts_model).toBe('gemini-3.8-flash-tts');
+  });
+
+  it('does not claim untouched preferences and keeps explicit choices on additive imports', async () => {
+    stored = { enable_statistics: true, model_by_provider: { openai: 'sample-original' },
+      audio_voice_map: { version: 2, current: { offline: 'en_US-amy-medium' } } };
+    await importSettings(JSON.stringify({ settings: { ui_language: 'en' } }));
+    expect(stored).not.toHaveProperty('use_selector_cache');
+    await importSettings(JSON.stringify({ settings: {
+      use_selector_cache: false, enable_statistics: false,
+      model_by_provider: { claude: 'sample-new', openai: 'sample-replacement' },
+      audio_voice_map: { current: { offline: 'auto', openai: 'cedar' } }
+    } }));
+    expect(stored).toEqual({ ui_language: 'en', use_selector_cache: false, enable_statistics: true,
+      model_by_provider: { openai: 'sample-original', claude: 'sample-new' },
+      audio_voice_map: { version: 2, current: { offline: 'en_US-amy-medium', openai: 'cedar' } } });
+  });
+
+  it.each([['small', 24], ['medium', 31], ['large', 38], ['xlarge', 45]])('imports the legacy %s font size', async (name, size) => {
+    await importSettings(JSON.stringify({ settings: { pdf_font_size: name } }));
+    expect(stored.pdf_font_size).toBe(size);
   });
 
   it('rejects non-string scalar settings and malformed nested settings', async () => {

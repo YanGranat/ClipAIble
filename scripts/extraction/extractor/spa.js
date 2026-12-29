@@ -44,6 +44,14 @@ function hasCompleteStaticArticle(doc, article) {
   return true;
 }
 
+/** Older hand-made pages keep a finished text in FONT, BR or table markup that no content selector knows. */
+function hasLongUnmarkedText(doc) {
+  if (doc.readyState !== 'complete' || !doc.body || isSpaPage(doc)) return false;
+  const length = text => (text || '').replace(/\s+/g, ' ').trim().length;
+  const linked = Array.from(doc.links).reduce((sum, link) => sum + length(link.textContent), 0);
+  return length(doc.body.innerText ?? doc.body.textContent) - linked >= 3000;
+}
+
 /**
  * Wait for content to load on SPA/dynamic pages
  * Polls for substantial content before proceeding with extraction
@@ -128,7 +136,7 @@ export async function waitForContentLoad(doc, { layoutOnly = false } = {}) {
     if (pendingLayout) return false;
     if (layoutOnly) return true;
     if ([doc.body, main, article].some(owner => owner?.closest(BUSY_REGION))) return false;
-    return hasContent() || hasCompleteStaticArticle(doc, article);
+    return hasContent() || hasCompleteStaticArticle(doc, article) || hasLongUnmarkedText(doc);
   }
 
   if (readyToRead()) {

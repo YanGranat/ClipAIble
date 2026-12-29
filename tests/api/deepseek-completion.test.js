@@ -61,6 +61,8 @@ describe('DeepSeek response completion', () => {
     });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(stream)));
     await expect(textCall()).resolves.toBe('Complete.');
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.deepseek.com/v1/chat/completions',
+      expect.objectContaining({ method: 'POST', redirect: 'error', credentials: 'omit' }));
     expect(cancelled).toHaveBeenCalledTimes(1);
   });
 

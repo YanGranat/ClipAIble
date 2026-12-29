@@ -1,16 +1,18 @@
 // @ts-check
 // HTML utilities for extraction
 
-import { log } from '../utils/logging.js';
+import { log, logWarn } from '../utils/logging.js';
 import { CONFIG } from '../utils/config.js';
 import { renderContentText, stripHtml } from '../utils/html/html.js';
 import { decodeEntities, escapeText, tokenizeHtml } from '../utils/html/tokenizer.js';
 import { collectRenderedFragmentIds } from '../generation/source-fragments.js';
+import { isActiveEditor } from './editable-fields.js';
 
 const OMITTED_ELEMENTS = new Set('script style template noscript iframe frame frameset noembed noframes object embed svg canvas form input textarea select option button plaintext xmp'.split(' '));
 const EMPTY_ELEMENTS = new Set('area base br col embed frame hr img input link meta param source track wbr'.split(' '));
 const STRUCTURE_ATTRIBUTES = new Set('id class role itemprop lang dir slot headers rel'.split(' '));
 const IMAGE_URL_ATTRIBUTES = new Set('src data-src data-lazy-src data-original data-original-src data-full-src data-high-res data-lazy'.split(' '));
+const LINKED_IMAGE = /^[^?#]*\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#]|$)/i;
 const PUBLICATION_METADATA = /^(?:article:published_time|datepublished|pubdate|publication_date|citation_publication_date|dc\.date(?:\.issued)?)$/i;
 const ARTICLE_TEST_IDS = new Set(['tweet', 'tweetText', 'twitterArticleReadView', 'twitterArticleRichTextView']);
 
@@ -61,12 +63,36 @@ function srcsetAttribute(tag, attribute) {
   return (tag === 'img' || tag === 'source') && ['srcset', 'data-srcset'].includes(attribute);
 }
 
+/**
+ * Does the element opened at this token carry the reading text rather than a control? Server-rendered sites
+ * wrap the whole page in one form, and an open cookie dialog marks the page behind it as hidden for assistive tools.
+ */
+function ownsReadingText(tokens, index) {
+  const { name } = tokens[index];
+  let depth = 1, length = 0, paragraphs = 0, control = '';
+  for (let next = index + 1; next < tokens.length && depth; next++) {
+    const token = tokens[next];
+    if (token.type === 'text') { if (!control) length += token.raw.trim().length; continue; }
+    if (token.type !== 'tag') continue;
+    if (token.name === name) depth += token.closing ? -1 : token.raw.endsWith('/>') ? 0 : 1;
+    if (control ? token.closing && token.name === control : ['select', 'textarea'].includes(token.name)) control = control ? '' : token.name;
+    if (token.name === 'p' && !token.closing) paragraphs++;
+  }
+  return length >= 1000 && paragraphs >= 3;
+}
+
 /** Keep article structure for the model and retain private resource URLs only for the local export. */
 export function projectArticleHtml(html, sourceUrl) {
   const references = new Map();
   const aliases = new Map();
+  const images = new Set();
   let namespace;
   let documentBase;
+  const recordImage = value => {
+    const address = resolveReference(value.trim(), documentBase || pageUrlForAI(sourceUrl) || sourceUrl);
+    if (value.trim() && address && /^(?:https?:|data:image\/)/i.test(address)) images.add(address);
+    return value;
+  };
   const projectUrl = value => {
     let url = value.trim();
     if (!url || /^(?:javascript|vbscript):/i.test(url.replace(/[\u0000-\u0020]/g, ''))) return '';
@@ -85,13 +111,16 @@ export function projectArticleHtml(html, sourceUrl) {
   };
   const blocked = [];
   const output = [];
-  for (const token of tokenizeHtml(html, { skipRawText: true })) {
+  let headingDepth = 0;
+  const tokens = tokenizeHtml(html, { skipRawText: true });
+  for (const [index, token] of tokens.entries()) {
     if (token.type === 'comment') continue;
     if (token.type === 'text') {
       if (!blocked.length) output.push(token.raw);
       continue;
     }
     const { name, closing } = token;
+    if (/^h[1-6]$/.test(name)) headingDepth = closing ? 0 : 1;
     if (closing) {
       if (blocked.length) {
         const matching = blocked.lastIndexOf(name);
@@ -101,8 +130,11 @@ export function projectArticleHtml(html, sourceUrl) {
     }
     const attributes = new Map();
     for (const attr of token.attrs) if (!attributes.has(attr.name)) attributes.set(attr.name, decodeEntities(attr.value));
-    const isHidden = attributes.has('hidden') || attributes.has('inert') || attributes.get('aria-hidden')?.toLowerCase() === 'true' ||
+    const isHidden = isActiveEditor(attributes) || attributes.has('hidden') ||
+      attributes.has('inert') || attributes.get('aria-hidden')?.toLowerCase() === 'true' && (blocked.length > 0 || !ownsReadingText(tokens, index)) ||
       /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!\s*important)?\s*(?:;|$)/i.test(attributes.get('style') || '');
+    // The wrapper goes, its text stays: a page-wide form, or the button that opens an accordion section.
+    if (!blocked.length && !isHidden && (name === 'form' && ownsReadingText(tokens, index) || name === 'button' && headingDepth)) continue;
     if (blocked.length || isHidden || OMITTED_ELEMENTS.has(name)) {
       if (!EMPTY_ELEMENTS.has(name) && !token.raw.endsWith('/>')) blocked.push(name);
       continue;
@@ -122,8 +154,12 @@ export function projectArticleHtml(html, sourceUrl) {
     const allowed = [];
     for (const [attribute, value] of attributes) {
       let projected;
+      if (imageReference(name, attribute) || (name === 'video' && attribute === 'poster') || (name === 'a' && attribute === 'href' && LINKED_IMAGE.test(value))) recordImage(value);
       if (urlAttribute(name, attribute)) projected = projectUrl(value);
-      else if (srcsetAttribute(name, attribute)) projected = mapSrcset(value, projectUrl);
+      else if (srcsetAttribute(name, attribute)) {
+        mapSrcset(value, recordImage);
+        projected = mapSrcset(value, projectUrl);
+      }
       else if ((STRUCTURE_ATTRIBUTES.has(attribute) || (name === 'a' && attribute === 'name')) &&
         /^[\p{L}\p{N}_:.\-\s]{1,256}$/u.test(value)) projected = value;
       else if (attribute === 'data-testid' && ARTICLE_TEST_IDS.has(value)) projected = value;
@@ -136,7 +172,37 @@ export function projectArticleHtml(html, sourceUrl) {
     }
     output.push(`<${name}${allowed.length ? ` ${allowed.join(' ')}` : ''}>`);
   }
-  return { html: output.join(''), references };
+  return { html: output.join(''), references, images };
+}
+
+function resolveReference(value, base) {
+  try { return new URL(value, base || undefined).href; }
+  catch { return ''; }
+}
+
+/**
+ * Bind image items of a model reply to addresses present in the source page.
+ * Page text can steer the model, so an address of its own would let it send
+ * article text to a stranger's server as soon as the export loads the image.
+ * The visible description of a rejected image stays as text.
+ * @param {Array<any>} content
+ * @param {Set<string>} images - Absolute addresses collected by projectArticleHtml
+ * @param {string} sourceUrl
+ */
+export function keepSourceImages(content, images, sourceUrl) {
+  const base = pageUrlForAI(sourceUrl) || sourceUrl;
+  let rejected = 0;
+  const result = content.flatMap(item => {
+    if (item?.type !== 'image') return [item];
+    const { base64: _unused, imageAlternatives: _untrusted, ...image } = item;
+    const address = typeof item.src === 'string' ? resolveReference(item.src.trim(), base) : '';
+    if (images.has(address)) return [{ ...image, src: address }];
+    rejected++;
+    const text = (typeof item.caption === 'string' && item.caption ? stripHtml(item.caption) : String(item.alt ?? '')).trim();
+    return text ? [{ type: 'paragraph', text, format: 'text' }] : [];
+  });
+  if (rejected) logWarn('AI Extract returned images absent from the page', { rejected });
+  return result;
 }
 
 /** Restore only link and resource references emitted by this extraction. */
@@ -217,47 +283,69 @@ export function trimHtmlForAnalysis(html, maxLength = CONFIG.MAX_HTML_FOR_ANALYS
   return trimmed;
 }
 
+const CHUNK_BLOCKS = new Set('p h1 h2 h3 h4 h5 h6 div section article main header footer aside ul ol dl table pre blockquote figure hr li dt dd tr'.split(' '));
+const CHUNK_UNITS = new Set('ul ol dl table pre blockquote figure'.split(' '));
+
+/** Positions between complete blocks: outside any list, table or quotation, and between the rows inside one. */
+function findChunkBoundaries(html) {
+  const between = [], inside = [];
+  let depth = 0, previousBreak = -1;
+  for (const match of html.matchAll(/<(\/?)([a-z][a-z\d-]*)(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
+    const name = match[2].toLowerCase();
+    const end = match.index + match[0].length;
+    if (name === 'br') {
+      if (previousBreak >= 0 && !html.slice(previousBreak, match.index).trim()) inside.push(end);
+      previousBreak = end;
+      continue;
+    }
+    if (!CHUNK_BLOCKS.has(name)) continue;
+    const closing = Boolean(match[1]);
+    if (closing && CHUNK_UNITS.has(name)) depth = Math.max(0, depth - 1);
+    (depth ? inside : between).push(closing ? end : match.index);
+    if (!closing && CHUNK_UNITS.has(name)) depth++;
+  }
+  return [between, inside];
+}
+
 /**
- * Split HTML into chunks for processing
+ * Split HTML into chunks for processing. A boundary between complete blocks needs no overlap:
+ * a repeated passage would come back from the model as repeated article text.
  * @param {string} html - HTML to split
  * @param {number} chunkSize - Maximum chunk size
- * @param {number} overlap - Overlap between chunks
+ * @param {number} overlap - Overlap between chunks when a single block is longer than a chunk
  * @returns {Array<string>} Array of HTML chunks
  */
 export function splitHtmlIntoChunks(html, chunkSize = CONFIG.CHUNK_SIZE, overlap = CONFIG.CHUNK_OVERLAP) {
   log('splitHtmlIntoChunks', { htmlLength: html.length, chunkSize, overlap });
   
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new RangeError('Invalid chunk size');
+  overlap = Math.min(Math.max(0, Math.trunc(overlap) || 0), Math.floor(chunkSize / 3));
   if (html.length <= chunkSize) {
     log('No splitting needed');
     return [html];
   }
 
   const chunks = [];
+  const boundaries = findChunkBoundaries(html);
   let position = 0;
 
   while (position < html.length) {
-    let end = position + chunkSize;
-    
-    if (end >= html.length) {
+    const limit = position + chunkSize;
+    if (limit >= html.length) {
       chunks.push(html.substring(position));
       break;
     }
 
-    // Try to break at tag boundary
-    let breakPoint = html.lastIndexOf('>', end);
-    if (breakPoint > position + chunkSize - 5000) {
-      end = breakPoint + 1;
-    } else {
-      const tagBreaks = ['</p>', '</div>', '</section>', '</article>'];
-      for (const tag of tagBreaks) {
-        const tagPos = html.lastIndexOf(tag, end);
-        if (tagPos > position + chunkSize - 10000) {
-          end = tagPos + tag.length;
-          break;
-        }
-      }
+    const boundary = boundaries.map(list => list.filter(offset => offset <= limit && offset > position + chunkSize / 2).pop())
+      .find(offset => offset !== undefined);
+    if (boundary !== undefined) {
+      chunks.push(html.substring(position, boundary));
+      position = boundary;
+      continue;
     }
 
+    const tagEnd = html.lastIndexOf('>', limit - 1);
+    const end = tagEnd >= Math.max(position + chunkSize / 2, limit - 5000) ? tagEnd + 1 : limit;
     chunks.push(html.substring(position, end));
     position = end - overlap;
   }

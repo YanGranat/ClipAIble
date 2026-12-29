@@ -1,5 +1,5 @@
 import { concatenateWav, readWav } from '../utils/wav.js';
-import { concatenateMp3, isWavBuffer, pcmToWav } from './audio-format.js';
+import { concatenateMp3, isWavBuffer, pcmToWav, readMp3 } from './audio-format.js';
 import { textToSpeech as openaiTTS } from './openai-tts.js';
 // @ts-check
 // Text-to-Speech API module for ClipAIble extension
@@ -7,6 +7,7 @@ import { textToSpeech as openaiTTS } from './openai-tts.js';
 
 import { log, logError, logDebug, logWarn } from '../utils/logging.js';
 import { callWithRetry } from '../utils/retry.js';
+import { CONFIG } from '../utils/config.js';
 import { DEFAULT_GOOGLE_TTS_MODEL, getDefaultTtsVoice, getOpenRouterTtsModel, resolveOpenRouterTtsSelection, OPENAI_TTS_MAX_INPUT } from './tts-catalog.js';
 import { splitNarrationText } from '../utils/narration-chunks.js';
 import { SUPERTONIC_MAX_INPUT } from './supertonic-config.js';
@@ -185,11 +186,26 @@ async function textToSpeechOpenAI(text, apiKey, options = {}) {
     markProcessingRequestStarted(options.processingRunId);
     return openaiTTS(text, apiKey, { ...options, signal });
   }, {
+    ...CONFIG.SPEECH_RETRY,
     signal: options.signal ?? (options.processingRunId === undefined ? undefined : getProcessingSignal(options.processingRunId)),
     checkCancelled: () => checkCancellation('OpenAI TTS retry', options.processingRunId),
     shouldRetry: error => error.retryable === false ? false : undefined,
     onRetry: (attempt, delay) => log(`TTS API retry attempt ${attempt}, waiting ${delay}ms...`)
   });
+}
+
+const DENSE_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const GEMINI_DENSE_SCRIPT_INPUT = 2000;
+
+/**
+ * One Gemini response holds at most 16,384 audio tokens, about 11 minutes. A Chinese, Japanese or Korean
+ * character takes several times longer to speak than a letter, so the same text length would be cut off.
+ */
+function getSpeechPartLimit(provider, openrouterModel, text) {
+  const limit = getTtsInputLimit(provider, openrouterModel);
+  const gemini = provider === 'google' || (provider === 'openrouter' && getOpenRouterTtsModel(openrouterModel).id.startsWith('google/'));
+  const dense = gemini && (text.match(DENSE_SCRIPT)?.length || 0) > text.length / 5;
+  return dense ? Math.min(limit, GEMINI_DENSE_SCRIPT_INPUT) : limit;
 }
 
 export function getTtsInputLimit(provider, openrouterModel = undefined) {
@@ -502,7 +518,7 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
   if (provider === 'respeecher') {
     options = { ...options, language: resolveRespeecherLanguage(chunks.map(chunk => chunk.text).join('\n'), options.language) };
   }
-  const maxInput = getTtsInputLimit(provider, options.openrouterTtsModel);
+  const maxInput = getSpeechPartLimit(provider, options.openrouterTtsModel, chunks.map(chunk => chunk.text).join('\n'));
   const routerSelection = provider === 'openrouter'
     ? resolveOpenRouterTtsSelection(options.openrouterTtsModel, options.openrouterTtsVoice) : null;
   
@@ -526,7 +542,7 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
   const expandedChunks = [];
   for (const chunk of chunks) {
     const text = routerSelection ? normalizeOpenRouterSpeechInput(chunk.text, routerSelection.model, routerSelection.voice) : chunk.text;
-    const parts = splitNarrationText(text, maxInput, { preferCompleteSentences: provider === 'supertonic' });
+    const parts = splitNarrationText(text, maxInput, { preferCompleteSentences: true });
     for (let i = 0; i < parts.length; i++) {
       expandedChunks.push({
         text: parts[i],
@@ -607,6 +623,7 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
     });
   }
   
+  let sound = null;
   try {
     for (let i = 0; i < expandedChunks.length; i++) {
       await checkCancellation(`TTS chunk ${i + 1}/${expandedChunks.length}`, options.processingRunId);
@@ -621,6 +638,8 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
         ? await textToSpeechOpenAI(chunk.text, apiKey, options)
         : await textToSpeech(chunk.text, apiKey, requestOptions);
       await checkCancellation('TTS response', options.processingRunId);
+      // An unusable part must stop the job before the remaining parts are requested.
+      sound = checkSpeechPart(audioBuffer, sound);
       markProcessingRequestStarted(options.processingRunId);
       audioBuffers.push(audioBuffer);
       completedCharacters += chunk.text.length;
@@ -651,6 +670,18 @@ export async function chunksToSpeech(chunks, apiKey, options = {}, updateState =
   log('=== CONCATENATION COMPLETE ===', { chunkCount: audioBuffers.length, totalSize: concatenated instanceof Blob ? concatenated.size : concatenated.byteLength });
   
   return concatenated;
+}
+
+/** Validate one speech part and require the sound format of the first part. */
+function checkSpeechPart(audio, expected) {
+  const { encoding, bits, sampleRate, channels } = isWavBuffer(audio) ? readWav(audio).format : { encoding: 'mp3', bits: 0, ...readMp3(audio) };
+  const sound = [encoding, sampleRate, channels, bits].join();
+  if (expected && sound !== expected) {
+    throw Object.assign(new Error('The speech service changed the audio format.'), {
+      translationKey: 'errorTtsInvalidAudio', translationParams: {}, retryable: false
+    });
+  }
+  return sound;
 }
 
 /**

@@ -41,7 +41,7 @@ describe('Table translation ownership', () => {
     const original = { content: [table()] }, before = structuredClone(original);
     const seen = translator();
     const result = await translateContent(original, 'fr', 'synthetic-key', 'gpt-example', undefined, { provider: 'openai' });
-    expect(seen).toEqual(['<span>Group</span>', 'Reading', 'Dawn', 'Dusk', 'North', '11', '19', '23', '29']);
+    expect(seen).toEqual(['<span id="1">Group</span>', 'Reading', 'Dawn', 'Dusk', 'North', '11', '19', '23', '29']);
     const translated = result.content[0];
     expect(translated.headers).toEqual(['Translated <span id="group-label">Group</span>', 'Translated Reading', 'Translated Reading']);
     expect(translated.rows[0][0]).toBe('Translated <span>Group</span>');

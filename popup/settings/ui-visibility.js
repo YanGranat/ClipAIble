@@ -50,14 +50,14 @@ export function initUIVisibility(deps) {
   function updateAbstractVisibility() {
     const format = elements.mainFormatSelect?.value;
     const visible = supportsDocumentAbstract(elements.modeSelect?.value, format);
-    setDisplayForIds(['generateAbstract'], visible ? 'block' : 'none');
+    setDisplayForIds(['generateAbstract'], visible);
   }
 
   // Show/hide cache option based on mode
   function updateCacheVisibility() {
     const mode = elements.modeSelect.value;
     // Show cache option for both automatic and selector modes
-    elements.useCacheGroup.style.display = (mode === 'automatic' || mode === 'selector') ? 'flex' : 'none';
+    elements.useCacheGroup.classList.toggle('hidden', mode !== 'automatic' && mode !== 'selector');
   }
 
   // Show/hide translation-related UI based on language selection
@@ -81,15 +81,15 @@ export function initUIVisibility(deps) {
       languageSelect.value === targetLanguage && translateImages.checked === translateImagesEnabled;
     const shouldShowTranslateImages = elements.modeSelect?.value !== 'ocr' && supportsImageTranslation(format) && isTranslating;
     const active = shouldShowTranslateImages && translateImagesEnabled;
-    setElementGroupDisplay('translateImagesGroup', shouldShowTranslateImages ? 'block' : 'none');
-    setElementGroupDisplay('imageTranslationProviderGroup', active ? 'block' : 'none');
+    setElementGroupDisplay('translateImagesGroup', shouldShowTranslateImages);
+    setElementGroupDisplay('imageTranslationProviderGroup', active);
     const showGoogleSettings = active && provider === 'gemini';
     const showOpenRouterImages = active && provider === 'openrouter';
-    setElementGroupDisplay('openrouterImageModelGroup', showOpenRouterImages ? 'block' : 'none');
-    setElementGroupDisplay('openrouterImageKeyGroup', showOpenRouterImages ? 'block' : 'none');
-    setElementGroupDisplay('openaiImageKeyGroup', active && provider === 'openai' ? 'block' : 'none');
-    setElementGroupDisplay(ELEMENT_IDS.GEMINI_IMAGE_MODEL, showGoogleSettings ? 'block' : 'none');
-    setElementGroupDisplay('googleApiGroup', showGoogleSettings ? 'block' : 'none');
+    setElementGroupDisplay('openrouterImageModelGroup', showOpenRouterImages);
+    setElementGroupDisplay('openrouterImageKeyGroup', showOpenRouterImages);
+    setElementGroupDisplay('openaiImageKeyGroup', active && provider === 'openai');
+    setElementGroupDisplay(ELEMENT_IDS.GEMINI_IMAGE_MODEL, showGoogleSettings);
+    setElementGroupDisplay('googleApiGroup', showGoogleSettings);
 
     const uiLanguage = await getUILanguage();
     if (!isCurrent()) return;
@@ -169,7 +169,7 @@ export function initUIVisibility(deps) {
       hideAllAudioFields();
     } else {
       // Audio format selected: Show provider selector and update provider-specific UI
-      setElementGroupDisplay('audioProviderGroup', 'flex');
+      setElementGroupDisplay('audioProviderGroup', true);
       // updateAudioProviderUI() will show/hide provider-specific fields based on selected provider
       updateAudioProviderUI();
     }
@@ -178,19 +178,7 @@ export function initUIVisibility(deps) {
     // PDF-SPECIFIC SETTINGS VISIBILITY
     // ============================================
     // Page mode (single/multi-page) is only for PDF
-    const pageModeGroup = getElement('pageModeGroup');
-    if (pageModeGroup) {
-      const pageModeContainer = pageModeGroup.closest('.setting-item') || pageModeGroup;
-      if (pageModeContainer instanceof HTMLElement) {
-        if (isPdf) {
-          pageModeContainer.classList.remove('hidden');
-          pageModeContainer.style.display = 'flex';
-        } else {
-          pageModeContainer.classList.add('hidden');
-          pageModeContainer.style.display = 'none';
-        }
-      }
-    }
+    setElementGroupDisplay('pageModeGroup', isPdf);
 
     // PDF styling controls (colors, fonts, presets) are only for PDF
     // Note: Some elements are direct IDs, some are inside .setting-item containers
@@ -208,7 +196,7 @@ export function initUIVisibility(deps) {
       'linkColor',
       'linkColorText'
     ];
-    setDisplayForIds(pdfStyleIds, showStyleSettings ? 'block' : 'none');
+    setDisplayForIds(pdfStyleIds, showStyleSettings);
     
     const pdfStyleActions = [
       getElement(ELEMENT_IDS.PDF_SETTINGS_DIVIDER),
@@ -223,7 +211,7 @@ export function initUIVisibility(deps) {
     // TOC AND ABSTRACT VISIBILITY
     // ============================================
     // TOC and abstract are not applicable for audio format
-    setDisplayForIds(['generateToc'], isAudio ? 'none' : 'block');
+    setDisplayForIds(['generateToc'], !isAudio);
     updateAbstractVisibility();
     
     // ============================================
@@ -231,15 +219,7 @@ export function initUIVisibility(deps) {
     // ============================================
     // Language selector: Show for ALL formats including audio
     // Audio needs target language to know in which language to generate speech
-    const languageSelect = getElement('languageSelect');
-    if (languageSelect) {
-      const languageSelectContainer = languageSelect.closest('.setting-item');
-      if (languageSelectContainer) {
-        // Show for all formats (including audio)
-        languageSelectContainer.classList.remove('hidden');
-        languageSelectContainer.style.display = 'block';
-      }
-    }
+    setElementGroupDisplay('languageSelect', true);
     
     // Update translation visibility (hides image translation for audio, but keeps language selector)
     await updateTranslationVisibility();

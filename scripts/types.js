@@ -32,6 +32,7 @@
  * @property {string} [url] - Image URL (for images) - alias for src
  * @property {string} [alt] - Image alt text (for images)
  * @property {string} [src] - Image source URL (for images) - alias for url
+ * @property {string[]} [imageAlternatives] - Alternate renditions of the same source image
  * @property {string} [base64] - Embedded image data
  * @property {string} [caption] - Image caption text (for images)
  * @property {'text'|'html'|'markdown'} [captionFormat] - Representation of the image caption
@@ -83,6 +84,8 @@
  * @property {Array<string>} completedStages - List of completed stage IDs
  * @property {number} [lastUpdate] - Last update timestamp (for state management)
  * @property {string} [outputFormat] - Output format (pdf, epub, fb2, markdown, audio) - used for UI display and polling intervals
+ * @property {string} [sourceUrl] - Page this run was started from
+ * @property {string} [sourceTitle] - Title of that page
  * @property {number} [imageTranslationFailureCount] - Images kept after a translation error in this run
  * @property {boolean} [documentAbstractFailed] - The requested document TL;DR could not be generated
  */
@@ -449,12 +452,6 @@
  */
 
 /**
- * @typedef {Object} ExtractYouTubeSubtitlesData
- * @property {string} url - YouTube video URL
- * @property {string} [videoId] - YouTube video ID
- */
-
-/**
  * @typedef {Object} YouTubeSubtitlesResultData
  * @property {Array<{text: string, start: number, duration: number}>} [subtitles] - Subtitles array
  * @property {Object} [metadata] - Video metadata
@@ -487,7 +484,6 @@
  *   | { action: 'logError', data: LogErrorData, target?: string, type?: string }
  *   | { action: 'deleteHistoryItem', data: DeleteHistoryItemData, target?: string, type?: string }
  *   | { action: 'deleteDomainFromCache', data: DeleteDomainFromCacheData, target?: string, type?: string }
- *   | { action: 'extractYouTubeSubtitlesForSummary', data: ExtractYouTubeSubtitlesData, target?: string, type?: string }
  *   | { action: 'youtubeSubtitlesResult', data: YouTubeSubtitlesResultData, target?: string, type?: string }
  *   | { action: 'TTS_PROGRESS', data: TTSProgressData, target?: string, type?: string }
  *   | { action: 'ping', data?: undefined, target?: string, type?: string }
@@ -719,6 +715,7 @@
 
 /**
  * @typedef {Object} ProcessingData
+ * @property {Record<string, object>} [popupInputs] - Credentials awaiting resolution in the service worker
  * @property {Array<{id: number, url: string}>} [articleTabs] - Selected web pages captured at the time of the command
  * @property {string} [selectionText] - Plain text captured by the selection command
  * @property {'markdown'|'obsidian'} [copy] - Clipboard destination for Markdown

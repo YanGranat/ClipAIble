@@ -5,7 +5,7 @@ import { setupPanelHandlers } from '../../popup/handlers/panels.js';
 import { showPdfFileSelectionDialog } from '../../popup/utils/pdf-dialog.js';
 import { tSync, UI_LOCALES } from '../../scripts/locales.js';
 
-let elements, send, review, confirm, cancel, nativeConfirm, showToast;
+let deps, elements, send, review, confirm, cancel, nativeConfirm, showToast;
 const jsonData = JSON.stringify({ settings: { output_format: 'markdown' }, statistics: {}, selectorCache: {} });
 
 beforeEach(() => {
@@ -22,8 +22,9 @@ beforeEach(() => {
   });
   showToast = vi.fn();
   vi.stubGlobal('chrome', { runtime: { sendMessage: send }, storage: { local: { get: async () => ({ ui_language: 'de' }) } } });
-  setupPanelHandlers({ elements, t: async key => tSync(key, 'de'), getUILanguage: async () => 'de', UI_LOCALES,
-    log: vi.fn(), logError: vi.fn(), logWarn: vi.fn(), showToast, loadAndDisplayStats: vi.fn(), deferAsyncWork: vi.fn() });
+  deps = { elements, t: async key => tSync(key, 'de'), getUILanguage: async () => 'de', UI_LOCALES,
+    log: vi.fn(), logError: vi.fn(), logWarn: vi.fn(), showToast, loadAndDisplayStats: vi.fn(), deferAsyncWork: vi.fn() };
+  setupPanelHandlers(deps);
 });
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -238,4 +239,32 @@ it('does not offer a download or claim success when the worker returns no backup
     { key: 'errorSettingsExportFailed', params: {} }));
   expect(download).not.toHaveBeenCalled();
   expect(elements.settingsExportFeedback.hidden).toBe(true);
+});
+
+it('shows the import result, errors and warnings in one message and again after the reload', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+  const version = { key: 'warningImportVersion', params: { exportVersion: '3.0.0', currentVersion: '3.3.36' } };
+  const skipped = { key: 'warningImportValue', params: { setting: 'pdf_font_family' } };
+  send.mockResolvedValueOnce({ result: { settingsImported: 2, settingsSkipped: 1, statsImported: false, cacheImported: false,
+    errors: ['version'], errorTranslations: [version], warnings: ['value'], warningTranslations: [skipped] } });
+  const parts = [{ key: 'importSettingsCount', params: { count: 2 } }, { key: 'importSettingsSkipped', params: { count: 1 } },
+    { text: '. ' }, version, { text: '; ' }, skipped];
+  try {
+    selectImportFile(jsonData);
+    await vi.waitFor(() => expect(review.classList.contains('hidden')).toBe(false));
+    confirm.click();
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'error', { parts }));
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    vi.runAllTimers();
+    showToast.mockClear();
+    setupPanelHandlers(deps);
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'error', { parts }));
+    showToast.mockClear();
+    setupPanelHandlers(deps);
+    await Promise.resolve();
+    expect(showToast).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    sessionStorage.clear();
+  }
 });

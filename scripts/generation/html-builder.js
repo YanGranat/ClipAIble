@@ -1,6 +1,6 @@
 import { buildTocStructure, renderTocAsHtml } from './toc-builder.js';
 import { renderDocumentMath } from './math.js';
-import { documentText, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
+import { documentText, quoteHtml, documentPlainText, documentMarkdown, imageCaptionItem, renderTableHtml, listHtml, prepareDocumentContent, localDocumentName, documentByline } from './document-content.js';
 // @ts-check
 // HTML builder for PDF generation
 
@@ -9,7 +9,7 @@ import { escapeHtml, escapeAttr, sanitizeHtml, adjustColorBrightness, cleanTitle
 import { getDocumentLocalization, getLocaleFromLanguage, getDocumentLanguageTag, getDocumentDirection } from '../utils/config.js';
 import { isAnonymousAuthor, cleanAuthor } from '../utils/author-validator.js';
 import { handleError } from '../utils/error-handler.js';
-import { isDocumentColor, isDocumentFontFamily } from '../utils/styles-validation.js';
+import { isDocumentColor, isDocumentFontFamily, resolveFontSize } from '../utils/styles-validation.js';
 
 // Simple cache for localization strings (performance optimization)
 // Limited to prevent unbounded growth
@@ -110,7 +110,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
       
       switch (item.type) {
         case 'heading':
-          const level = Math.min(Math.max(item.level || 2, 1), 6);
+          const level = Math.min(Math.max(Math.trunc(Number(item.level)) || 2, 1), 6);
           
           const sanitizedHeadingHtml = documentText(item, sourceUrl);
           return `${anchorTag}<h${level}${idAttr}>${sanitizedHeadingHtml}</h${level}>`;
@@ -120,12 +120,11 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
           return `${anchorTag}<p${idAttr} translate="no" class="notranslate" data-translate="no">${sanitizedParagraphHtml}</p>`;
         
         case 'image':
-          if (!item.src || item.src.includes('placeholder')) {
+          if (!item.src) {
             return '';
           }
-          const altLower = (item.alt || '').toLowerCase();
-          const isSeparator = altLower.includes('separator') || altLower.includes('divider');
-          if (isSeparator) {
+          // Extraction has already dropped placeholders. Only a bare label identifies an ornament.
+          if (!item.caption && /^(?:(?:decorative|section|horizontal) )?(?:separator|divider)(?: (?:line|image))?$/i.test(item.alt?.trim() || '')) {
             return `<hr class="decorative-separator"${idAttr}>`;
           }
           let caption = '';
@@ -142,7 +141,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
         
         case 'quote':
         case 'blockquote':
-          return `${anchorTag}<blockquote${idAttr}>${documentText(item, sourceUrl)}</blockquote>`;
+          return `${anchorTag}<blockquote${idAttr}>${quoteHtml(item, sourceUrl)}</blockquote>`;
         case 'list':
           return `${anchorTag}${listHtml(item, sourceUrl)}`;
         case 'code':
@@ -377,8 +376,7 @@ export function applyCustomStyles(styles, customColors) {
   }
   
   // Parse font size
-  const oldToNew = { 'small': 24, 'medium': 31, 'large': 38, 'xlarge': 45 };
-  const baseFontSize = oldToNew[fontSize] || parseInt(fontSize) || 31;
+  const baseFontSize = resolveFontSize(fontSize);
   const fontSizes = {
     base: `${baseFontSize}px`,
     h1: `${Math.round(baseFontSize * 2)}px`,

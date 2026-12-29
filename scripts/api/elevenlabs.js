@@ -8,7 +8,7 @@ import { callWithRetry } from '../utils/retry.js';
 import { checkCancellation } from '../utils/pipeline-helpers.js';
 import { handleTimeoutError, handleNetworkError } from '../utils/api-error-handler.js';
 import { createApiError } from './http-errors.js';
-import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_ELEVENLABS_TTS_VOICE, ELEVENLABS_TTS_MODELS, ELEVENLABS_TTS_VOICES, getElevenLabsCapabilities } from './tts-catalog.js';
+import { DEFAULT_ELEVENLABS_TTS_FORMAT, DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_ELEVENLABS_TTS_VOICE, ELEVENLABS_TTS_MODELS, ELEVENLABS_TTS_VOICES, getElevenLabsCapabilities } from './tts-catalog.js';
 import { isWavBuffer, muLawToPcm, pcmToWav } from './audio-format.js';
 
 /**
@@ -24,7 +24,8 @@ import { isWavBuffer, muLawToPcm, pcmToWav } from './audio-format.js';
  *   MIN_SPEED: number,
  *   MAX_SPEED: number,
  *   DEFAULT_SPEED: number,
- *   FORMATS: Array<string>
+ *   FORMATS: Record<string, string>,
+ *   DEFAULT_FORMAT: string
  * }}
  */
 export const ELEVENLABS_CONFIG = {
@@ -61,7 +62,7 @@ export const ELEVENLABS_CONFIG = {
     'ulaw_8000': 'ulaw'
   },
   
-  DEFAULT_FORMAT: 'mp3_44100_192' // Highest quality MP3 format (192kbps)
+  DEFAULT_FORMAT: DEFAULT_ELEVENLABS_TTS_FORMAT
 };
 
 /**
@@ -172,6 +173,7 @@ export async function textToSpeech(text, apiKey, options = {}) {
         return fetchResponse;
       },
       {
+        ...CONFIG.SPEECH_RETRY,
         signal: options.signal,
         checkCancelled: () => checkCancellation('ElevenLabs TTS retry', options.processingRunId),
         onRetry: (attempt, delay) => {

@@ -10,7 +10,7 @@ vi.mock('../../scripts/utils/pipeline-helpers.js', () => ({
 vi.mock('../../scripts/state/processing.js', async importOriginal => ({ ...await importOriginal(), getScopedUpdateState: () => vi.fn() }));
 vi.mock('../../scripts/extraction/video-subtitles.js', () => ({ extractYouTubeSubtitles: deps.youtube, extractVimeoSubtitles: deps.vimeo }));
 vi.mock('../../scripts/extraction/video-processor.js', () => ({ processSubtitlesWithAI: deps.process }));
-vi.mock('../../scripts/translation/detection.js', () => ({ detectContentLanguage: deps.detect, detectSourceLanguage: () => 'en' }));
+vi.mock('../../scripts/translation/detection.js', () => ({ detectContentLanguage: deps.detect, detectLocalContentLanguage: async () => 'en' }));
 import { processVideoPage } from '../../scripts/processing/video.js';
 
 const youtubeUrl = 'https://www.youtube.com/watch?v=sample-video';
@@ -72,6 +72,12 @@ describe('Video caption language selection', () => {
     expect(deps.detect).toHaveBeenCalledWith([{ type: 'text', text: 'Captured video title\nAn independently observed demonstration.' }],
       'placeholder', 'sample-model', {});
     expect(deps.youtube).toHaveBeenCalledWith(7, 'auto', 'de');
+  });
+
+  it('takes the document language from the caption track', async () => {
+    deps.youtube.mockResolvedValueOnce({ subtitles: [{ text: 'Dzień dobry' }], metadata: { title: 'Sample video', language: 'pl' } });
+    const result = await processVideoPage({ language: 'auto', tabId: 7, apiKey: 'placeholder' }, youtube);
+    expect(result.detectedLanguage).toBe('pl');
   });
 
   it('normalizes the supported Ukrainian locale for caption tracks', async () => {

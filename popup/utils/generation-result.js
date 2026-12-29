@@ -10,6 +10,14 @@ export function setResultExpanded(content, toggle, expanded = !content?.classLis
   toggle.setAttribute('aria-expanded', String(expanded));
 }
 
+/** Name the article a stored result was made from: the popup may be open on another page. */
+export function showResultSource(toggle, title) {
+  const label = toggle?.querySelector('.result-source');
+  if (!label) return;
+  label.textContent = typeof title === 'string' ? title : '';
+  label.title = label.textContent;
+}
+
 /** @param {HTMLElement} element */
 export function getResultMarkdown(element) {
   return element?.dataset.originalMarkdown || element?.textContent || '';

@@ -1,4 +1,5 @@
 // @ts-check
+import { getProviderKeyStorageKey } from '../scripts/processing/export-credentials.js';
 // Event handlers for popup
 // This module contains all event listeners setup
 
@@ -13,7 +14,7 @@ import { setupKeyThesesHandlers } from './handlers/key-theses.js';
 import { setupThemeHandlers } from './handlers/theme.js';
 import { setupTtsKeyHandlers } from './handlers/tts-keys.js';
 import { CONFIG } from '../scripts/utils/config.js';
-import { getProviderKeyStorageKey, readSavedKeyMask } from './utils/settings-helpers.js';
+import { readSavedKeyMask, reportSettingsSaveFailure } from './utils/settings-helpers.js';
 import { normalizePdfOcrLanguage } from '../scripts/offscreen/pdf/ocr-languages.js';
 import { updateGenerationKeyHint } from './settings/api-keys.js';
 
@@ -128,25 +129,21 @@ export function initHandlers(deps) {
 
   /**
    * Helper: Create a checkbox change handler that saves setting immediately
-   * Uses scheduler.postTask for better performance
    * @param {string} storageKey - Storage key to save
    * @param {Function} getValue - Function to get value from checkbox
-   * @param {Function} [onError] - Optional error handler
    * @returns {Function} Event handler function
    */
-  function createCheckboxChangeHandler(storageKey, getValue, onError = null) {
-    return (e) => {
+  function createCheckboxChangeHandler(storageKey, getValue) {
+    let revision = 0;
+    return event => {
+      const current = ++revision;
+      const input = event.currentTarget;
       const value = getValue();
-      deferAsyncWork(async () => {
-        try {
-          await chrome.storage.local.set({ [storageKey]: value });
-        } catch (error) {
-          if (onError) {
-            onError(error);
-          } else {
-            logError(`Failed to save ${storageKey}`, error);
-          }
-        }
+      void chrome.storage.local.set({ [storageKey]: value }).catch(async error => {
+        const saved = await chrome.storage.local.get([storageKey]).catch(() => null);
+        if (current !== revision) return;
+        if (input?.type === 'checkbox') input.checked = saved ? saved[storageKey] !== false : !value;
+        reportSettingsSaveFailure(error);
       });
     };
   }
@@ -195,7 +192,6 @@ export function initHandlers(deps) {
     // STYLE HANDLERS (Presets, Fonts, Colors, Reset)
     // ============================================
     setupStyleHandlers({
-      logError,
       elements,
       STORAGE_KEYS,
       STYLE_PRESETS,
@@ -299,11 +295,12 @@ export function initHandlers(deps) {
         delete input.dataset.provider;
         delete input.dataset.encrypted;
         delete input.dataset.decrypted;
+        delete input.dataset.edited;
         updateGenerationKeyHint(elements, document.documentElement.lang);
       }
 
       try {
-        await chrome.storage.local.set({ [STORAGE_KEYS.API_PROVIDER]: provider });
+        await chrome.storage.local.set({ [STORAGE_KEYS.API_PROVIDER]: provider }).catch(reportSettingsSaveFailure);
         if (!isCurrent()) return;
         const stored = await chrome.storage.local.get([storageKey]);
         const { value, ciphertext } = await readSavedKeyMask(stored[storageKey], decryptApiKey, maskApiKey,
@@ -343,7 +340,7 @@ export function initHandlers(deps) {
         void settingsModule?.updateModeHint();
         void settingsModule?.updateTranslationVisibility();
         try { await chrome.storage.local.set(changes); }
-        catch (error) { logError('Failed to save extraction mode', error); }
+        catch (error) { reportSettingsSaveFailure(error); }
       });
     }
     elements.pdfOcrLanguage?.addEventListener('change', () => {
@@ -370,53 +367,21 @@ export function initHandlers(deps) {
     if (elements.useCache) {
       elements.useCache.addEventListener('change', createCheckboxChangeHandler(
         STORAGE_KEYS.USE_CACHE,
-        () => elements.useCache.checked,
-        (error) => logError('Failed to save use_selector_cache setting', error)
+        () => elements.useCache.checked
       ), { passive: true });
     }
     
     if (elements.enableCache) {
       elements.enableCache.addEventListener('change', createCheckboxChangeHandler(
         STORAGE_KEYS.ENABLE_CACHE,
-        () => elements.enableCache.checked,
-        (error) => logError('Failed to save enable_selector_caching setting', error)
+        () => elements.enableCache.checked
       ), { passive: true });
     }
     
     if (elements.enableStats) {
-      elements.enableStats.addEventListener('change', async (e) => {
-        const value = elements.enableStats.checked;
-        
-        log('enableStats changed', {
-          value,
-          valueType: typeof value,
-          timestamp: Date.now()
-        });
-        
-        try {
-          await chrome.storage.local.set({ [STORAGE_KEYS.ENABLE_STATS]: value });
-          
-          const verifyResult = await chrome.storage.local.get([STORAGE_KEYS.ENABLE_STATS]);
-          const savedValue = verifyResult[STORAGE_KEYS.ENABLE_STATS];
-          
-          log('enableStats saved', {
-            value,
-            savedValue,
-            savedValueType: typeof savedValue,
-            match: value === savedValue,
-            timestamp: Date.now()
-          });
-          
-          if (value !== savedValue) {
-            logError('enableStats value mismatch after save', {
-              expected: value,
-              actual: savedValue
-            });
-          }
-        } catch (error) {
-          logError('Failed to save enable_statistics setting', error);
-        }
-      }, { passive: true });
+      elements.enableStats.addEventListener('change', createCheckboxChangeHandler(
+        STORAGE_KEYS.ENABLE_STATS, () => elements.enableStats.checked
+      ), { passive: true });
     }
 
     // Processing handlers (Save PDF, Cancel)

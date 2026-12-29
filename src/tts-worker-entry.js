@@ -1,5 +1,6 @@
 // @ts-check
 import * as piper from '@mintplex-labs/piper-tts-web';
+import { verifyPiperFile } from './piper-model-files.js';
 
 /**
  * @typedef {typeof import('onnxruntime-web')} InferenceRuntime
@@ -10,7 +11,8 @@ import * as piper from '@mintplex-labs/piper-tts-web';
  *   postMessage: Worker['postMessage'],
  *   addEventListener: Worker['addEventListener'],
  *   ort?: InferenceRuntime,
- *   onnxruntime?: InferenceRuntime
+ *   onnxruntime?: InferenceRuntime,
+ *   verifyPiperFile?: typeof verifyPiperFile
  * }} SpeechWorker
  */
 const worker = /** @type {SpeechWorker} */ (/** @type {unknown} */ (globalThis));
@@ -19,6 +21,7 @@ const assets = worker.location.origin + '/lib/';
 worker.importScripts(assets + 'ort.wasm.min.js');
 if (!worker.ort?.env || !worker.ort.InferenceSession) throw new Error('Packaged speech inference runtime unavailable');
 worker.onnxruntime = worker.ort;
+worker.verifyPiperFile = verifyPiperFile;
 Object.assign(worker.ort.env.wasm, { wasmPaths: assets, numThreads: 1, simd: true, proxy: false });
 
 // The SDK's phonemizer and inference runtime resolve to packaged files.

@@ -4,7 +4,7 @@
 
 import { createDebugInfo } from './debug.js';
 import { waitForContentLoad } from './spa.js';
-import { extractMetadata, findArticleTitleElement, findRepeatedMastheadMetadata, resolveVisibleByline } from './metadata.js';
+import { readPrintedMasthead, isPressContact, extractMetadata, findArticleTitleElement, findRepeatedMastheadMetadata, resolveVisibleByline } from './metadata.js';
 import { findAttachedAbstract, findMainContent, findSeparatedArticleBody } from './discover.js';
 import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, findMetadataLeadImage, getImageCaption, hasSourceReadingMedia, matchesMetadataImage } from './images.js';
 import { isPublisherLinkAction, isSourceExcluded, readArticleMetadataText, readSourceFragmentIds } from './dom-utils.js';
@@ -12,7 +12,7 @@ import { extractStandfirst } from './standfirst.js';
 import { collectCandidateElements, collectExplicitFlowRoots, createImageItem, filterCandidateElements, sortElementsInDomOrder, parseElements } from './parse.js';
 import { captureReadingGraphics } from './graphics.js';
 import { resolveContentSelection, isSelectedContentExcluded, findSelectedTextElement, selectorValues } from './selectors.js';
-import { findPublisherFormRegions, isExcluded } from './filters.js';
+import { findDiscussionRoot, findPublisherFormRegions, isExcluded } from './filters.js';
 import { normalizeHeadingForDedup } from './text-utils.js';
 import { findSocialReadingRoot, findFallbackReadingRoots } from './fallbacks.js';
 import { findEditorialRepetitions, findPublisherAccessoryRegions, findRecommendationRegions, findReplicatedCarouselSlides, findSourceContents, isEditorialOwner, isNewsletterEdition, isSemanticReadingScope } from './reading-context.js';
@@ -103,7 +103,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
     
     const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
     const separatedBody = selection || socialRoot ? null : findSeparatedArticleBody(titleElement, win);
-    const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || separatedBody?.article || findMainContent(win, doc, (el) =>
+    const primaryRoot = (selectorRecovered ? editorialScope : selection?.roots[0]) || socialRoot || separatedBody?.article || findDiscussionRoot(doc) || findMainContent(win, doc, (el) =>
       isExcluded(win, el, constants, isSemanticReadingScope(el) || isNewsletterEdition(el) ? [el] : []));
     const recoverDeferredFigureImages = createDeferredFigureImageRecovery(win, extractionDeadline);
 
@@ -230,6 +230,14 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
     }
     requireRequestedPage();
     const content = attempt?.hasReadingContent ? attempt.content : [];
+    if (!titleElement && content.length > 1) {
+      const mastheadText = readPrintedMasthead(content[0], metadata);
+      if (mastheadText && !selectors?.title && !selectors?.author) {
+        Object.assign(metadata, mastheadText);
+        content.shift();
+      }
+    }
+    trimPageFurniture(content, metadata.author);
     const emittedHeadingIds = new Set(content.filter(item => item.type === 'heading')
       .flatMap(item => [item.id, ...(item.sourceFragmentIds || [])]));
     const titleFragmentIds = content.length && metadata.title ? [...new Set(
@@ -356,6 +364,30 @@ function omitRepeatedCover(content, baseUrl) {
   if (cover.caption && (label(cover.caption) !== label(body.caption) || /<(a|img)\b/i.test(cover.caption))) return content;
   const repeatedCaption = repeatsCredit(body);
   return content.filter(item => item !== cover && !(repeatedCaption && item === next));
+}
+
+/** Discard detached navigation only at the document edges. Keep named fragment targets. */
+function trimPageFurniture(content, author) {
+  const removable = item => item && !item.id && !item.sourceFragmentIds?.length;
+  const first = content[0];
+  if (content.length > 1 && first?.type === 'table' && !first.hasHeaders && removable(first)) {
+    const cells = (first.rows || []).flat().filter(value => typeof value !== 'string' || value.trim());
+    if (cells.length === 1 && typeof cells[0] === 'string' && (cells[0].match(/<a\b[^>]*href="#[^"]+"/gi) || []).length >= 3 &&
+        !cells[0].replace(/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]*>|&nbsp;|[\s|·,]/gi, '')) content.shift();
+  }
+  while (content.length > 1 && removable(content[0]) && content[0].type === 'separator') content.shift();
+  while (content.length > 1 && removable(content.at(-1))) {
+    const last = content.at(-1);
+    if (last.type === 'separator' || isPressContact(last, author)) { content.pop(); continue; }
+    if (last.type !== 'paragraph' || content.at(-2)?.type !== 'separator') break;
+    const html = last.html || '';
+    const backlinks = (html.match(/<a\b/gi) || []).length >= 5 &&
+      /^(?:pages (?:linking|that (?:link|refer)) to (?:this page|here)|backlinks):?$/i.test(
+        html.replace(/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]*>|&nbsp;|[|·,]/gi, '').trim());
+    const emptyCredit = html.length < 200 && /^(?:transcribed|edited|revised) by\s*<br\s*\/?>\s*(?:revised|updated)\s+/i.test(html.replace(/^<font\b[^>]*>/i, '').trim());
+    if (!backlinks && !emptyCredit) break;
+    content.pop();
+  }
 }
 
 // Re-export utilities for external use

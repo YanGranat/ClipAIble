@@ -97,8 +97,16 @@ describe('TTS worker requests', () => {
   it('releases both listeners when the response times out', async () => {
     const { result } = await startRequest();
     const rejected = expect(result).rejects.toThrow('TTS Worker predict timeout');
-    await vi.advanceTimersByTimeAsync(60000);
+    await vi.advanceTimersByTimeAsync(60000 + 'A short sentence.'.length * 1000);
     await rejected;
+    expectReleased();
+  });
+
+  it('gives a long text more time on a slow computer', async () => {
+    const result = predictWithWorker('word '.repeat(400), 'en_US-lessac-medium');
+    await vi.advanceTimersByTimeAsync(300000);
+    emit('message', { data: { id: request.id, type: 'PREDICT_SUCCESS', data: new Uint8Array([1, 2]).buffer } });
+    expect((await result).size).toBe(2);
     expectReleased();
   });
 

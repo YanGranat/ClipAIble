@@ -80,6 +80,28 @@ describe('selector template cache', () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
+  it('replaces a rule from another page template that matches only a teaser', async () => {
+    const body = Array.from({ length: 8 }, (_, index) => `<p>Paragraph ${index} of the guide explains one complete step of the procedure, with the reasons for it and the result that the reader should expect at the end.</p>`).join('');
+    execute.mockImplementation(async options => {
+      const dom = new JSDOM(`<html><head><title>Guide</title></head><body><main><h1>Guide</h1><div class="content"><p>A short introduction to the guide.</p></div><div class="unit">${body}</div></main></body></html>`, { url, runScripts: 'outside-only' });
+      try {
+        dom.window.console.log = () => {};
+        return [{ result: await dom.window.eval(`(${options.func.toString()})`)(...options.args) }];
+      } finally {
+        dom.window.close();
+      }
+    });
+    mocks.callAI.mockResolvedValue({ articleContainer: 'main', content: '.unit p' });
+    const input = { url, html: '<main>Guide</main>', title: 'Guide', apiKey: 'synthetic-key', model: 'gpt-sample', tabId: 7 };
+    await cacheSelectors(url, { articleContainer: '.content', content: '.content p' });
+    expect((await processWithoutAI(input, extractAutomaticallyInlined)).content.filter(item => item.type === 'paragraph')).toHaveLength(9);
+    expect(await getCachedSelectors(url)).toBeNull();
+    await cacheSelectors(url, { articleContainer: '.content', content: '.content p' });
+    expect((await processWithSelectorMode(input, extractAutomaticallyInlined)).content.filter(item => item.type === 'paragraph')).toHaveLength(8);
+    expect(mocks.callAI).toHaveBeenCalledOnce();
+    expect((await getCachedSelectors(url)).selectors.content).toBe('.unit p');
+  });
+
   it('does not pay for new selectors when the tab cannot be accessed', async () => {
     await cacheSelectors(url, { content: '.stale' });
     chrome.tabs.get.mockRejectedValue(new Error('Closed'));

@@ -68,12 +68,12 @@ it('keeps private link destinations local in single and batched translation', as
     expect(prompt).not.toContain('fixture-ticket');
     expect(prompt).not.toContain('#method');
     if (!body.response_format) {
-      expect(prompt).toBe('<a>Record</a>');
-      return reply('<a>Notice</a>');
+      expect(prompt).toBe('<a href="#1">Record</a>');
+      return reply('<a href="#1">Notice</a>');
     }
     const fields = JSON.parse(prompt.split('\n').at(-1));
-    expect(fields).toEqual(['<a>Record</a>', '<a>Method</a>', publicLink]);
-    return reply(JSON.stringify({ translations: ['<a>Notice</a>', '<a>Methode</a>', '<a href="/overview">Apercu</a>'] }));
+    expect(fields).toEqual(['<a href="#1">Record</a>', '<a href="#1">Method</a>', '<a href="#1">Overview</a>']);
+    return reply(JSON.stringify({ translations: ['<a>Notice</a>', '<a>Methode</a>', '<a href="#1">Apercu</a>'] }));
   });
   vi.stubGlobal('fetch', fetchMock);
   const result = signed.replace('Record', 'Notice');
@@ -254,11 +254,11 @@ it('awaits owner cancellation before publishing translated content', async () =>
   expect(progress.mock.calls.some(([value]) => value.statusTranslationKey === 'statusTranslationComplete')).toBe(false);
 });
 
-it('removes only actual id attributes while preserving quoted delimiters and code', async () => {
+it('numbers only actual id attributes while preserving quoted delimiters and code', async () => {
   let prompt;
   vi.stubGlobal('fetch', vi.fn(async (_url, init) => { prompt = JSON.parse(init.body).messages[1].content; return reply('<span title="a > b">Texte</span><code>id = 7</code>'); }));
   await translateText('<span id="unit" title="a > b">Text</span><code>id = 7</code>', 'French', 'synthetic-key', 'gpt-example', options);
-  expect(prompt).toContain('<span title="a > b">Text</span>');
+  expect(prompt).toContain('<span title="a > b" id="1">Text</span>');
   expect(prompt).toContain('<code>id = 7</code>');
   expect(prompt).not.toContain('id="unit"');
 });

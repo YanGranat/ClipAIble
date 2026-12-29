@@ -3,11 +3,11 @@
 // Enhanced with list type detection (ordered/unordered), nesting level, and marker extraction
 
 import { log } from '../utils/logging.js';
-import { FIGURE_CAPTION_PATTERN, LIST_ITEM_START_PATTERN, LIST_ITEM_PATTERNS } from '../utils/regex-patterns.js';
+import { FIGURE_CAPTION_PATTERN, opensListItem } from '../utils/regex-patterns.js';
 
 // Patterns for detecting list types
 const ORDERED_LIST_PATTERN = /^[\s]*(\d+)[\.\)]\s+/u;
-const UNORDERED_BULLET_PATTERN = /^[\s]*([•\-\*\+▪▫◦‣⁃])\s+/u;
+const UNORDERED_BULLET_PATTERN = /^[\s]*(?:([•●○■□▪▫◦‣⁃·∙➢✓\uf0a7\uf0b7\uf0d8\uf0fc])\s*(?=\S)|([-*+])\s+)/u;
 const LETTER_LIST_PATTERN = /^[\s]*([a-zA-Z])[\.\)]\s+/u; // a), b), A), B), etc.
 const ROMAN_NUMERAL_PATTERN = /^[\s]*(i{1,3}|iv|vi{0,3}|xi{0,2}|I{1,3}|IV|VI{0,3}|XI{0,2})[\.\)]\s+/u; // i), ii), iii), etc.
 
@@ -67,7 +67,7 @@ function extractListInfo(text) {
   // Check for bullet list
   match = UNORDERED_BULLET_PATTERN.exec(trimmed);
   if (match) {
-    const bullet = match[1];
+    const bullet = match[1] || match[2];
     // Different bullets might indicate different nesting levels
     // Common bullets: • (level 0), - (level 1), * (level 1), + (level 1)
     let level = 0;
@@ -120,7 +120,7 @@ function findListItemsInText(text, element = {}) {
     
     for (let i = 0; i < element.lines.length; i++) {
       const lineText = (element.lines[i]?.text || '').trim();
-      if (LIST_ITEM_START_PATTERN.test(lineText)) {
+      if (opensListItem(element.lines[i])) {
         if (firstListLineIndex < 0) {
           firstListLineIndex = i;
           const lineListInfo = extractListInfo(lineText);
@@ -142,8 +142,8 @@ function findListItemsInText(text, element = {}) {
     }
   }
   
-  // First check if starts with list marker (most common case)
-  const listInfo = extractListInfo(text);
+  // A number, dash or letter inside the text ("in 2015. The", "Table 3. Results") is not a marker.
+  const listInfo = element.lines?.[0]?.opensListItem === false ? { marker: null } : extractListInfo(text);
   if (listInfo.marker !== null) {
     return {
       hasListItems: true,
@@ -151,30 +151,7 @@ function findListItemsInText(text, element = {}) {
       firstMarkerPosition: 0
     };
   }
-  
-  // Check if contains list markers anywhere in text
-  // Pattern: space or colon, then list marker
-  // Examples: "Heading: • Item" or "Text 1. Item"
-  const listMarkerPattern = /([:\s]+)([•\-\*\+▪▫◦‣⁃]|\d+[\.\)])\s+/u;
-  const match = listMarkerPattern.exec(text);
-  
-  if (match) {
-    const markerText = match[2];
-    const markerPosition = match.index + match[1].length;
-    
-    // Extract list info from the marker
-    const textFromMarker = text.substring(markerPosition);
-    const markerListInfo = extractListInfo(textFromMarker);
-    
-    if (markerListInfo.marker !== null) {
-      return {
-        hasListItems: true,
-        listInfo: markerListInfo,
-        firstMarkerPosition: markerPosition
-      };
-    }
-  }
-  
+
   return { hasListItems: false, listInfo: null, firstMarkerPosition: -1 };
 }
 
@@ -196,7 +173,7 @@ function classifyByNumberedPattern(element) {
   // Higher confidence if starts with marker, lower if marker is in middle
   // CRITICAL: If multiple lines have markers, boost confidence significantly
   const hasMultipleListLines = element.lines && element.lines.length > 1 && 
-                                element.lines.filter(l => LIST_ITEM_START_PATTERN.test((l.text || '').trim())).length >= 2;
+                                element.lines.filter(l => opensListItem(l)).length >= 2;
   
   const confidence = isList 
     ? (hasMultipleListLines ? 0.95 : (firstMarkerPosition === 0 ? 0.9 : 0.75))
@@ -233,7 +210,7 @@ function classifyByBulletedPattern(element) {
   // CRITICAL: If multiple lines have bullet markers, boost confidence significantly
   // This handles: "Heading:" + "• Item 1" + "• Item 2" + "• Item 3"
   const hasMultipleListLines = element.lines && element.lines.length > 1 && 
-                                element.lines.filter(l => LIST_ITEM_START_PATTERN.test((l.text || '').trim())).length >= 2;
+                                element.lines.filter(l => opensListItem(l)).length >= 2;
   
   // Higher confidence if starts with marker, lower if marker is in middle
   // But if multiple lines have markers, it's DEFINITELY a list

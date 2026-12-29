@@ -3,7 +3,7 @@
 // Detects patterns like "Main principles: • Item 1 • Item 2" and splits them
 
 import { log } from '../utils/logging.js';
-import { LIST_ITEM_START_PATTERN, LIST_ITEM_PATTERNS } from '../utils/regex-patterns.js';
+import { opensListItem } from '../utils/regex-patterns.js';
 import { ELEMENT_DECISION } from '../constants.js';
 import { truncateText } from '../utils/text-helpers.js';
 import { validateArrayInput } from '../utils/array-helpers.js';
@@ -26,7 +26,7 @@ function splitListLinesIntoBlocks(listLines, baseBlock) {
   for (const line of listLines) {
     const lineText = (line.text || '').trim();
     
-    if (LIST_ITEM_START_PATTERN.test(lineText)) {
+    if (opensListItem(line)) {
       // This is a list item - create separate block
       const listItemBlock = {
         ...baseBlock,
@@ -59,10 +59,9 @@ function containsListItems(text) {
     return false;
   }
   
-  // Check if text contains list markers anywhere (not just at start)
-  // Pattern: text, then list marker (bullet or number)
-  // Examples: "Main principles: • Item" or "Heading: 1. Item"
-  const listMarkerPattern = /[:\s]+([•\-\*\+▪▫◦‣⁃]|\d+[\.\)])\s+/u;
+  // Only a printed bullet opens an item inside a row. A number or dash there is
+  // ordinary prose: "Table 1. Results", "in 2015. The", "a - b".
+  const listMarkerPattern = /[:\s]+([•▪▫◦‣⁃])\s+/u;
   return listMarkerPattern.test(text);
 }
 
@@ -78,9 +77,9 @@ function findListStartPosition(text) {
   }
   
   // CRITICAL: Look for pattern: colon followed by space, then list marker
-  // Match: "Heading: • Item" or "Heading: 1. Item"
+  // Match: "Heading: • Item"
   // Pattern must match: ":" + whitespace + list marker + whitespace
-  const listStartPattern = /:\s+([•\-\*\+▪▫◦‣⁃]|\d+[\.\)])\s+/u;
+  const listStartPattern = /:\s+([•▪▫◦‣⁃])\s+/u;
   let match = listStartPattern.exec(text);
   
   if (match) {
@@ -89,7 +88,7 @@ function findListStartPosition(text) {
   }
   
   // Fallback 1: space followed by list marker, but only if colon exists before
-  const listStartPattern2 = /\s+([•\-\*\+▪▫◦‣⁃]|\d+[\.\)])\s+/u;
+  const listStartPattern2 = /\s+([•▪▫◦‣⁃])\s+/u;
   match = listStartPattern2.exec(text);
   
   if (match) {
@@ -126,7 +125,7 @@ function detectMultiLinePattern(block) {
   const secondLine = (block.lines[1]?.text || '').trim();
   const firstEndsWithColon = firstLine.endsWith(':');
   const firstLineIsShort = firstLine.length < ELEMENT_DECISION.LIST_HEADING_MAX_LENGTH;
-  const secondStartsWithMarker = LIST_ITEM_START_PATTERN.test(secondLine);
+  const secondStartsWithMarker = opensListItem(block.lines[1]);
   
   if ((firstEndsWithColon || firstLineIsShort) && secondStartsWithMarker) {
     return {
@@ -193,7 +192,7 @@ function splitLinesByPosition(block, listStartPos) {
     
     if (accumulatedText.length >= listStartPos && splitLineIndex < 0) {
       splitLineIndex = i;
-      const lineHasMarker = LIST_ITEM_START_PATTERN.test(lineText);
+      const lineHasMarker = opensListItem(line);
       
       if (lineHasMarker) {
         headingLines.push(...block.lines.slice(0, i));
@@ -228,7 +227,7 @@ function splitLinesByPosition(block, listStartPos) {
       const line = block.lines[i];
       const lineText = (line.text || '').trim();
       
-      if (LIST_ITEM_START_PATTERN.test(lineText)) {
+      if (opensListItem(line)) {
         headingLines.push(...block.lines.slice(0, i));
         listLines.push(...block.lines.slice(i));
         headingEndY = i > 0 ? block.lines[i - 1].y : line.y;
@@ -282,7 +281,7 @@ function splitHeadingFromList(block) {
       const firstLine = (block.lines[0]?.text || '').trim();
       const secondLine = (block.lines[1]?.text || '').trim();
       const firstEndsWithColon = firstLine.endsWith(':');
-      const secondStartsWithMarker = LIST_ITEM_START_PATTERN.test(secondLine);
+      const secondStartsWithMarker = opensListItem(block.lines[1]);
       
       if (firstEndsWithColon && secondStartsWithMarker) {
         // Split at line boundary
@@ -327,7 +326,7 @@ function splitHeadingFromList(block) {
   if (!headingEndsWithColon) {
     // If no colon, might be false positive - be more careful
     // Only split if we're very confident
-    const hasClearListMarker = /^[•\-\*\+▪▫◦‣⁃]|\d+[\.\)]/.test(listText);
+    const hasClearListMarker = /^[•▪▫◦‣⁃]/u.test(listText);
     if (!hasClearListMarker) {
       return [block];
     }
@@ -355,7 +354,7 @@ function splitHeadingFromList(block) {
         splitLineIndex = i;
         
         // Check if this line contains the list marker
-        const lineHasMarker = LIST_ITEM_START_PATTERN.test(lineText);
+        const lineHasMarker = opensListItem(line);
         if (lineHasMarker) {
           // This line is the first list item
           // Previous lines are heading
@@ -405,7 +404,7 @@ function splitHeadingFromList(block) {
         const line = block.lines[i];
         const lineText = (line.text || '').trim();
         
-        if (LIST_ITEM_START_PATTERN.test(lineText)) {
+        if (opensListItem(line)) {
           // This is the first list item
           headingLines.push(...block.lines.slice(0, i));
           listLines.push(...block.lines.slice(i));
@@ -476,7 +475,7 @@ export function splitListHeadings(blocks) {
       const firstLine = (block.lines[0]?.text || '').trim();
       const secondLine = (block.lines[1]?.text || '').trim();
       const firstEndsWithColon = firstLine.endsWith(':');
-      const secondStartsWithMarker = LIST_ITEM_START_PATTERN.test(secondLine);
+      const secondStartsWithMarker = opensListItem(block.lines[1]);
       const firstIsShort = firstLine.length <= ELEMENT_DECISION.LIST_HEADING_MAX_LENGTH;
       const firstLooksLikeHeading = firstIsShort && !firstLine.match(/[.!?]\s*$/);
       

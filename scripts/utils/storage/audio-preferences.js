@@ -35,7 +35,8 @@ export function planPiperVoiceMigration(settings) {
   const voices = readStoredVoiceMap(saved);
   const activePiper = readAudioProvider(settings) === 'offline';
   const voice = voices.offline || (activePiper && readStoredVoiceId(settings.audio_voice));
-  if (!/^en[_-][a-z]{2}-/i.test(voice)) return null;
+  // Only this voice was saved automatically by the old Piper picker.
+  if (voice !== 'en_US-lessac-medium') return null;
   return {
     audio_voice_map: serializeVoiceMap({ ...voices, offline: 'auto' }),
     ...(activePiper ? { audio_voice: 'auto' } : {})

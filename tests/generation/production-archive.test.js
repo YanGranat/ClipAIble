@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { packageOcrWorker } from '../../build-offscreen.js';
 import { createArchivePair, createZip, isRuntimeFile, isSourceFile, ORT_RUNTIME_FILES } from '../../create-production-archive.js';
 
 const temporaryRoot = path.resolve('temporary_files');
@@ -120,4 +121,14 @@ it('preserves the existing package when preparing the matching source archive fa
   expect(await fs.readFile(runtimeZip)).toEqual(previousArchive);
   expect(await fs.readFile(sourceZip)).toEqual(previousArchive);
   expect((await fs.readdir(directory)).sort()).toEqual(['extension-sources.zip', 'extension.zip', 'runtime']);
+});
+
+it('packages an OCR worker without remote defaults for code or language data', async () => {
+  const source = await fs.readFile(path.resolve('node_modules/tesseract.js/dist/worker.min.js'), 'utf8');
+  expect(source).toContain('https://cdn.jsdelivr.net/');
+  const packaged = packageOcrWorker(source);
+  expect(packaged).not.toMatch(/https?:\/\/cdn\./);
+  expect(packaged.startsWith('/*! Modified for ClipAIble')).toBe(true);
+  expect(() => new Function(packaged)).not.toThrow();
+  expect(() => packageOcrWorker(packaged)).toThrow('Unsupported Tesseract worker');
 });

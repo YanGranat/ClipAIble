@@ -187,7 +187,7 @@ describe('YouTube subtitle request ownership', () => {
     }
     report([{ error: { message: 'Invocation could not complete' } }]);
     if (hasFallback) await expect(current.promise).resolves.toMatchObject({ subtitles: [{ text: 'Owned fallback' }] });
-    else await expect(current.promise).rejects.toThrow('Subtitle extraction failed: Invocation could not complete');
+    else await expect(current.promise).rejects.toThrow(/^Subtitle extraction failed\.$/);
     expect(listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });

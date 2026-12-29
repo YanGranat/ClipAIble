@@ -26,7 +26,9 @@ function sharedHtml() {
 function input() {
   const tail = 'The final observation includes all recorded values. '.repeat(90).trim();
   const html = '<div>' + ' '.repeat(CONFIG.CHUNK_SIZE - CONFIG.CHUNK_OVERLAP) + '</div><article>' + sharedHtml() + '<p>' + tail + '</p></article>';
-  expect(splitHtmlIntoChunks(html)).toHaveLength(2);
+  const chunks = splitHtmlIntoChunks(html);
+  expect(chunks).toHaveLength(2);
+  expect(chunks.join('')).toBe(html);
   return { html, tail };
 }
 beforeEach(() => { vi.clearAllMocks(); mocks.ai.mockReset(); mocks.cancel.mockReset(); });
@@ -110,7 +112,7 @@ describe('AI extraction chunk boundaries', () => {
     const { html, tail } = input();
     const source = html.replace('<article>', '<article><h1>Independent measurements</h1>');
     mocks.ai.mockResolvedValueOnce({ title: data.title, content: [{ type: 'paragraph', text: '7 min read' }, { type: 'heading', level: 1, text: data.title }, ...shared] });
-    mocks.ai.mockResolvedValueOnce({ content: [...structuredClone(shared), { type: 'paragraph', text: tail }] });
+    mocks.ai.mockResolvedValueOnce({ content: [{ type: 'paragraph', text: tail }] });
     const result = await processWithExtractMode({ ...data, html: source });
     expect(result.title).toBe(data.title);
     expect(result.content.some(item => item.type === 'heading' && item.level === 1)).toBe(false);
@@ -119,11 +121,12 @@ describe('AI extraction chunk boundaries', () => {
     expect(mocks.ai).toHaveBeenCalledTimes(2);
   });
 
-  it('merges the complete shared suffix/prefix once, including its heading and rich list', async () => {
+  it('sends a block at the boundary to the model once and keeps its heading and rich list', async () => {
     const { html, tail } = input();
     const first = { title: data.title, author: 'Example Author', publishDate: '2031-04-12', content: structuredClone(shared) };
-    const last = { content: [...structuredClone(shared), { type: 'paragraph', text: tail }] };
+    const last = { content: [{ type: 'paragraph', text: tail }] };
     const untouched = structuredClone([first, last]);
+    expect(splitHtmlIntoChunks(html)[1]).not.toContain('Measurements');
     mocks.ai.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
     const result = await processWithExtractMode({ ...data, html });
     expect(result.content.filter(item => item.type === 'heading' && item.text === 'Measurements')).toHaveLength(1);
@@ -137,11 +140,27 @@ describe('AI extraction chunk boundaries', () => {
     for (const call of mocks.ai.mock.calls) expect(call[5]).toEqual({ provider: 'openai', processingRunId: data.processingRunId });
   });
 
+  it.each([[{}], [{ content: null }], [{ article: [] }]])('asks again instead of dropping a part of the article whose reply is %j', async malformed => {
+    const { html, tail } = input();
+    mocks.ai.mockResolvedValueOnce({ title: data.title, content: structuredClone(shared) }).mockResolvedValueOnce(malformed)
+      .mockResolvedValueOnce([{ type: 'paragraph', text: tail }]);
+    const result = await processWithExtractMode({ ...data, html });
+    expect(result.content.at(-1).text).toBe(tail);
+    expect(mocks.ai).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a part of the article that has no usable reply', async () => {
+    const { html } = input();
+    mocks.ai.mockResolvedValueOnce({ title: data.title, content: structuredClone(shared) }).mockResolvedValue({});
+    await expect(processWithExtractMode({ ...data, html })).rejects.toBeInstanceOf(Error);
+    expect(mocks.ai).toHaveBeenCalledTimes(3);
+  });
+
   it('preserves real repeated prose away from the chunk boundary', async () => {
     const { html, tail } = input();
     const repeated = { type: 'paragraph', text: 'A repeated observation can belong to a different section.' };
     mocks.ai.mockResolvedValueOnce({ content: [repeated, ...structuredClone(shared)] });
-    mocks.ai.mockResolvedValueOnce({ content: [...structuredClone(shared), { type: 'paragraph', text: tail }, { ...repeated }] });
+    mocks.ai.mockResolvedValueOnce({ content: [{ type: 'paragraph', text: tail }, { ...repeated }] });
     const result = await processWithExtractMode({ ...data, html });
     expect(result.content.filter(item => item.text === repeated.text)).toHaveLength(2);
     expect(result.content.at(0).text).toBe(repeated.text);
@@ -161,9 +180,23 @@ describe('AI extraction chunk boundaries', () => {
     const reason = new Error('Synthetic owner cancelled after response');
     mocks.ai.mockResolvedValueOnce({ content: shared }).mockImplementationOnce(async () => {
       mocks.cancel.mockRejectedValue(reason);
-      return { content: [...structuredClone(shared), { type: 'paragraph', text: tail }] };
+      return { content: [{ type: 'paragraph', text: tail }] };
     });
     await expect(processWithExtractMode({ ...data, html })).rejects.toBe(reason);
     expect(mocks.ai).toHaveBeenCalledTimes(2);
   });
+});
+
+it('retries an unreadable single response once and preserves its text', async () => {
+  mocks.ai.mockReset().mockRejectedValueOnce(Object.assign(new Error('Incomplete JSON'), { code: 'parse_error' }))
+    .mockResolvedValueOnce([{ type: 'paragraph', text: 'Current readings.' }]);
+  const result = await processWithExtractMode({ ...data, html: '<p>Current readings.</p>' });
+  expect(result.content[0].text).toBe('Current readings.');
+  expect(mocks.ai).toHaveBeenCalledTimes(2);
+});
+
+it('always advances on a long unbroken passage with a small chunk limit', () => {
+  const chunks = splitHtmlIntoChunks('<p>' + 'a'.repeat(120) + '</p>', 20, 30);
+  expect(chunks.length).toBeLessThan(12);
+  expect(chunks.every(chunk => chunk.length > 0 && chunk.length <= 20)).toBe(true);
 });

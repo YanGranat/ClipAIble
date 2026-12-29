@@ -38,7 +38,7 @@ describe('Google Gemini speech response diagnostics', () => {
     ['error in a successful HTTP response', 200, { error: { message: echoedText } }, 'errorAudioGenerationFailed'],
     ['non-audio output', 200, { candidates: [{ content: { parts: [{ text: echoedText }] } }] }, 'errorNoAudioDataReturned'],
     ['malformed JSON', 200, echoedText, 'errorFailedToParseResponse'],
-    ['invalid candidate', 200, { candidates: [{ message: echoedText }] }, 'errorFailedToParseResponse']
+    ['invalid candidate', 200, { candidates: [{ message: echoedText }] }, 'errorNoAudioDataReturned']
   ])('reports %s without exposing source text', async (_scenario, status, payload, translationKey) => {
     vi.clearAllMocks();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(

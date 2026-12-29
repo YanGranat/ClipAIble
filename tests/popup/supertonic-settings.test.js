@@ -22,9 +22,8 @@ beforeEach(() => {
   save = vi.fn();
   audioVoiceMap = { current: {} };
   audio = initAudio({ elements, STORAGE_KEYS, audioVoiceMap, debouncedSaveSettings: save, getElement: id => elements[id],
-    setElementGroupDisplay(id, display) {
-      elements[id].style.display = display;
-      elements[id].classList.toggle('hidden', display === 'none');
+    setElementGroupDisplay(id, visible) {
+      elements[id].classList.toggle('hidden', !visible);
     } });
 });
 

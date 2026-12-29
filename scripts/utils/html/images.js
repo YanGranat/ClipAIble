@@ -9,6 +9,10 @@ import { normalizeImageBlob } from '../../api/image-rasterization.js';
 import { getProcessingSignal } from '../../state/processing.js';
 import { CONFIG } from '../config.js';
 
+// The print document is one string and V8 limits a string to 2^29 characters. Images past this
+// share stay links, so an album with very large photos still produces its document.
+const MAX_EMBEDDED_IMAGE_CHARS = 320 * 1024 * 1024;
+
 /**
  * Get localized loading images status
  * @param {number} processed - Number of processed images
@@ -36,7 +40,7 @@ async function fetchImageResponse(url, signal) {
   for (let redirects = 0; redirects <= 20; redirects++) {
     if (!isValidExternalUrl(current)) throw imageDataError('IMAGE_UNSAFE_URL');
     const response = await fetch(current, { mode: 'cors', credentials: 'omit', redirect: 'manual', signal, headers: { Accept: 'image/*' } });
-    if (response.type === 'opaqueredirect') throw imageDataError('IMAGE_UNSAFE_REDIRECT');
+    if (response.type === 'opaqueredirect') throw Object.assign(imageDataError('IMAGE_UNSAFE_REDIRECT'), { opaque: true });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
@@ -66,19 +70,19 @@ export async function imageToBase64(url, options = {}) {
     if (/^data:/i.test(url)) bytes = imageDataUrlBytes(url);
     else {
       if (!isValidExternalUrl(url)) throw imageDataError('IMAGE_UNSAFE_URL');
-      let cleanUrl = url;
-      if (url.includes('substackcdn.com/image/fetch')) {
-        const inner = url.match(/https%3A%2F%2F[^,\s]+/);
-        if (inner) {
-          try { cleanUrl = decodeURIComponent(inner[0]); } catch { cleanUrl = url; }
-        }
-      }
-      if (!isValidExternalUrl(cleanUrl)) throw imageDataError('IMAGE_UNSAFE_URL');
       let response;
-      try { response = await fetchImageResponse(cleanUrl, controller.signal); }
-      catch (error) {
-        if (controller.signal.aborted || cleanUrl === url || error.code === 'IMAGE_UNSAFE_URL' || error.code === 'IMAGE_UNSAFE_REDIRECT') throw error;
+      try {
         response = await fetchImageResponse(url, controller.signal);
+      } catch (error) {
+        // A browser hides an opaque redirect target. Never follow it blindly or send credentials.
+        if (!error.opaque || !Array.isArray(options.imageAlternatives)) throw error;
+        for (const alternative of options.imageAlternatives.slice(0, 3)) {
+          if (controller.signal.aborted) throw controller.signal.reason;
+          if (typeof alternative !== 'string' || alternative === url || !isValidExternalUrl(alternative)) continue;
+          try { response = await fetchImageResponse(alternative, controller.signal); break; }
+          catch (failure) { if (controller.signal.aborted) throw controller.signal.reason; }
+        }
+        if (!response) throw error;
       }
       bytes = await readImageBytes(response);
     }
@@ -212,9 +216,18 @@ export async function processImagesInBatches(images, concurrency, updateState, p
  * @returns {Promise<Array>} Array of {img, base64, index} results
  */
 async function processImagesInBatchesForEmbed(images, concurrency, updateState, options) {
+  const { maxEmbeddedChars = MAX_EMBEDDED_IMAGE_CHARS, ...requestOptions } = options;
+  let embeddedChars = 0;
+  let full = false;
   return processImagesInBatches(images, concurrency, updateState, async (img, globalIndex) => {
     log(`Loading image ${globalIndex + 1}`, { src: String(img.src || '').substring(0, 100) });
-    const base64 = await imageToBase64(img.src, options);
+    if (full) throw imageDataError('IMAGE_TOO_LARGE');
+    const base64 = await imageToBase64(img.src, { ...requestOptions, imageAlternatives: img.imageAlternatives });
+    if (embeddedChars + base64.length > maxEmbeddedChars) {
+      full = true;
+      throw imageDataError('IMAGE_TOO_LARGE');
+    }
+    embeddedChars += base64.length;
     return { img, base64, index: globalIndex };
   });
 }
@@ -273,11 +286,15 @@ export async function embedImages(html, content, updateState, escapeAttr, option
 
   // Print only decoded image bytes. Unavailable remote images are links,
   // so the print document does not retry them as network subresources.
+  let remaining = Math.min(options.maxEmbeddedChars ?? MAX_EMBEDDED_IMAGE_CHARS, Math.max(0, 480 * 1024 * 1024 - html.length));
   return html.replace(/<img\b[^>]*>/gi, tag => {
     const source = /\ssrc="([^"]*)"/i.exec(tag);
     if (!source || !bySource.has(source[1])) return tag;
     const { img, base64 } = bySource.get(source[1]);
-    if (base64) return tag.replace(source[0], () => ' src="' + escapeAttr(base64) + '"');
+    if (base64 && base64.length <= remaining) {
+      remaining -= base64.length;
+      return tag.replace(source[0], () => ' src="' + escapeAttr(base64) + '"');
+    }
     if (!isValidExternalUrl(img.src)) return escapeAttr(img.alt || '');
     const alt = /\salt="([^"]*)"/i.exec(tag)?.[1] || escapeAttr(img.alt || img.src);
     return '<a href="' + source[1] + '">' + alt + '</a>';

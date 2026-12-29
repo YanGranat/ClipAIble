@@ -1,7 +1,5 @@
 // @ts-check
-// Content script for ClipAIble extension
-// This script is injected into web pages to extract content
-
+// Request-scoped subtitle bridge for YouTube pages.
 (function() {
   'use strict';
 
@@ -11,7 +9,9 @@
 
   function clearSubtitleRequest(requestId) {
     if (!hasSubtitleRequest(requestId)) return;
-    clearTimeout(subtitleRequests.get(requestId));
+    const request = subtitleRequests.get(requestId);
+    clearTimeout(request.expiry);
+    clearTimeout(request.delivery);
     subtitleRequests.delete(requestId);
     const element = document.getElementById(`ClipAIblePendingSubtitles-${requestId}`);
     if (element) {
@@ -25,7 +25,11 @@
 
   function registerSubtitleRequest(requestId) {
     if (!isSubtitleRequestId(requestId) || subtitleRequests.has(requestId)) return;
-    subtitleRequests.set(requestId, setTimeout(() => clearSubtitleRequest(requestId), 60000));
+    subtitleRequests.set(requestId, {
+      expiry: setTimeout(() => clearSubtitleRequest(requestId), 60000),
+      delivery: undefined,
+      sent: false
+    });
   }
 
   function saveSubtitlesToStorage(subtitleData) {
@@ -42,62 +46,7 @@
     });
   }
   
-  // CRITICAL: Register listeners IMMEDIATELY before everything else
-  // This ensures listeners are ready to receive messages
-  
-  // CRITICAL: Check that we are on a YouTube page
-  if (!window.location.hostname.includes('youtube.com')) {
-    // Silent - non-YouTube pages are expected
-  }
-  
-  // Check extension context validity
-  function isExtensionContextValid() {
-    try {
-      return typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id !== undefined;
-    } catch (e) {
-      return false;
-    }
-  }
-  
-  // Send error to background script for centralized logging
-  // This prevents console.error from being visible to users in page console
-  function sendErrorToBackground(message, error, context = {}) {
-    try {
-      if (isExtensionContextValid()) {
-        const errorData = {
-          message: message,
-          error: error ? {
-            name: error.name || String(error),
-            message: error.message || String(error),
-            stack: error.stack
-          } : null,
-          context: context,
-          source: 'content',
-          timestamp: Date.now(),
-          url: window.location.href
-        };
-        
-        // Send to background (fire and forget)
-        chrome.runtime.sendMessage({
-          action: 'logError',
-          data: errorData
-        }, () => {
-          // CRITICAL: Check chrome.runtime.lastError to prevent "Unchecked runtime.lastError" spam
-          if (chrome.runtime.lastError) {
-            // Silently ignore - "Could not establish connection" is expected when receiver is closed
-          }
-        });
-      }
-    } catch (sendError) {
-      // Ignore errors when sending error report (to avoid infinite loop)
-      // Fallback to console.error only if background is unavailable
-      if (!isExtensionContextValid()) {
-        console.error('[ClipAIble:Content]', message, error);
-      }
-    }
-  }
-  
-  // Helper function to save subtitles to DOM as fallback when chrome.storage is unavailable
+  // The worker can still read the fallback if the extension context is lost.
   function saveToDOMFallback(subtitleData) {
     if (!hasSubtitleRequest(subtitleData?.requestId)) return;
     try {
@@ -139,18 +88,8 @@
       
       // CRITICAL: Add at the BEGINNING of body, not at the end (faster access)
       document.body.insertBefore(dataElement, document.body.firstChild);
-      
-      // Check that element is actually in DOM
-      const verification = document.getElementById(elementId);
-      if (!verification) {
-        sendErrorToBackground('DOM element NOT found after adding', null, {
-          action: 'saveToDOMFallback'
-        });
-      }
-    } catch (domError) {
-      sendErrorToBackground('Failed to save to DOM fallback', domError, {
-        action: 'saveToDOMFallback'
-      });
+    } catch {
+      // The direct execution result can still reach the worker.
     }
   }
   
@@ -171,7 +110,7 @@
     try { size = JSON.stringify(input).length; } catch { return null; }
     if (size > 10 * 1024 * 1024) return null;
     const output = { type: 'ClipAIbleYouTubeSubtitles', action: 'youtubeSubtitlesResult', requestId: input.requestId };
-    if (typeof input.error === 'string') output.error = input.error.slice(0, 4000);
+    if (typeof input.error === 'string' && input.error) output.error = 'Subtitle extraction failed.';
     if (input.result) {
       if (!Array.isArray(input.result.subtitles) || input.result.subtitles.length > 100000) return null;
       const subtitles = [];
@@ -180,7 +119,7 @@
         subtitles.push({ start: row.start, duration: row.duration, text: row.text });
       }
       const metadata = {};
-      for (const key of ['title', 'author', 'publishDate', 'description', 'language', 'videoId', 'url', 'duration']) {
+      for (const key of ['title', 'author', 'publishDate', 'language']) {
         const value = input.result.metadata?.[key];
         if (typeof value === 'string') metadata[key] = value.slice(0, 100000);
         else if (typeof value === 'number' && Number.isFinite(value)) metadata[key] = value;
@@ -188,190 +127,10 @@
       output.result = { requestId: input.requestId, subtitles, metadata };
     }
     if (!output.result && !output.error) return null;
-    if (Array.isArray(input.pageLogs)) output.pageLogs = input.pageLogs.filter(line => typeof line === 'string').slice(0, 500).map(line => line.slice(0, 2000));
     return output;
   }
 
-  // Store listener references for cleanup
-  let messageListener = null;
-  let runtimeMessageListener = null;
-  let customEventListeners = [];
-  
-  const handlePostMessage = function handlePostMessage(event) {
-    
-    if (event.source !== window || event.origin !== window.location.origin) return;
-    const messageData = normalizeSubtitleMessage(event.data);
-    if (!messageData) return;
-    if (!messageData) {
-      return;
-    }
-    
-    // SECURITY: Validate message size to prevent DoS
-    try {
-      const messageSize = JSON.stringify(messageData).length;
-      const MAX_MESSAGE_SIZE = 10 * 1024 * 1024; // 10MB
-      if (messageSize > MAX_MESSAGE_SIZE) {
-        sendErrorToBackground('Message too large', null, {
-          action: 'validateMessageSize',
-          size: messageSize,
-          maxSize: MAX_MESSAGE_SIZE
-        });
-        return;
-      }
-    } catch (e) {
-      sendErrorToBackground('Failed to validate message size', e, {
-        action: 'validateMessageSize'
-      });
-      return;
-    }
-    
-    // Handle subtitle extraction results
-    if (messageData.type !== 'ClipAIbleYouTubeSubtitles') {
-      return;
-    }
-    
-    if (messageData && messageData.type === 'ClipAIbleYouTubeSubtitles') {
-      if (!hasSubtitleRequest(messageData.requestId) ||
-          (messageData.result && messageData.result.requestId !== messageData.requestId)) return;
-      try {
-        // CRITICAL: Check context BEFORE sending message
-        if (!isExtensionContextValid()) {
-          if (messageData.result && messageData.result.subtitles && messageData.result.subtitles.length > 0) {
-            const subtitleData = {
-              requestId: messageData.requestId,
-              subtitles: messageData.result.subtitles,
-              metadata: messageData.result.metadata || {}
-            };
-            saveToDOMFallback(subtitleData);
-          }
-          return;
-        }
-        
-        let backgroundResponded = false;
-        let subtitleData = null;
-        if (messageData.result && messageData.result.subtitles && messageData.result.subtitles.length > 0) {
-          subtitleData = {
-            requestId: messageData.requestId,
-            subtitles: messageData.result.subtitles,
-            metadata: messageData.result.metadata || {}
-          };
-        }
-        
-        let storageSaved = false;
-        const fallbackTimeout = setTimeout(() => {
-          if (!backgroundResponded && !storageSaved && subtitleData) {
-            storageSaved = true;
-            
-            // Try to use chrome.storage
-            try {
-              if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                  sendErrorToBackground('Failed to save to storage (timeout fallback)', storageError, {
-                    action: 'saveSubtitlesToStorage',
-                    context: 'timeoutFallback'
-                  });
-                  saveToDOMFallback(subtitleData);
-                });
-              } else {
-                saveToDOMFallback(subtitleData);
-              }
-            } catch (storageException) {
-              sendErrorToBackground('Exception accessing chrome.storage (timeout fallback)', storageException, {
-                action: 'accessStorage',
-                context: 'timeoutFallback'
-              });
-              saveToDOMFallback(subtitleData);
-            }
-          }
-        }, 3000);
-        
-        chrome.runtime.sendMessage(messageData, (response) => {
-          backgroundResponded = true;
-          clearTimeout(fallbackTimeout);
-          
-          if (chrome.runtime.lastError) {
-            const errorMsg = chrome.runtime.lastError.message || '';
-            sendErrorToBackground('Failed to forward postMessage to background', chrome.runtime.lastError, {
-              action: 'forwardPostMessage'
-            });
-            
-            if (subtitleData && !storageSaved) {
-              storageSaved = true;
-              try {
-                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                  saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                    sendErrorToBackground('Failed to save to storage', storageError, {
-                      action: 'saveSubtitlesToStorage'
-                    });
-                    saveToDOMFallback(subtitleData);
-                  });
-                } else {
-                  saveToDOMFallback(subtitleData);
-                }
-              } catch (storageException) {
-                sendErrorToBackground('Exception accessing chrome.storage', storageException, {
-                  action: 'accessStorage'
-                });
-                saveToDOMFallback(subtitleData);
-              }
-            }
-            return;
-          }
-        });
-      } catch (e) {
-        sendErrorToBackground('Exception while forwarding postMessage', e, {
-          action: 'forwardPostMessage',
-          eventData: messageData ? { type: messageData.type, action: messageData.action } : null
-        });
-        
-        // Try to save to storage if we have subtitle data
-        if (messageData.result && messageData.result.subtitles && messageData.result.subtitles.length > 0) {
-          const subtitleData = {
-            requestId: messageData.requestId,
-            subtitles: messageData.result.subtitles,
-            metadata: messageData.result.metadata || {}
-          };
-          
-          // Check error type
-          const errorMsg = e.message || '';
-          const isContextInvalidated = errorMsg.includes('Extension context invalidated') || errorMsg.includes('context invalidated');
-          
-          // If Extension context invalidated, use DOM fallback immediately
-          if (isContextInvalidated) {
-            saveToDOMFallback(subtitleData);
-          } else {
-            // Other errors - try storage, then DOM fallback
-            try {
-              if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                  sendErrorToBackground('Failed to save to storage (timeout fallback)', storageError, {
-                    action: 'saveSubtitlesToStorage',
-                    context: 'timeoutFallback'
-                  });
-                  saveToDOMFallback(subtitleData);
-                });
-              } else {
-                saveToDOMFallback(subtitleData);
-              }
-            } catch (storageException) {
-              sendErrorToBackground('Exception accessing chrome.storage (timeout fallback)', storageException, {
-                action: 'accessStorage',
-                context: 'timeoutFallback'
-              });
-              saveToDOMFallback(subtitleData);
-            }
-          }
-        }
-      }
-    }
-  };
-  
-  // Register window message listener
-  window.addEventListener('message', handlePostMessage);
-  messageListener = handlePostMessage;
-
-  // Register and clear subtitle requests from the extension.
-  runtimeMessageListener = (request, sender, sendResponse) => {
+  const runtimeMessageListener = (request, sender, sendResponse) => {
     if (!trustedRuntimeSender(sender)) return false;
     // Handle ping request to verify content script is loaded
     if (request.action === 'ping') {
@@ -391,275 +150,53 @@
   
   chrome.runtime.onMessage.addListener(runtimeMessageListener);
 
-  // CRITICAL: CustomEvent on document - the ONLY reliable way
-  // to communicate between MAIN world (injected script) and ISOLATED world (content script)
-  // window.postMessage does NOT work between worlds!
-  
-  // Global flags to prevent duplicate processing
-  let lastSubtitleTimestamp = 0;
-  let lastSubtitleHash = null;
-  
-  // Register listener IMMEDIATELY (before any async operations)
-  const handleCustomEvent = function(event) {
-    const messageData = normalizeSubtitleMessage(event.detail);
-    if (!messageData) return;
-    if (!messageData || messageData.type !== 'ClipAIbleYouTubeSubtitles') {
-      return;
-    }
-    if (!hasSubtitleRequest(messageData.requestId) ||
-        (messageData.result && messageData.result.requestId !== messageData.requestId)) return;
-    
-    // Save subtitle data for storage fallback if needed
-    let subtitleData = null;
-    if (messageData.result && messageData.result.subtitles && messageData.result.subtitles.length > 0) {
-      subtitleData = {
-        requestId: messageData.requestId,
-        subtitles: messageData.result.subtitles,
-        metadata: messageData.result.metadata || {}
-      };
-    }
-    
-    // Check if this is a duplicate event (same subtitles, recent timestamp)
-    // BUT: Only check duplicates AFTER we've confirmed the message was sent successfully
-    // This prevents blocking legitimate retries
-    const currentTimestamp = Date.now();
-    let currentHash = null;
-    if (subtitleData && subtitleData.subtitles.length > 0) {
-      const firstText = subtitleData.subtitles[0]?.text?.substring(0, 20) || '';
-      const lastText = subtitleData.subtitles[subtitleData.subtitles.length - 1]?.text?.substring(0, 20) || '';
-      currentHash = `${subtitleData.requestId}_${subtitleData.subtitles.length}_${firstText}_${lastText}`;
-    }
-    
-    // Only check for duplicates if we have a hash AND it's very recent (2 seconds)
-    // This allows retries from injected script but prevents true duplicates
-    // CRITICAL: Increased window to 2 seconds to catch all retries from injected script
-    const isDuplicate = subtitleData && 
-                        currentHash && 
-                        currentHash === lastSubtitleHash &&
-                        currentTimestamp - lastSubtitleTimestamp < 2000; // 2 second window to catch all retries
-    
-    if (isDuplicate) {
-      return;
-    }
-    
-    // Update hash AFTER processing (not before), so we can track if message was sent
-    // We'll update it after successful send to background
-    let shouldUpdateHash = false;
-    
-    // Forward message to background script
-    try {
-      // CRITICAL: Check context BEFORE sending message
-      if (!isExtensionContextValid()) {
-        if (subtitleData) {
-          saveToDOMFallback(subtitleData);
-        }
-        return;
-      }
-      
-      let backgroundResponded = false;
-      let storageSaved = false;
-      const fallbackTimeout = setTimeout(() => {
-        if (!backgroundResponded && !storageSaved && subtitleData) {
-          storageSaved = true;
-          
-          // Try to use chrome.storage
-          try {
-            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-              saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                sendErrorToBackground('Failed to save to storage (CustomEvent timeout)', storageError, {
-                  action: 'saveSubtitlesToStorage',
-                  context: 'customEventTimeout'
-                });
-                saveToDOMFallback(subtitleData);
-              });
-            } else {
-              saveToDOMFallback(subtitleData);
-            }
-          } catch (storageException) {
-            sendErrorToBackground('Exception accessing chrome.storage (CustomEvent timeout)', storageException, {
-              action: 'accessStorage',
-              context: 'customEventTimeout'
-            });
-            saveToDOMFallback(subtitleData);
-          }
-        }
-      }, 3000);
-      
-      // Try to send message to background
-      try {
-        chrome.runtime.sendMessage(messageData, (response) => {
-          backgroundResponded = true;
-          clearTimeout(fallbackTimeout);
-          
-          // CRITICALLY IMPORTANT: Check chrome.runtime.lastError!
-          if (chrome.runtime.lastError) {
-            const errorMsg = chrome.runtime.lastError.message || '';
-            sendErrorToBackground('Failed to forward message to background (CustomEvent)', chrome.runtime.lastError, {
-              action: 'forwardCustomEventMessage'
-            });
-            
-            // If "Extension context invalidated", use DOM fallback immediately
-            if (errorMsg.includes('Extension context invalidated') || errorMsg.includes('context invalidated')) {
-              if (subtitleData) {
-                saveToDOMFallback(subtitleData);
-              }
-            } else {
-              // Other error - try storage first
-              if (subtitleData && !storageSaved) {
-                storageSaved = true;
-                try {
-                  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                    saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                      sendErrorToBackground('Failed to save to storage (CustomEvent sendMessage)', storageError, {
-                        action: 'saveSubtitlesToStorage',
-                        context: 'customEventSendMessage'
-                      });
-                      saveToDOMFallback(subtitleData);
-                    });
-                  } else {
-                    saveToDOMFallback(subtitleData);
-                  }
-                } catch (storageException) {
-                  sendErrorToBackground('Exception accessing chrome.storage (CustomEvent sendMessage)', storageException, {
-                    action: 'accessStorage',
-                    context: 'customEventSendMessage'
-                  });
-                  saveToDOMFallback(subtitleData);
-                }
-              }
-            }
-            return;
-          }
-          
-          // Update hash only after successful send
-          if (subtitleData && currentHash) {
-            lastSubtitleTimestamp = currentTimestamp;
-            lastSubtitleHash = currentHash;
-          }
-        });
-      } catch (sendError) {
-        // Synchronous error from sendMessage (e.g., Extension context invalidated)
-        backgroundResponded = true;
-        clearTimeout(fallbackTimeout);
-        
-        sendErrorToBackground('Synchronous error from sendMessage', sendError, {
-          action: 'sendMessage',
-          context: 'synchronousError'
-        });
-        const errorMsg = sendError.message || '';
-        
-        if (errorMsg.includes('Extension context invalidated') || errorMsg.includes('context invalidated')) {
-          if (subtitleData) {
-            saveToDOMFallback(subtitleData);
-          }
-        } else {
-          // Other error - try storage first
-          if (subtitleData && !storageSaved) {
-            storageSaved = true;
-            try {
-              if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                  sendErrorToBackground('Failed to save to storage (timeout fallback)', storageError, {
-                    action: 'saveSubtitlesToStorage',
-                    context: 'timeoutFallback'
-                  });
-                  saveToDOMFallback(subtitleData);
-                });
-              } else {
-                saveToDOMFallback(subtitleData);
-              }
-            } catch (storageException) {
-              sendErrorToBackground('Exception accessing chrome.storage (timeout fallback)', storageException, {
-                action: 'accessStorage',
-                context: 'timeoutFallback'
-              });
-              saveToDOMFallback(subtitleData);
-            }
-          }
-        }
-      }
-    } catch (e) {
-      sendErrorToBackground('Exception while forwarding message (CustomEvent)', e, {
-        action: 'forwardCustomEventMessage',
-        context: 'exception'
-      });
-      
-      // Check error type
-      const errorMsg = e.message || '';
-      const isContextInvalidated = errorMsg.includes('Extension context invalidated') || errorMsg.includes('context invalidated');
-      
-      // If Extension context invalidated, use DOM fallback immediately
-      if (isContextInvalidated && subtitleData) {
-        saveToDOMFallback(subtitleData);
-      } else if (subtitleData) {
-        // Other errors - try storage, then DOM fallback
-        let storageSaved = false;
-        if (!storageSaved) {
-          storageSaved = true;
-          try {
-            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-              saveSubtitlesToStorage(subtitleData).catch(storageError => {
-                sendErrorToBackground('Failed to save to storage (CustomEvent catch)', storageError, {
-                  action: 'saveSubtitlesToStorage',
-                  context: 'customEventCatch'
-                });
-                saveToDOMFallback(subtitleData);
-              });
-            } else {
-              saveToDOMFallback(subtitleData);
-            }
-          } catch (storageException) {
-            sendErrorToBackground('Exception accessing chrome.storage (CustomEvent catch)', storageException, {
-              action: 'accessStorage',
-              context: 'customEventCatch'
-            });
-            saveToDOMFallback(subtitleData);
-          }
-        }
-      }
-    }
-  };
-  
-  // Register the listener IMMEDIATELY
-  document.addEventListener('ClipAIbleSubtitleMessage', handleCustomEvent, true); // Use capture phase
-  customEventListeners.push({ element: document, event: 'ClipAIbleSubtitleMessage', handler: handleCustomEvent, capture: true });
-  
-  // Also register in bubble phase (just in case)
-  document.addEventListener('ClipAIbleSubtitleMessage', handleCustomEvent, false);
-  customEventListeners.push({ element: document, event: 'ClipAIbleSubtitleMessage', handler: handleCustomEvent, capture: false });
-  
+  // Forward one owned result only. Page diagnostics, URLs and exceptions
+  // are never part of the bridge protocol.
+  function handleCustomEvent(event) {
+    const message = normalizeSubtitleMessage(event.detail);
+    if (!message) return;
+    const request = subtitleRequests.get(message.requestId);
+    if (!request || request.sent) return;
+    request.sent = true;
 
-  /** @param {PageTransitionEvent} event */
-  function cleanupNavigation(event) {
-    try {
-      for (const requestId of [...subtitleRequests.keys()]) clearSubtitleRequest(requestId);
-      if (event.persisted) return;
-      // Remove window message listener
-      if (messageListener) {
-        window.removeEventListener('message', messageListener);
-        messageListener = null;
-      }
-      
-      // Remove chrome.runtime message listener
-      if (runtimeMessageListener) {
-        chrome.runtime.onMessage.removeListener(runtimeMessageListener);
-        runtimeMessageListener = null;
-      }
-      
-      // Remove custom event listeners
-      for (const { element, event, handler, capture } of customEventListeners) {
+    const fallback = async (contextLost = false) => {
+      if (!message.result?.subtitles.length || !hasSubtitleRequest(message.requestId)) return;
+      if (!contextLost) {
         try {
-          element.removeEventListener(event, handler, capture);
-        } catch (e) {
-          // Ignore errors during cleanup
+          await saveSubtitlesToStorage(message.result);
+          return;
+        } catch {
+          // Content scripts may not have access to extension storage.
         }
       }
-      customEventListeners = [];
-    } catch (e) {
-      // Ignore errors during cleanup
+      saveToDOMFallback(message.result);
+    };
+
+    let finished = false;
+    const finish = (failed, contextLost = false) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(request.delivery);
+      if (failed) void fallback(contextLost);
+    };
+    request.delivery = setTimeout(() => finish(true), 3000);
+    try {
+      if (!chrome.runtime?.id) return finish(true, true);
+      chrome.runtime.sendMessage(message, () => {
+        const failure = chrome.runtime.lastError;
+        finish(!!failure, !!failure?.message?.includes('context invalidated'));
+      });
+    } catch {
+      finish(true, true);
     }
   }
-  
-  window.addEventListener('pagehide', cleanupNavigation);
+
+  document.addEventListener('ClipAIbleSubtitleMessage', handleCustomEvent, true);
+  window.addEventListener('pagehide', event => {
+    for (const requestId of [...subtitleRequests.keys()]) clearSubtitleRequest(requestId);
+    if (event.persisted) return;
+    document.removeEventListener('ClipAIbleSubtitleMessage', handleCustomEvent, true);
+    try { chrome.runtime.onMessage.removeListener(runtimeMessageListener); } catch {}
+  });
 })();
 

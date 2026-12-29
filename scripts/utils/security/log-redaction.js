@@ -29,6 +29,7 @@ function sanitizeStackTrace(stack) {
 export function sanitizeLogText(value) {
   if (typeof value !== 'string') return value;
   return value
+    .replace(/\b(?:https?|file|chrome-extension):\/\/[^\s<>"']+/gi, '[URL]')
     .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s]*/gi, '$1***')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 ***')
     .replace(/(?:sk-(?:proj-|svcacct-|ant-|or-v1-)[A-Za-z0-9_-]+|\bsk[-_][A-Za-z0-9]+(?![A-Za-z0-9_-])|\bAIza[A-Za-z0-9_-]+|\bAQ\.[A-Za-z0-9_-]{40,}|\bxai-[A-Za-z0-9_-]+|\bgh[pousr]_[A-Za-z0-9_]+|\bgithub_pat_[A-Za-z0-9_]+)\b/g, '***')
@@ -73,11 +74,6 @@ export function sanitizeErrorForLogging(error) {
   // Sanitize stack trace if present
   if (sanitized.stack && typeof sanitized.stack === 'string') {
     sanitized.stack = sanitizeStackTrace(sanitized.stack);
-  }
-
-  // Remove API keys from URL
-  if (sanitized.url && typeof sanitized.url === 'string') {
-    sanitized.url = sanitized.url.replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&]*/gi, '$1***');
   }
 
   // Limit response size

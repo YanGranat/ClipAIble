@@ -1,4 +1,5 @@
 // @ts-check
+import { getProviderKeyStorageKey, isApiKeyToken } from '../../scripts/processing/export-credentials.js';
 // API Keys and Provider management module
 // Handles API key encryption, validation, and provider UI updates
 
@@ -6,8 +7,8 @@ import { encryptApiKey, decryptApiKey, maskApiKey, saveApiKeySettings, isMaskedK
 import { t, tSync, getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
 import { logError } from '../../scripts/utils/logging.js';
 import { formatModelLabel as formatCatalogModelLabel } from '../../scripts/utils/model-catalog.js';
-import { isApiKeyToken } from '../utils/api-key-validation.js';
-import { getProviderKeyStorageKey, readApiKeyDraft } from '../utils/settings-helpers.js';
+import { readApiKeyDraft } from '../utils/settings-helpers.js';
+import { removeClearedApiKey } from '../handlers/api-keys.js';
 
 export function updateGenerationKeyHint(elements, language) {
   const { generationKeyHint: hint, apiKey: input, apiProviderSelect } = elements;
@@ -110,6 +111,25 @@ export function initApiKeys(deps) {
       const message = await t(key);
       if (canShow()) showToast(message, level, { key });
     };
+    const startRevision = () => {
+      const revision = (saveRevisions.get(provider) || 0) + 1;
+      saveRevisions.set(provider, revision);
+      return () => saveRevisions.get(provider) === revision &&
+        (elements.apiProviderSelect?.value || 'openai') === provider && input.dataset.provider === provider;
+    };
+    if (storageKey && input.dataset.provider === provider && !apiKey) {
+      const ownsSave = startRevision();
+      try {
+        if (await removeClearedApiKey(input, storageKey, ownsSave)) {
+          await toast('apiKeyRemoved', 'success', ownsSave);
+          return;
+        }
+      } catch (error) {
+        logError('Failed to remove API key', error);
+        await toast('failedToSave', 'error', ownsSave);
+        return;
+      }
+    }
     if (!storageKey || input.dataset.provider !== provider || !apiKey || isMaskedKey(apiKey)) {
       await toast('pleaseEnterAtLeastOneApiKey', 'error');
       return;
@@ -129,11 +149,7 @@ export function initApiKeys(deps) {
       return;
     }
 
-    const revision = (saveRevisions.get(provider) || 0) + 1;
-    saveRevisions.set(provider, revision);
-    const ownsSave = () => saveRevisions.get(provider) === revision &&
-      (elements.apiProviderSelect?.value || 'openai') === provider && input.dataset.provider === provider;
-
+    const ownsSave = startRevision();
     let ciphertext;
     try {
       ciphertext = await encryptApiKey(apiKey);
@@ -153,6 +169,7 @@ export function initApiKeys(deps) {
 
     if (ownsSave() && input.type === type && input.value === draft && input.dataset.encrypted === previousCiphertext) {
       input.dataset.encrypted = ciphertext;
+      delete input.dataset.edited;
       if (type === 'password') input.value = maskApiKey(apiKey);
     }
     await toast('apiKeysSaved', 'success', ownsSave);

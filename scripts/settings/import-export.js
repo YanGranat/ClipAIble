@@ -7,7 +7,8 @@ import { addToSelectorCache, normalizeCachedSelectors, replaceSelectorCache } fr
 import { tSync } from '../locales.js';
 import { getUILanguageCached } from '../utils/ui-language.js';
 import { getExtensionVersion } from '../utils/config.js';
-import { DOCUMENT_FONT_FAMILIES, isDocumentColor } from '../utils/styles-validation.js';
+import { DOCUMENT_FONT_FAMILIES, FONT_SIZE_RANGE, convertLegacyFontSize, isDocumentColor } from '../utils/styles-validation.js';
+import { readStoredVoiceMap, serializeVoiceMap } from '../utils/storage/audio-preferences.js';
 import { GEMINI_IMAGE_MODELS, IMAGE_TRANSLATION_PROVIDERS, OPENROUTER_IMAGE_MODELS } from '../api/image-translation-catalog.js';
 import { PROMPT_IDS, PROMPT_STORAGE_KEYS, PROMPT_STORAGE_PREFIX, validatePrompt, withPromptStorageLock } from './prompt-catalog.js';
 import { OPENROUTER_TTS_MODELS, getOpenRouterTtsModel, findOpenRouterTtsVoice, resolveGoogleTtsModel } from '../api/tts-catalog.js';
@@ -20,6 +21,17 @@ import { SAVE_TO_DOWNLOADS } from '../utils/storage/download-preferences.js';
 function transferSetting(key, value) {
   if (key === OPENROUTER_SPEECH_SETTINGS_KEY && value != null) return readOpenRouterSpeechProfiles(value);
   return key === 'google_tts_model' && typeof value === 'string' && value ? resolveGoogleTtsModel(value) : value;
+}
+
+/** Merge only missing providers. Existing choices include explicitly selected defaults. */
+function appendProviders(key, current, incoming) {
+  if (!['model_by_provider', 'custom_models', 'hidden_models', 'audio_voice_map'].includes(key)) return;
+  const voices = key === 'audio_voice_map';
+  const saved = voices ? readStoredVoiceMap(current) : current;
+  const additions = voices ? readStoredVoiceMap(incoming) : incoming;
+  if (!isRecord(saved) || !Object.keys(additions).some(provider => !Object.hasOwn(saved, provider))) return;
+  const merged = { ...additions, ...saved };
+  return voices ? serializeVoiceMap(merged) : merged;
 }
 
 function importError(key, language, params = {}) {
@@ -334,6 +346,7 @@ async function importSettingsLocked(jsonData, options) {
     // Import settings
     const currentSettings = await chrome.storage.local.get(STORAGE_KEYS_TO_EXPORT);
     const settingsToImport = {};
+    data.settings.pdf_font_size = convertLegacyFontSize(data.settings.pdf_font_size);
     
     // CRITICAL FIX: Preserve use_selector_cache if it's not in import file and overwriteExisting is true
     // This prevents the setting from being lost during import
@@ -366,7 +379,7 @@ async function importSettingsLocked(jsonData, options) {
     // Numeric range validators
     const NUMERIC_RANGES = {
       audio_speed: { min: 0.25, max: 4.0 },
-      pdf_font_size: { min: 8, max: 72 },
+      pdf_font_size: FONT_SIZE_RANGE,
       elevenlabs_stability: { min: 0.0, max: 1.0 },
       elevenlabs_similarity: { min: 0.0, max: 1.0 },
       elevenlabs_style: { min: 0.0, max: 1.0 },
@@ -501,8 +514,10 @@ async function importSettingsLocked(jsonData, options) {
           }
         }
         
-        if (overwriteExisting || currentSettings[key] === undefined || currentSettings[key] === null) {
-          settingsToImport[key] = transferSetting(key, data.settings[key]);
+        const available = overwriteExisting || currentSettings[key] == null;
+        const merged = available ? undefined : appendProviders(key, currentSettings[key], data.settings[key]);
+        if (available || merged !== undefined) {
+          settingsToImport[key] = merged ?? transferSetting(key, data.settings[key]);
           result.settingsImported++;
         } else {
           result.settingsSkipped++;
@@ -568,20 +583,6 @@ async function importSettingsLocked(jsonData, options) {
     if (keysToRemove.length > 0) {
       await chrome.storage.local.remove(keysToRemove);
       log('Settings removed (reset to default)', { keys: keysToRemove });
-    }
-    
-    // Ensure use_selector_cache has a default value if not imported
-    // This prevents the setting from being lost during import
-    const finalSettings = await chrome.storage.local.get(['use_selector_cache', 'enable_selector_caching']);
-    if (finalSettings.use_selector_cache === undefined || finalSettings.use_selector_cache === null) {
-      await chrome.storage.local.set({ use_selector_cache: true });
-      log('Set use_selector_cache to default (true) after import');
-    }
-    
-    // Ensure enable_selector_caching has a default value if not imported
-    if (finalSettings.enable_selector_caching === undefined || finalSettings.enable_selector_caching === null) {
-      await chrome.storage.local.set({ enable_selector_caching: true });
-      log('Set enable_selector_caching to default (true) after import');
     }
     
     // Import statistics

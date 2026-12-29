@@ -37,18 +37,17 @@ beforeEach(() => {
 it.each(['pdf', 'epub', 'fb2', 'markdown', 'audio'])('shows the image provider only for the enabled %s image workflow', async format => {
   elements.mainFormatSelect.value = format;
   await visibility.updateTranslationVisibility();
-  expect(document.getElementById('imageTranslationProviderGroup').style.display).toBe(['pdf', 'epub', 'fb2'].includes(format) ? 'block' : 'none');
-  expect(document.getElementById('geminiImageModelGroup').style.display).toBe(['pdf', 'epub', 'fb2'].includes(format) ? 'block' : 'none');
+  expect(document.getElementById('imageTranslationProviderGroup').classList.contains('hidden')).toBe(!['pdf', 'epub', 'fb2'].includes(format));
   expect(document.getElementById('geminiImageModelGroup').classList.contains('hidden')).toBe(!['pdf', 'epub', 'fb2'].includes(format));
   elements.translateImages.checked = false;
   await visibility.updateTranslationVisibility();
-  expect(document.getElementById('geminiImageModelGroup').style.display).toBe('none');
+  expect(document.getElementById('geminiImageModelGroup').classList.contains('hidden')).toBe(true);
   elements.translateImages.checked = true;
   elements.languageSelect.value = 'auto';
   await visibility.updateTranslationVisibility();
-  expect(document.getElementById('translateImagesGroup').style.display).toBe('none');
-  expect(document.getElementById('geminiImageModelGroup').style.display).toBe('none');
-  expect(document.getElementById('googleApiGroup').style.display).toBe('none');
+  expect(document.getElementById('translateImagesGroup').classList.contains('hidden')).toBe(true);
+  expect(document.getElementById('geminiImageModelGroup').classList.contains('hidden')).toBe(true);
+  expect(document.getElementById('googleApiGroup').classList.contains('hidden')).toBe(true);
 });
 
 it('switches export settings immediately even when the format has not been written yet', async () => {
@@ -85,9 +84,9 @@ it('persists only the image-provider preference without changing article credent
   expect(elements.apiProviderSelect.value).toBe('claude');
   expect(elements.modelSelect.value).toBe('sample-article-model');
   expect(elements.apiKey.value).toBe('sample-article-key');
-  expect(document.getElementById('googleApiGroup').style.display).toBe('none');
-  expect(document.getElementById('geminiImageModelGroup').style.display).toBe('none');
-  expect(elements.openaiImageKeyGroup.style.display).toBe('block');
+  expect(document.getElementById('googleApiGroup').classList.contains('hidden')).toBe(true);
+  expect(document.getElementById('geminiImageModelGroup').classList.contains('hidden')).toBe(true);
+  expect(elements.openaiImageKeyGroup.classList.contains('hidden')).toBe(false);
   expect(document.querySelector('label[for="openaiImageKey"]').textContent).toBe('OpenAI API Key');
   expect(document.getElementById('imageTranslationModelHint').textContent).toContain(getImageTranslationModel('openai'));
 });

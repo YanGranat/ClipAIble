@@ -63,6 +63,18 @@ describe('API key settings storage', () => {
     expect(apiKey.dataset.encrypted).toBe(stored[`${provider}_api_key`]);
   });
 
+  it.each([['emptied by the user', 'true', 1], ['still loading', undefined, 0]])('treats a field %s correctly', async (_state, edited, removals) => {
+    const apiKey = { value: '', dataset: { provider: 'openai', ...(edited && { edited }) } };
+    const showToast = vi.fn();
+    chrome.storage.local.get.mockResolvedValue({ openai_api_key: 'ENC:sample' });
+    chrome.storage.local.remove = vi.fn(async () => {});
+    const settings = initApiKeys({ elements: { apiProviderSelect: { value: 'openai' }, apiKey }, STORAGE_KEYS, showToast });
+    await settings.saveApiKey();
+    expect(chrome.storage.local.remove).toHaveBeenCalledTimes(removals);
+    const key = edited ? 'apiKeyRemoved' : 'pleaseEnterAtLeastOneApiKey';
+    expect(showToast).toHaveBeenCalledExactlyOnceWith(key, edited ? 'success' : 'error', { key });
+  });
+
   it('reports a rejected save without clearing the editable draft', async () => {
     const key = 'sk-synthetic-settings-key';
     const apiKey = { value: key, dataset: { provider: 'openai' } };

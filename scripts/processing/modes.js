@@ -13,7 +13,7 @@ import {
   buildChunkUserPrompt,
   buildSelectorUserPrompt
 } from '../extraction/prompts.js';
-import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filterExtractionNoise, trimHtmlForAnalysis, projectArticleHtml, restoreArticleReferences } from '../extraction/html-utils.js';
+import { splitHtmlIntoChunks, mergeChunkContent, prepareExtractedMainTitle, filterExtractionNoise, trimHtmlForAnalysis, projectArticleHtml, restoreArticleReferences, keepSourceImages } from '../extraction/html-utils.js';
 import { cleanTitleFromServiceTokens, stripHtml } from '../utils/html.js';
 import { detectLocalLanguage } from '../translation/index.js';
 import { extractAutomaticallyInlined } from '../extraction/automatic.js';
@@ -28,6 +28,11 @@ import {
   markCacheSuccess, 
   invalidateCache
 } from '../cache/selectors.js';
+
+/** Keep the message key: without it the user sees a general extraction failure instead of the reason. */
+async function createModeError(key, params = {}) {
+  return Object.assign(new Error(tSync(key, await getUILanguageCached(), params)), { translationKey: key, translationParams: params });
+}
 
 /**
  * Get selectors from AI for selector mode
@@ -102,7 +107,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
     try {
       await updateProgress(PROCESSING_STAGES.EXTRACTING, 'statusExtractingFromPage', 5);
       await checkCancellation('cached selector extraction');
-      extractedContent = await extractContentWithSelectors(tabId, cachedEntry.selectors, url, extractFromPageInlined);
+      extractedContent = await extractWithCachedSelectors(tabId, cachedEntry.selectors, url, extractFromPageInlined);
     } catch (error) {
       await checkCancellation('cached selector recovery');
       if (error.code === 'SELECTOR_MISS') await invalidateCache(url, cachedEntry);
@@ -133,8 +138,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
             timeout: extractionTimeout,
             timestamp: Date.now()
           });
-          const uiLang = await getUILanguage();
-          reject(new Error(tSync('errorExtractionTimeout', uiLang).replace('{seconds}', String(extractionTimeout / 1000))));
+          reject(await createModeError('errorExtractionTimeout', { seconds: extractionTimeout / 1000 }));
         }, extractionTimeout);
       });
       
@@ -164,8 +168,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
         if (chrome.runtime.lastError) {
           const lastError = chrome.runtime.lastError.message || String(chrome.runtime.lastError);
           if (lastError.includes('No tab with id') || lastError.includes('tab was closed') || lastError.includes('Invalid tab ID')) {
-            const uiLang = await getUILanguage();
-            throw new Error(tSync('errorTabClosedDuringProcessing', uiLang));
+            throw await createModeError('errorTabClosedDuringProcessing');
           }
         }
         
@@ -173,14 +176,14 @@ export async function processWithoutAI(data, extractFromPageInlined) {
         try {
           await chrome.tabs.get(tabId);
         } catch (tabError) {
-          const uiLang = await getUILanguage();
-          throw new Error(tSync('errorTabClosedDuringProcessing', uiLang));
+          throw await createModeError('errorTabClosedDuringProcessing');
         }
         
         throw error;
       }
     } catch (scriptError) {
     logError('Automatic extraction script execution failed', { name: scriptError?.name });
+    if (scriptError?.translationKey) throw scriptError;
     const uiLang = await getUILanguageCached();
     
     // Handle common "tab closed" / "no tab" scenarios with a user-friendly message.
@@ -194,8 +197,9 @@ export async function processWithoutAI(data, extractFromPageInlined) {
       combinedMsg.includes('invalid tab id') ||
       combinedMsg.includes('receiving end does not exist')
     ) {
-      throw new Error(tSync('errorTabClosedDuringProcessing', uiLang));
+      throw await createModeError('errorTabClosedDuringProcessing');
     }
+    if (combinedMsg.includes('the page changed')) throw await createModeError('errorSourcePageChanged');
     const errorMsg = scriptError instanceof Error ? scriptError.message : 'Unknown error';
     throw new Error(tSync('errorExtractionExecutionFailed', uiLang).replace('{error}', errorMsg));
     }
@@ -293,6 +297,7 @@ export async function processWithoutAI(data, extractFromPageInlined) {
 
 /** Normalize the HTML contract of article-extraction responses before deduplication. */
 function normalizeHtmlExtractionResponse(result) {
+  if (Array.isArray(result)) result = { content: result };
   if (!Array.isArray(result?.content)) return result;
   const richText = item => {
     const copy = { ...item };
@@ -315,6 +320,21 @@ function normalizeHtmlExtractionResponse(result) {
     }
     return { ...item };
   }) };
+}
+
+async function requestArticleContent(request, checkCancellation) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await checkCancellation('chunk request');
+    try {
+      const reply = normalizeHtmlExtractionResponse(await request());
+      if (Array.isArray(reply?.content) && reply.content.every(item => item && typeof item.type === 'string')) return reply;
+    } catch (error) {
+      if (attempt || error?.code !== 'parse_error') throw error;
+    }
+  }
+  throw Object.assign(new Error(tSync('errorExtractModeNoContent', await getUILanguage())), {
+    translationKey: 'errorExtractModeNoContent', retryable: false
+  });
 }
 
 /**
@@ -368,7 +388,10 @@ export async function processWithExtractMode(data) {
   await checkCancellation('extracted content publication');
   if (Array.isArray(result.content)) {
     const prepared = prepareExtractedMainTitle(result.content, result.title || title, html);
-    result.content = restoreArticleReferences(filterExtractionNoise(prepared.content), projected.references, url);
+    result.content = keepSourceImages(
+      restoreArticleReferences(filterExtractionNoise(prepared.content), projected.references, url), projected.images, url);
+    // Only the local multi-tab workflow can supply additional chapters for an EPUB.
+    delete result.chapters;
     delete result.titleFragmentIds;
     if (prepared.titleFragmentIds) result.titleFragmentIds = prepared.titleFragmentIds;
   }
@@ -409,7 +432,7 @@ async function processSingleChunk(html, url, title, apiKey, model, data) {
   await updateProgress(PROCESSING_STAGES.ANALYZING, 'stageAnalyzing', 10);
   
   await checkCancellation('single chunk request');
-  const result = normalizeHtmlExtractionResponse(await callAI(renderPrompt('extractArticle', getAIRequestOptions(data)), userPrompt, apiKey, model, true, getAIRequestOptions(data)));
+  const result = await requestArticleContent(() => callAI(renderPrompt('extractArticle', getAIRequestOptions(data)), userPrompt, apiKey, model, true, getAIRequestOptions(data)), checkCancellation);
   
   // When jsonResponse=true, callAI returns parsed JSON object (AIResponse), not string
   /** @type {any} */ const resultAny = result;
@@ -480,8 +503,9 @@ async function processMultipleChunks(chunks, url, title, apiKey, model, data) {
     });
     try {
       await checkCancellation('chunk request');
-      const result = normalizeHtmlExtractionResponse(await callAI(systemPrompt, userPrompt, apiKey, model, true, getAIRequestOptions(data)));
-      
+      const result = await requestArticleContent(
+        () => callAI(systemPrompt, userPrompt, apiKey, model, true, getAIRequestOptions(data)), checkCancellation);
+
       // When jsonResponse=true, callAI returns parsed JSON object (AIResponse), not string
       /** @type {any} */ const resultAny = result;
       
@@ -588,9 +612,9 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
   
   let tab;
   try { tab = await chrome.tabs.get(tabId); }
-  catch { throw new Error(tSync('errorTabClosedDuringProcessing', uiLang)); }
+  catch { throw await createModeError('errorTabClosedDuringProcessing'); }
   if (!isSameReadingPage(baseUrl, tab.url)) {
-    throw new Error('The page changed during processing. Open the intended page and try again.');
+    throw await createModeError('errorSourcePageChanged');
   }
 
   const enableDebugInfo = CONFIG.LOG_LEVEL === 0 && CONFIG.VERBOSE_LOGGING;
@@ -610,8 +634,7 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
     if (chrome.runtime.lastError) {
       const lastError = chrome.runtime.lastError.message || String(chrome.runtime.lastError);
       if (lastError.includes('No tab with id') || lastError.includes('tab was closed') || lastError.includes('Invalid tab ID')) {
-        const uiLang = await getUILanguage();
-        throw new Error(tSync('errorTabClosedDuringProcessing', uiLang));
+        throw await createModeError('errorTabClosedDuringProcessing');
       }
     }
     
@@ -619,8 +642,7 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
     try {
       await chrome.tabs.get(tabId);
     } catch (tabError) {
-      const uiLang = await getUILanguage();
-      throw new Error(tSync('errorTabClosedDuringProcessing', uiLang));
+      throw await createModeError('errorTabClosedDuringProcessing');
     }
     
     const uiLang = await getUILanguage();
@@ -674,6 +696,33 @@ export async function extractContentWithSelectors(tabId, selectors, baseUrl, ext
   }
 
   return injectionResult;
+}
+
+/** Characters of prose, lists, tables and code in extracted content. */
+function extractedTextLength(content) {
+  return (Array.isArray(content) ? content : []).reduce((length, item) => {
+    if (item.type === 'heading' || item.type === 'image') return length;
+    const markup = [item.html || item.text || '', ...(Array.isArray(item.items) ? item.items : []).map(entry => typeof entry === 'string' ? entry : entry?.html || entry?.text || ''), ...(item.rows || []).flat()].join('');
+    return length + markup.replace(/<[^>]*>/g, '').trim().length;
+  }, 0);
+}
+
+/**
+ * Apply a rule saved for the site. A rule learned on another page template can still match something small,
+ * such as a teaser: a short result is therefore compared with what the page itself offers.
+ */
+async function extractWithCachedSelectors(tabId, selectors, url, extractFromPageInlined) {
+  const extracted = await extractContentWithSelectors(tabId, selectors, url, extractFromPageInlined);
+  const cachedLength = extractedTextLength(extracted.content);
+  if (cachedLength >= 1000) return extracted;
+  const [page] = await chrome.scripting.executeScript({
+    target: { tabId }, world: 'ISOLATED', func: extractFromPageInlined, args: [url, false, null]
+  }).catch(() => []);
+  const pageLength = extractedTextLength(page?.result?.content);
+  if (pageLength < 1000 || pageLength < cachedLength * 3) return extracted;
+  throw Object.assign(new Error('The saved selectors match only a small part of this page.'), {
+    code: 'SELECTOR_MISS', translationKey: 'errorNoContentExtracted', translationParams: {}, retryable: false
+  });
 }
 
 /**
@@ -754,7 +803,7 @@ export async function processWithSelectorMode(data, extractFromPageInlined) {
     extractionAttempted = true;
 
     try {
-      extractedContent = await extractContentWithSelectors(tabId, selectors, url, extractFromPageInlined);
+      extractedContent = await (cachedEntry ? extractWithCachedSelectors : extractContentWithSelectors)(tabId, selectors, url, extractFromPageInlined);
       await checkCancellation('selector extraction completion');
       break;
     } catch (error) {

@@ -26,6 +26,20 @@ describe('Vimeo caption language preference', () => {
     expect(fetchTrack).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['the video language', { locale: 'en' }, [['de', 'subtitles', true], ['es', 'subtitles'], ['en', 'subtitles'], ['fr', 'subtitles']]],
+    ['a person-written track over recognised speech', { locale: 'en' }, [['en-x-autogen', 'captions'], ['de', 'subtitles', true], ['en', 'subtitles']]],
+    ['the language of recognised speech', { locale: '' }, [['de', 'captions', true], ['en-x-autogen', 'captions']]]
+  ])('reads the original rather than the viewer\'s translation: %s', async (_, video, tracks) => {
+    const expected = tracks.at(-1)[0] === 'fr' ? 'en' : tracks.at(-1)[0];
+    dom.window.playerConfig = { video, request: { text_tracks: tracks.map(([lang, kind, isDefault]) => ({
+      lang, kind, default: isDefault, provenance: 'user_uploaded',
+      url: `https://example.org/${lang === expected ? 'preferred' : 'fallback'}.vtt`
+    })) } };
+
+    expect((await extractVimeoSubtitles(7, 'auto')).subtitles[0].text).toBe('Preferred caption');
+  });
+
   it('reads a populated declaration when the same player config starts with an empty track list', async () => {
     dom.window.playerConfig = { video: { textTracks: [] }, request: { text_tracks: [
       { kind: 'subtitles', lang: 'fr', url: 'https://example.org/preferred.vtt' }

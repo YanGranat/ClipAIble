@@ -2,6 +2,8 @@
 import { enhanceCustomSelect } from '../utils/custom-select.js';
 import { renderFontSelection } from '../utils/dom-helpers.js';
 import { PALETTE_STORAGE_KEYS, saveVisibleCustomPalette } from '../settings/styles.js';
+import { reportSettingsSaveFailure } from '../utils/settings-helpers.js';
+import { resolveFontSize } from '../../scripts/utils/styles-validation.js';
 // Style handlers (presets, fonts, colors, reset buttons)
 
 /**
@@ -12,7 +14,6 @@ import { PALETTE_STORAGE_KEYS, saveVisibleCustomPalette } from '../settings/styl
  * @param {Object} deps.STYLE_PRESETS - Style presets object
  * @param {Function} deps.debouncedSaveSettings - Debounced save settings function
  * @param {Function} deps.deferAsyncWork - Defer async work function
- * @param {Function} deps.logError - Error logging function
  * @param {Object} [deps.settingsModule] - Settings module
  */
 export function setupStyleHandlers(deps) {
@@ -22,7 +23,6 @@ export function setupStyleHandlers(deps) {
     STYLE_PRESETS,
     debouncedSaveSettings,
     deferAsyncWork,
-    logError,
     settingsModule
   } = deps;
   let paletteRevision = 0;
@@ -41,14 +41,9 @@ export function setupStyleHandlers(deps) {
         }
       }
       
-      try {
-        await chrome.storage.local.set({ [STORAGE_KEYS.STYLE_PRESET]: preset });
-      } catch (error) {
-        logError('Failed to save style preset', error);
-      }
-      if (revision !== paletteRevision || elements.stylePreset.value !== preset) return;
-      
-      if (preset === 'custom') {
+      if (preset !== 'custom') {
+        await chrome.storage.local.set({ [STORAGE_KEYS.STYLE_PRESET]: preset }).catch(reportSettingsSaveFailure);
+      } else {
         // Load custom user colors from dedicated storage keys and apply to UI
         try {
           const result = await chrome.storage.local.get([
@@ -59,7 +54,7 @@ export function setupStyleHandlers(deps) {
           ]);
           if (revision !== paletteRevision || elements.stylePreset.value !== preset) return;
 
-          // Apply custom colors (or defaults if none exist)
+          // Apply custom colors (or keep the visible ones if none exist)
           if (result[STORAGE_KEYS.CUSTOM_BG_COLOR]) {
             const bgColorStr = String(result[STORAGE_KEYS.CUSTOM_BG_COLOR]);
             elements.bgColor.value = bgColorStr;
@@ -83,8 +78,10 @@ export function setupStyleHandlers(deps) {
             elements.linkColor.value = linkColorStr;
             elements.linkColorText.value = linkColorStr;
           }
+          // Without stored colors the visible palette becomes the custom one, also for Quick Save.
+          await saveVisibleCustomPalette(elements, STORAGE_KEYS);
         } catch (error) {
-          logError('Failed to load custom colors when switching to custom preset', error);
+          reportSettingsSaveFailure(error);
         }
       }
     });
@@ -155,15 +152,15 @@ export function setupStyleHandlers(deps) {
   // Font size handler
   if (elements.fontSize) {
     elements.fontSize.addEventListener('change', () => {
-      const size = parseInt(elements.fontSize.value) || 31;
+      const size = String(resolveFontSize(elements.fontSize.value));
       elements.fontSize.value = size;
-      debouncedSaveSettings(STORAGE_KEYS.FONT_SIZE, String(size));
+      debouncedSaveSettings(STORAGE_KEYS.FONT_SIZE, size);
     });
   }
 
   function saveCustomPalette() {
     paletteRevision++;
-    void saveVisibleCustomPalette(elements, STORAGE_KEYS).catch(error => logError('Failed to save custom palette', error));
+    void saveVisibleCustomPalette(elements, STORAGE_KEYS).catch(reportSettingsSaveFailure);
   }
 
   for (const field of Object.keys(PALETTE_STORAGE_KEYS)) {
@@ -194,7 +191,7 @@ export function setupStyleHandlers(deps) {
       const resetType = btn instanceof HTMLElement ? btn.dataset.reset : null;
       deferAsyncWork(async () => {
         if (settingsModule) {
-          await settingsModule.resetStyleSetting(resetType);
+          await settingsModule.resetStyleSetting(resetType).catch(reportSettingsSaveFailure);
         }
       });
     });
@@ -207,7 +204,7 @@ export function setupStyleHandlers(deps) {
       paletteRevision++;
       deferAsyncWork(async () => {
         if (settingsModule) {
-          await settingsModule.resetAllStyles();
+          await settingsModule.resetAllStyles().catch(reportSettingsSaveFailure);
         }
       }, 0);
     });

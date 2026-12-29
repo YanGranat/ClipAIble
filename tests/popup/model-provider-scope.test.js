@@ -44,8 +44,8 @@ describe('provider ownership of model actions', () => {
     releaseList();
     await list;
     expect(stored.custom_models.openai).toEqual(['synthetic-custom-model']);
-    expect(elements.modelSelect.value).toBe('claude-sonnet-5-5');
-    expect(stored.model_by_provider.claude).toBe('claude-sonnet-5-5');
+    expect(elements.modelSelect.value).toBe('claude-sonnet-5-6');
+    expect(stored.model_by_provider.claude).toBe('claude-sonnet-5-6');
   });
 
   it('keeps an add-model dialog bound to the provider that opened it', async () => {
@@ -89,8 +89,8 @@ describe('provider ownership of model actions', () => {
     await Promise.resolve();
     release();
     await pending;
-    await vi.waitFor(() => expect(elements.modelSelect.value).toBe('claude-sonnet-5-5'));
-    expect(stored.model_by_provider.claude).toBe('claude-sonnet-5-5');
+    await vi.waitFor(() => expect(elements.modelSelect.value).toBe('claude-sonnet-5-6'));
+    expect(stored.model_by_provider.claude).toBe('claude-sonnet-5-6');
   });
 
   it('keeps the newest settings when earlier renders return after switching back to the same provider', async () => {

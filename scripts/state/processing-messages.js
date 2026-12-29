@@ -1,5 +1,7 @@
 // @ts-check
 
+import { isSameReadingPage } from '../extraction/page-address.js';
+
 /** @typedef {'idle'|'running'|'cancelled'|'failed'|'complete'} ProcessingPhase */
 /** @typedef {Partial<import('../types.js').ProcessingState> & {isProcessing: boolean, phase?: ProcessingPhase}} ProcessingSnapshot */
 /** @typedef {{started: true, processingRunId: string} | {started: false, success: false, error: string, translationKey?: string, translationParams?: Object, busy?: true, activeRunId?: string}} ProcessingAdmission */
@@ -8,6 +10,20 @@
 /** @param {unknown} runId */
 export function isValidProcessingRunId(runId) {
   return typeof runId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId);
+}
+
+/** The page a run was started from. @param {any} state */
+export function readRunSource(state) {
+  return {
+    sourceUrl: typeof state?.sourceUrl === 'string' ? state.sourceUrl : undefined,
+    sourceTitle: typeof state?.sourceTitle === 'string' ? state.sourceTitle : undefined
+  };
+}
+
+/** A run without a recorded page is never attributed to another one. @param {any} state @param {{url?: string}|null|undefined} tab */
+export function isRunFromOtherPage(state, tab) {
+  const { sourceUrl } = readRunSource(state);
+  return Boolean(sourceUrl && tab?.url) && !isSameReadingPage(sourceUrl, tab.url);
 }
 
 /** @param {ProcessingSnapshot} state @returns {ProcessingPhase} */
@@ -23,6 +39,8 @@ export function readProcessingSnapshot(value) {
   if (!value || typeof value !== 'object') return null;
   const state = /** @type {ProcessingSnapshot} */ (value);
   if (typeof state.isProcessing !== 'boolean' ||
+      (state.sourceUrl != null && typeof state.sourceUrl !== 'string') ||
+      (state.sourceTitle != null && typeof state.sourceTitle !== 'string') ||
       (state.processingRunId != null && !isValidProcessingRunId(state.processingRunId)) ||
       (state.progress !== undefined && (!Number.isFinite(state.progress) || state.progress < 0 || state.progress > 100)) ||
       (state.startTime != null && (!Number.isFinite(state.startTime) || state.startTime <= 0)) ||

@@ -101,7 +101,7 @@ describe.each(['pdf', 'markdown', 'epub', 'fb2'])('%s document fragment referenc
     const output = await render(format, content, false, ['guide-cover']);
     assertTarget(output, 'Cover reference', 'guide-cover-2', base.title);
     const document = output.document || new JSDOM(output.markdown).window.document;
-    expect([...document.querySelectorAll('[id]')].map(node => node.id)).toEqual(['guide-cover-2', 'guide-cover']);
+    expect([...document.querySelectorAll('[id]')].map(node => node.id)).toEqual(format === 'markdown' ? ['guide-cover-2'] : ['guide-cover-2', 'guide-cover']);
   });
 
   it('retains the source cell reference to each extracted image occurrence', async () => {
@@ -128,7 +128,7 @@ describe.each(['pdf', 'markdown', 'epub', 'fb2'])('%s document fragment referenc
     const output = await render(format, content, true);
     expect(hrefFor(output, 'Omitted source title')).toBe(sourceUrl + '#heading-0');
     if (format === 'pdf' || format === 'fb2') assertTarget(output, 'Generated body section', 'heading-0', 'Generated body section');
-    if (format === 'markdown') expect([...new JSDOM(output.markdown).window.document.querySelectorAll('[id]')].some(node => node.id === 'heading-0')).toBe(true);
+    if (format === 'markdown') expect([...new JSDOM(output.markdown).window.document.querySelectorAll('[id]')].some(node => node.id === 'heading-0')).toBe(false);
     for (const navigation of output.navigation || []) {
       const links = [...navigation.querySelectorAll('a,content')];
       expect(links).toHaveLength(2);

@@ -42,6 +42,25 @@ describe('Piper text splitting', () => {
     }
   });
 
+  it('breaks long text at lines and sentences instead of inside a phrase', () => {
+    const text = 'Behind it the road was already under water and the farmers who had stayed watched from the hill.\n\nWhat changed\n\n' +
+      'Prices in 1984\n\nThree people signed the letter asking for help. Nobody answered it. The mayor said the money was gone.';
+    expect(splitIntoSentences(text)).toEqual([
+      'Behind it the road was already under water and the farmers who had stayed watched from the hill.\n\nWhat changed\n\nPrices in 1984',
+      'Three people signed the letter asking for help. Nobody answered it. The mayor said the money was gone.'
+    ]);
+    const short = 'He came from the far side of the hill to see how the men had done it. '.repeat(6).trim();
+    expect(splitIntoSentences(short).every(part => part.endsWith('done it.'))).toBe(true);
+  });
+
+  it('ends a sentence after a closing quote and at Chinese punctuation', () => {
+    expect(splitIntoSentences('She said "Wait there." Nobody moved.')).toEqual(['She said "Wait there."', 'Nobody moved.']);
+    expect(splitIntoSentences('河流改变了山谷。没有人预料到这一点！“真的吗？”他问。'))
+      .toEqual(['河流改变了山谷。', '没有人预料到这一点！', '“真的吗？”', '他问。']);
+    const clause = '施工队伍很快就进驻了山谷，';
+    expect(splitIntoSentences(clause.repeat(30)).every(part => part.endsWith('，'))).toBe(true);
+  });
+
   it('produces no chunks for empty text', () => {
     expect(splitIntoSentences('')).toEqual([]);
     expect(splitIntoSentences('   \n ')).toEqual([]);

@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { deleteHistoryItem, getFormattedStats, loadStats, protectStoredStats, recordSave } from '../../scripts/stats/index.js';
+import { clearStats, deleteHistoryItem, getFormattedStats, loadStats, protectStoredStats, recordSave } from '../../scripts/stats/index.js';
 import { exportSettings, importSettings } from '../../scripts/settings/import-export.js';
 import { routeMessage } from '../../scripts/message-handlers/index.js';
 vi.mock('../../scripts/utils/logging.js', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }));
@@ -24,6 +24,14 @@ it('imports malformed optional statistics without breaking later display or save
   await importSettings(JSON.stringify({ settings: {}, statistics: { totalSaved: 3, history: [null, 'bad'] } }), { importStats: true });
   await expect(getFormattedStats()).resolves.toMatchObject({ totalSaved: 3, history: [] });
   await expect(recordSave({ title: 'Article', url: 'https://example.com/', format: 'pdf', processingTime: 10 })).resolves.toMatchObject({ totalSaved: 4 });
+});
+
+it('reports an unreadable record instead of showing zeros and counts again after clearing', async () => {
+  stored.extension_stats = 'ENC:v2:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  await expect(getFormattedStats()).rejects.toThrow();
+  await clearStats();
+  await recordSave({ title: 'Article', url: 'https://example.com/', format: 'pdf', processingTime: 10 });
+  await expect(getFormattedStats()).resolves.toMatchObject({ totalSaved: 1 });
 });
 
 it('preserves valid legacy format counters and history entries', async () => {

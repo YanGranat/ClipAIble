@@ -33,6 +33,7 @@ describe('OpenRouter image editor', () => {
   it('keeps editor models distinct from OpenRouter chat models and does not fall back to a Google credential', () => {
     expect(getImageTranslationModel('openrouter')).toBe(DEFAULT_OPENROUTER_IMAGE_MODEL);
     expect(readOpenRouterImageModel()).toBe(DEFAULT_OPENROUTER_IMAGE_MODEL);
+    expect(readOpenRouterImageModel('google/gemini-nano-banana-3')).toBe('google/gemini-nano-banana-3');
     expect(readOpenRouterImageModel('google/gemini-3-pro-image')).toBe('google/gemini-3-pro-image');
     expect(isOpenRouterImageModel('google/gemini-3.1-flash-lite')).toBe(false);
     expect(isOpenRouterImageModel('constructor')).toBe(false);

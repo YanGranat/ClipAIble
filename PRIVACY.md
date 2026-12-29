@@ -22,7 +22,7 @@ The extension uses Chrome extension storage, IndexedDB, and local model caches f
 - Usage statistics and saved-item history, including page titles and URLs. Collection is enabled by default. To stop recording new entries, turn off **Enable statistics collection** in **Statistics**.
 - Cached content selectors and downloaded local speech models.
 
-API keys, usage statistics, and saved-item history are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. Existing data is migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.
+API keys, usage statistics, and saved-item history are stored using AES-256-GCM encryption with a non-extractable, installation-specific key kept in the extension's IndexedDB. This protects stored values from casual inspection. Anyone with access to the entire Chrome profile may also have access to the key needed to read those values. Existing data is migrated locally. The extension decrypts API keys locally to authenticate requests to the corresponding service.
 
 ## External requests
 
@@ -45,6 +45,8 @@ The external services used by these features include OpenAI, Google, Anthropic, 
 Settings, summaries, key claims, processing state, statistics, selector cache, and voice models can remain locally until replaced, cleared, or removed with the extension's stored data. Temporary document-preparation records are used during processing and cleaned up by the owning workflow or startup recovery.
 
 ClipAIble keeps up to 50 recent history entries and shows the newest ten in **Statistics**. In that panel, you can delete displayed entries individually without resetting totals, clear statistics and history, or clear the selector cache. Turning off statistics collection does not delete prior entries. Closing a summary or key-claims panel clears its saved text.
+
+To remove a saved API key, clear its field and use the corresponding save button. This deletes the local copy. The provider controls key revocation.
 
 Settings exports exclude API keys and include saved custom AI prompts. If you include statistics or selector cache, the exported file contains that data, including saved-item history where present.
 

@@ -65,8 +65,13 @@ export function collectRenderedFragmentIds(html, inlineFragmentTargets = true) {
   return ids;
 }
 
+/** Record which identifiers of this document its links open. */
+function recordLocalReference(href, referencedIds) {
+  if (referencedIds && href.length > 1 && href.startsWith('#')) referencedIds.add(decodeFragmentIdentifier(href.slice(1)));
+}
+
 /** Rewrite only href attributes, preserving surrounding markup and literal code. */
-export function rewriteHtmlFragmentLinks(html, sourceUrl, targetIds, aliases) {
+export function rewriteHtmlFragmentLinks(html, sourceUrl, targetIds, aliases, referencedIds = null) {
   const literal = [];
   return tokenizeHtml(html).map(token => {
     if (token.type !== 'tag') return token.raw;
@@ -80,12 +85,13 @@ export function rewriteHtmlFragmentLinks(html, sourceUrl, targetIds, aliases) {
     if (!attr) return token.raw;
     const href = decodeEntities(attr.value);
     const resolved = resolveSourceFragment(href, sourceUrl, targetIds, aliases, hasExternalLinkRelation(token));
+    recordLocalReference(resolved, referencedIds);
     return resolved === href ? token.raw : token.raw.slice(0, attr.start) + ` href="${escapeText(resolved)}"` + token.raw.slice(attr.end);
   }).join('');
 }
 
 /** Rewrite Markdown destinations without round-tripping prose or code through HTML. */
-export function rewriteMarkdownFragmentLinks(markdown, sourceUrl, targetIds, aliases) {
+export function rewriteMarkdownFragmentLinks(markdown, sourceUrl, targetIds, aliases, referencedIds = null) {
   const text = String(markdown ?? '');
   const edits = [];
   let fence = null;
@@ -144,6 +150,7 @@ export function rewriteMarkdownFragmentLinks(markdown, sourceUrl, targetIds, ali
     const raw = text.slice(start, end);
     const href = decodeEntities(raw.replace(/\\([\u0021-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u007e])/g, '$1'));
     const resolved = resolveSourceFragment(href, sourceUrl, targetIds, aliases);
+    recordLocalReference(resolved, referencedIds);
     if (resolved !== href) edits.push({ start, end, value: resolved });
     index = close;
   }

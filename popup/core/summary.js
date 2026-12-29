@@ -3,7 +3,7 @@
 // Handles summary generation, display, and user interactions
 
 import { startPanelGeneration } from './generation-request.js';
-import { downloadResultMarkdown, getResultMarkdown, setResultExpanded } from '../utils/generation-result.js';
+import { downloadResultMarkdown, getResultMarkdown, setResultExpanded, showResultSource } from '../utils/generation-result.js';
 import { createGenerationErrorPresenter, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
 
 /**
@@ -17,7 +17,8 @@ import { createGenerationErrorPresenter, createGenerationResultGuard, describeGe
  * @param {Function} deps.log - Log function
  * @param {Function} deps.logWarn - Warning logging function
  * @param {Function} deps.showToast - Show toast notification function
- * @param {Function} deps.decryptApiKey - Decrypt API key function
+ * @param {Promise<chrome.tabs.Tab|null>} [deps.sourceTab] - Source at popup initialization
+ * @param {Function} [deps.sendRequest] - Worker transport
  * @param {Function} deps.getProviderFromModel - Get provider from model function
  * @param {Function} deps.markdownToHtmlFn - Markdown to HTML converter
  * @param {Function} deps.sanitizeMarkdownHtml - Sanitize markdown HTML function
@@ -122,6 +123,7 @@ export function initSummary(deps) {
         'summary_error',
         'summary_error_translation',
         'summary_generation_id',
+        'summary_article_title',
         'summary_error_seen'
       ]);
       if (!isCurrent()) return;
@@ -191,6 +193,7 @@ export function initSummary(deps) {
           elements.generateSummaryBtn.dataset.i18n = 'generateSummary';
         }
         
+        showResultSource(elements.summaryToggle, storageResult.summary_article_title);
         // Update content if it changed or container is hidden
         // CRITICAL: Always update if container is hidden (even if content is same)
         if (currentMarkdown !== savedSummary || containerWasHidden) {
@@ -275,11 +278,10 @@ export function initSummary(deps) {
     const isCurrent = () => isPreparing && attempt === latestStatusRead;
     try {
       await startPanelGeneration(deps, {
-        action: 'generateSummary',
         extractFlag: 'autoGenerateSummary',
         errorKey: 'errorSummaryGenerationFailed',
         isCurrent,
-        send: message => chrome.runtime.sendMessage(message),
+        send: deps.sendRequest || (message => chrome.runtime.sendMessage(message)),
         async prepare() {
           elements.summaryContainer.classList.add('hidden');
           elements.summaryContainer.style.display = 'none';

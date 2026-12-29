@@ -480,14 +480,22 @@ export function classifyHeading(element, metrics) {
 
   const text = String(element.text || '').trim();
   const section = text.match(SECTION_NUMBER_PATTERN);
-  const title = section?.[1] && text.slice(section[0].length).trim();
+  // A single number is a section only where the printed rows rule out a list of items.
+  const numbered = section?.[1] || section?.[2] && element.lines?.[0]?.opensListItem === false;
+  const title = numbered && text.slice(section[0].length).trim();
   if (element.type !== 'list' && title && /^\p{L}/u.test(title) && !/[.!?]$/.test(title) &&
       text.length < HEADING_THRESHOLDS.MAX_HEADING_LENGTH && element.lines?.length &&
-      element.lines.every(line => line.y === element.lines[0].y && line.isBold) &&
+      element.lines.every(line => line.y === element.lines[0].y && (line.isBold ||
+        section[1] && title.toUpperCase() === title && title.toLowerCase() !== title)) &&
       (element.gapAfter == null || element.gapAfter >= element.fontSize)) {
     return { type: 'heading', confidence: 1, algorithm: 'numbered-section', details: { numbering: section[0] } };
   }
   
+  // A regular line that breaks off at a comma is the start of a sentence, whatever space follows it.
+  if (/[,;]$/.test(text) && !element.isBold && (element.fontSize || 0) <= (metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE) * 1.05) {
+    return { type: 'not-heading', confidence: 1, algorithm: 'open-sentence', details: {} };
+  }
+
   // Calculate heading score
   const scoreResult = calculateHeadingScore(element, metrics, context);
   

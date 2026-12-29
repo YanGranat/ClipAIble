@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { initSummary } from '../../popup/core/summary.js';
+import { preparePopupRequest } from '../../scripts/message-handlers/popup-request.js';
 import { initKeyTheses } from '../../popup/core/key-theses.js';
 import { STORAGE_KEYS } from '../../popup/constants.js';
 
@@ -56,6 +57,7 @@ describe('popup generation status', () => {
       }) }
     };
     deps = {
+      sendRequest: async message => chrome.runtime.sendMessage(await preparePopupRequest(message, deps.decryptApiKey, deps.t)),
       elements, STORAGE_KEYS,
       t: vi.fn(async key => key), getUILanguage: vi.fn(async () => 'en'),
       log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), showToast: vi.fn(),
@@ -69,6 +71,26 @@ describe('popup generation status', () => {
     ['summary', initSummary, 'handleGenerateSummary', 'summary_generating', 'summary_generating_start_time', 'generateSummaryBtn'],
     ['key theses', initKeyTheses, 'handleGenerateKeyTheses', 'key_theses_generating', 'key_theses_generating_start_time', 'generateKeyThesesBtn']
   ]) {
+    it(`${name} sends its saved credential before awaiting its button label or the source`, async () => {
+      elements.apiKey.value = '********';
+      elements.apiKey.dataset.encrypted = 'ENC:example-ciphertext';
+      deps.sourceTab = Promise.resolve({ id: 7, url: 'https://example.org/article', title: 'Report' });
+      delete deps.sendRequest;
+      let release;
+      deps.t.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      const pending = initializer(deps)[method]();
+      await Promise.resolve();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+        action: 'extractContentOnly', data: expect.objectContaining({ tabId: 7, html: '', apiKey: '',
+          popupInputs: { apiKey: { value: '********', dataset: { provider: 'openai', encrypted: 'ENC:example-ciphertext' } } }
+        })
+      });
+      expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+      expect(deps.decryptApiKey).not.toHaveBeenCalled();
+      release('Generating');
+      await pending;
+    });
+
     it(`${name} restores its local button after a missing API key without writing background state`, async () => {
       const otherFlag = flag === 'summary_generating' ? 'key_theses_generating' : 'summary_generating';
       store[otherFlag] = true;
@@ -184,7 +206,7 @@ describe('popup generation status', () => {
       expect(deps.showToast).toHaveBeenCalledWith('Current failure', 'error', { key: 'errorNetwork', params: {} });
     });
 
-    it(`${name} sends video subtitles with the selected provider to background generation`, async () => {
+    it(`${name} hands a video to the background in one message, before any caption is read`, async () => {
       elements.apiKey.value = 'synthetic-api-key';
       elements.apiProviderSelect.value = 'openrouter';
       elements.apiKey.dataset.provider = 'openrouter';
@@ -193,31 +215,20 @@ describe('popup generation status', () => {
       chrome.tabs.get.mockResolvedValue(video);
       chrome.tabs.sendMessage = vi.fn(async () => ({ success: true }));
       chrome.runtime.sendMessage.mockImplementation(async message => {
-        if (message.action === 'extractYouTubeSubtitlesForSummary') return { result: { subtitles: [{ text: 'A useful explanation.' }] } };
         store[flag] = true;
         store[time] = Date.now();
-        return { started: true, generationId: 'generation-video' };
+        return { success: true, extracting: true, generationId: 'generation-video' };
       });
       await initializer(deps)[method]();
       expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
-        action: name === 'summary' ? 'generateSummary' : 'generateKeyTheses',
-        data: expect.objectContaining({ provider: 'openrouter', contentItems: [{ type: 'paragraph', text: 'A useful explanation.' }] })
+        action: 'extractContentOnly',
+        data: expect.objectContaining({ provider: 'openrouter', url: video.url, tabId: 7, html: '',
+          [name === 'summary' ? 'autoGenerateSummary' : 'autoGenerateKeyTheses']: true })
       });
       expect(store[flag]).toBe(true);
       expect(chrome.storage.local.set).not.toHaveBeenCalled();
     });
 
-    it(`${name} rejects captions if the active tab switches to a different video`, async () => {
-      elements.apiKey.value = 'synthetic-api-key';
-      const video = { id: 7, url: 'https://www.youtube.com/watch?v=sample-video', title: 'Sample video' };
-      chrome.tabs.query.mockResolvedValue([video]);
-      chrome.tabs.get.mockResolvedValueOnce({ ...video, url: `${video.url}&t=12s` })
-        .mockResolvedValueOnce({ ...video, url: 'https://www.youtube.com/watch?v=another-video' });
-      chrome.runtime.sendMessage.mockResolvedValue({ success: true, result: { subtitles: [{ text: 'Sample caption.' }] } });
-      await initializer(deps)[method]();
-      expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({ action: 'extractYouTubeSubtitlesForSummary', data: { tabId: 7 } });
-      expect(deps.showToast).toHaveBeenCalledWith('errorSourcePageChanged', 'error', { key: 'errorSourcePageChanged', params: {} });
-    });
   }
 
   it('cancels local key-theses preparation before it can admit background work', async () => {

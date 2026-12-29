@@ -41,6 +41,11 @@ export function decideElementType(headingResult, paraResult, listResult, tableRe
   let elementType = 'paragraph';
   let maxConfidence = paraResult.confidence || 0.5;
   
+  // The printed rows already show a marker of a series, however long the item runs.
+  if (listResult.type === 'list' && block.lines?.[0]?.opensListItem) {
+    return { elementType: 'list', confidence: listResult.confidence };
+  }
+
   // Check table BEFORE paragraph (tables can look like paragraphs)
   log(`[PDF v3] decideElementType: Evaluating table classification - tableResult=${tableResult?.type || 'none'}, tableConfidence=${tableResult?.confidence?.toFixed(3) || 'N/A'}, tableMinConfidence=${ELEMENT_DECISION.TABLE_MIN_CONFIDENCE}, paraConfidence=${paraResult?.confidence?.toFixed(3) || 'N/A'}`);
   

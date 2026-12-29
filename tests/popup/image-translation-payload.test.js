@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { initProcessing } from '../../popup/core/processing.js';
+import { preparePopupRequest } from '../../scripts/message-handlers/popup-request.js';
 import { initializeDOMElements } from '../../popup/utils/init-helpers.js';
 import { t } from '../../scripts/locales.js';
 import { initOpenRouterMedia } from '../../popup/settings/openrouter-media.js';
@@ -23,7 +24,9 @@ beforeEach(() => {
   toast = vi.fn();
   const noop = vi.fn();
   processing = initProcessing({ elements, t, log: noop, logError: noop, logWarn: noop, showToast: toast, setStatus: noop,
-    setProgress: noop, stopTimerDisplay: noop, decryptApiKey: decrypt, getProviderFromModel: () => 'openai',
+    setProgress: noop, stopTimerDisplay: noop,
+    sendRequest: async message => chrome.runtime.sendMessage(await preparePopupRequest(message, decrypt)),
+    getProviderFromModel: () => 'openai',
     startStatePolling: noop, checkProcessingState: async () => {}, stateRefs: {} });
 });
 const packet = () => chrome.runtime.sendMessage.mock.calls.find(([value]) => value.action === 'processArticle')?.[0]?.data;
@@ -88,18 +91,19 @@ it('does not send an OpenAI draft to the Claude article endpoint when the field 
   expect(packet()).toMatchObject({ provider: 'claude', apiKey: 'synthetic-saved-claude-key', imageApiKey: 'synthetic-saved-openai-key' });
 });
 
-it('abandons a captured article provider when its key read resolves after a provider change', async () => {
+it('keeps the clicked provider and key together during a worker storage read', async () => {
   let entered = false, release;
   elements.apiKey.dataset.provider = 'openai';
   chrome.storage.local.get.mockImplementation(async keys => {
     if (keys.includes('claude_api_key')) { entered = true; await new Promise(resolve => { release = resolve; }); return { claude_api_key: 'synthetic-claude-key' }; }
+    if (keys.includes('openai_api_key')) return { openai_api_key: 'synthetic-image-key' };
     return { ui_language: 'en' };
   });
   const pending = processing.handleSavePdf();
   await vi.waitFor(() => expect(entered).toBe(true));
   elements.apiProviderSelect.value = 'openai';
   release(); await pending;
-  expect(packet()).toBeUndefined();
+  expect(packet()).toMatchObject({ provider: 'claude', apiKey: 'synthetic-claude-key', imageApiKey: 'synthetic-image-key' });
 });
 
 it('presents a typed saved-key read failure without sending a processing request', async () => {

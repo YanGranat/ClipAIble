@@ -4,7 +4,7 @@ import { collectAnnotationTargets } from '../../scripts/extraction/extractor/ann
 import { generateExtractAutomaticallyInlined } from '../../scripts/extraction/extractor/builder.js';
 import { findReplicatedCarouselSlides } from '../../scripts/extraction/extractor/reading-context.js';
 import { isPublisherLinkAction } from '../../scripts/extraction/extractor/dom-utils.js';
-import { trimHtmlForAnalysis } from '../../scripts/extraction/html-utils.js';
+import { projectArticleHtml, trimHtmlForAnalysis } from '../../scripts/extraction/html-utils.js';
 
 const pages = [];
 let source;
@@ -28,6 +28,54 @@ async function extract(body, selectors = {}, prepare = () => {}) {
   return { ...result, plain: node.textContent.replace(/\s+/g, ' ').trim() };
 }
 describe('Reading ownership', () => {
+  const draftPage = `<article>
+    <h1>Field report<span contenteditable="true">Draft title</span></h1>
+    <p>The public introduction <span role="textbox"><strong>Draft phrase</strong></span> remains available.</p>
+    <div contenteditable><p>Draft comment</p><img alt="Draft artwork" width="600" height="300" src="/draft.png"></div>
+    <div contenteditable="plaintext-only"><ul><li>Draft list</li></ul></div>
+    <div role="SEARCHBOX"><span>Draft query</span></div>
+    <p contenteditable="false">Published note.</p>
+    <p role="textbox" aria-readonly="true">Read-only example.</p>
+    <p role="textbox" aria-disabled="true">Archived passage.</p>
+    <p role="textbox" readonly>Static excerpt.</p>
+    <p role="searchbox" disabled>Archived query.</p>
+    <p>The public conclusion.</p>
+  </article>`;
+
+  it('omits drafts and their image references before asking for article text or selectors', () => {
+    const projected = projectArticleHtml(draftPage, 'https://example.test/report');
+    expect(projected.images.size).toBe(0);
+    for (const html of [projected.html, trimHtmlForAnalysis(draftPage)]) {
+      expect(html).not.toMatch(/draft/i);
+      for (const text of ['Field report', 'public introduction', 'remains available', 'Published note',
+        'Read-only example', 'Archived passage', 'Static excerpt', 'Archived query', 'public conclusion']) expect(html).toContain(text);
+    }
+  });
+
+  it.each([null, {}, { content: 'article p,article li,article img', heroImage: 'article img' }])(
+    'excludes editable fields without altering the live article (%#)', async selectors => {
+      const result = await extract(draftPage, selectors);
+      expect(JSON.stringify(result)).not.toMatch(/draft/i);
+      expect(result.title).toBe('Field report');
+      for (const text of ['public introduction', 'remains available', 'Published note', 'Read-only example',
+        'Archived passage', 'Static excerpt', 'Archived query', 'public conclusion']) expect(result.plain).toContain(text);
+    });
+
+  it.each([null, {}])('protects editable descendants in literal blocks, tables, and metadata (%#)', async selectors => {
+    const result = await extract('<article><h1>Field report</h1><time pubdate contenteditable>2030-02-14</time>' +
+      '<div role="textbox"><a rel="author" href="/author">Draft writer</a></div>' +
+      '<p>The following example has an adjustable value.</p>' +
+      '<pre><code>let count = <span contenteditable="true">Draft number</span>0;</code></pre>' +
+      '<table><tr><td class="code"><div class="line"><code>public<span role="textbox">Draft token</span> line</code></div></td></tr></table>' +
+      '<table><tr><th>Observations</th></tr><tr><td>Published cell<span contenteditable>Draft cell</span></td></tr></table>' +
+      '<p>End of the field report.</p></article>', selectors);
+    expect(JSON.stringify(result)).not.toMatch(/draft|2030/i);
+    expect(result.content.find(item => item.type === 'table')?.rows).toEqual([['Published cell']]);
+    for (const text of ['let count = 0;', 'public line', 'End of the field report']) {
+      expect(result.plain).toContain(text);
+    }
+  });
+
   it('skips dynamically inserted player descriptions without dropping surrounding text and artwork', async () => {
     const r = await extract('<article><h1>Field report</h1><h2>From the field</h2>' +
       '<div role="application" aria-label="Video player"><video></video><div role="slider"></div><p>Player description</p></div>' +

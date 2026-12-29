@@ -30,7 +30,7 @@ it('shows the served DeepSeek version while retaining its API ID in the selectio
 
 it.each([
   ['deepseek', 'deepseek-flash-no-thinking', 'deepseek-v4-pro', 'deepseek-flash', 'deepseek'],
-  ['openrouter', 'deepseek/deepseek-v4.1-flash-no-thinking', 'deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek'],
+  ['openrouter', 'deepseek/deepseek-v4.1-flash-no-thinking', 'deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4.1-flash-1214', 'deepseek'],
   ['grok', 'grok-4-1-fast-reasoning', 'grok-4.3', 'grok-4.7', 'grok-'],
   ['openrouter', 'x-ai/grok-4.3', 'x-ai/grok-4.3', 'x-ai/grok-4.7', 'x-ai/grok-']
 ])('removes old %s presets without applying their hide preference to the fallback', async (provider, oldHidden, oldSelection, current, family) => {

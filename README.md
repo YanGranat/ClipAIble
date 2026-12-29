@@ -16,7 +16,7 @@ Save web articles as PDF, EPUB, FB2, Markdown, or audio. Local exports work **wi
 2. In **Settings**, choose **Automatic (no AI)** under **Extraction Mode** and **Auto (original)** under **Target Language**.
 3. Pick a format beside **Save** and click **Save**. For audio, Piper downloads a voice on first use.
 
-To keep just a passage, select it, right-click, and open **ClipAIble: Selected text**. Choose a file format or copy the passage as Markdown.
+**In ClipAIble 3.4.0 or later**, you can save selected text, copy Markdown, or combine article tabs into an EPUB. Check the version at the bottom of the popup. To keep just a passage, select it, right-click, and open **ClipAIble: Selected text**. Choose a file format or copy the passage as Markdown.
 
 ## Documentation
 

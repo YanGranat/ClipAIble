@@ -69,6 +69,25 @@ describe('provider reasoning notation in model selection', () => {
     expect(saved.custom_models).toMatchObject({ openai: [selection], openrouter: [routerSelection] });
   });
 
+  it.each(['openai', 'openrouter', 'claude', 'deepseek'])('names every hidden %s model and restores it by that name', async provider => {
+    elements.apiProviderSelect.value = provider;
+    const ids = getModelCatalog(provider).map(entry => entry.id);
+    await chrome.storage.local.set({ api_provider: provider, hidden_models: { [provider]: ids } });
+    await models.updateModelList();
+    expect(elements.modelSelect.options).toHaveLength(0);
+    for (const id of ids) {
+      prompt.mockReturnValue(id);
+      await models.showAddModelDialog();
+      expect(prompt.mock.lastCall[0]).toContain(id);
+      expect([...elements.modelSelect.options].map(option => option.value)).toContain(id);
+    }
+    expect(prompt.mock.calls[0][1]).toBe(ids[0]);
+    expect((await chrome.storage.local.get(null)).custom_models[provider]).toEqual([]);
+    prompt.mockReturnValue(null);
+    await models.showAddModelDialog();
+    expect(prompt.mock.lastCall).toEqual([UI_LOCALES.ru.addModelPrompt]);
+  });
+
   it('restores an equivalent hidden preset without adding a custom duplicate', async () => {
     await chrome.storage.local.set({ hidden_models: { openai: ['gpt-5.2-high', 'gpt-6.2-astra-high'], openrouter: ['openai/gpt-6.2-sol-high'] } });
     await models.updateModelList();

@@ -13,7 +13,10 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
   root.dataset.pdfPageMode = pageMode;
   if (document.fonts?.ready) await document.fonts.ready;
   const article = document.querySelector('.article') || document.body;
+  const { luminance, contrast, rgb, background } = pageColors();
   fitSourceTextColors();
+  backTransparentImages();
+  fitTallImages();
   if (pageMode === 'single') {
     const flow = article.querySelector('.article-content') ?? article;
     // Empty final paragraphs can create a print fragment after the article.
@@ -24,8 +27,7 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
   restoreTableMedia();
   const tableLayouts = [];
 
-  /** Keep source emphasis readable on the selected print background. */
-  function fitSourceTextColors() {
+  function pageColors() {
     const luminance = rgb => rgb.reduce((sum, channel, index) => {
       const srgb = channel / 255;
       return sum + [0.2126, 0.7152, 0.0722][index] *
@@ -43,6 +45,58 @@ export async function preparePdfLayout(paperWidthInches, pageMode = 'single', pa
         rgb(getComputedStyle(element).backgroundColor) || background(element.parentElement));
       return backdrop.get(element);
     }
+    return { luminance, contrast, rgb, background };
+  }
+
+  /** Give a drawing without its own background the page it was drawn for when its lines would disappear. */
+  function backTransparentImages() {
+    for (const element of article.querySelectorAll('img')) {
+      const image = /** @type {HTMLImageElement} */ (element);
+      if (!image.naturalWidth || /^data:image\/jpe?g/i.test(image.src)) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.min(128, image.naturalWidth);
+      canvas.height = Math.min(128, image.naturalHeight);
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) return;
+      let pixels;
+      try {
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      } catch { continue; } // An image from another origin keeps its authored look.
+      const page = luminance(background(image));
+      let ink = 0, lostOnPage = 0, lostOnWhite = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        const alpha = pixels[index + 3] / 255;
+        if (!alpha) continue;
+        const lightness = luminance([pixels[index], pixels[index + 1], pixels[index + 2]]);
+        ink += alpha;
+        if (contrast(lightness, page) < 3) lostOnPage += alpha;
+        if (contrast(lightness, 1) < 3) lostOnWhite += alpha;
+      }
+      // Rounded corners are not a drawing, and an empty image has nothing to show.
+      if (!ink || ink / (pixels.length / 4) > 0.75) continue;
+      const darkPage = contrast(1, page) > contrast(0, page);
+      const backing = darkPage ? lostOnPage / ink > 0.1 && lostOnWhite / ink < 0.9 && '#fff'
+        : lostOnPage / ink > 0.97 && '#222';
+      if (!backing) continue;
+      image.style.setProperty('background', backing, 'important');
+      image.style.setProperty('box-sizing', 'border-box');
+      image.style.setProperty('padding', image.naturalWidth < 64 ? '2px' : '8px');
+    }
+  }
+
+  /** A long strip, such as an infographic, stays legible at its own width instead of shrinking to one screen. */
+  function fitTallImages() {
+    const height = pageMode === 'single' ? 'none' : `${(paperHeightInches - 2 * pageMarginMm / 25.4) * 96 * 0.9}px`;
+    for (const element of article.querySelectorAll('.article-image img')) {
+      const image = /** @type {HTMLImageElement} */ (element);
+      if (image.naturalHeight > image.naturalWidth * 2.5) image.style.maxHeight = height;
+    }
+  }
+
+  /** Keep source emphasis readable on the selected print background. */
+  function fitSourceTextColors() {
     for (const element of article.querySelectorAll('.article-content span[style]')) {
       const span = /** @type {HTMLElement} */ (element);
       if (!span.style.color) continue;

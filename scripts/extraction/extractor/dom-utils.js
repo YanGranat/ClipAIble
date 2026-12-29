@@ -1,9 +1,26 @@
 // @ts-check
 // DOM utility functions for extraction
 // URL handling, DOM order comparison, computed style helpers
+import { ACTIVE_EDITOR_SELECTOR } from '../editable-fields.js';
 
 /** Regions that own interface text independently of the surrounding article. */
-export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[role~="slider"],[role~="scrollbar"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
+export const INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[role~="slider"],[role~="scrollbar"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"]),#siteSub.noprint,.mw-parser-output :is(.sistersitebox,.sister-box,.ambox)';
+/** Text clipped to nothing for screen readers: it occupies a box but no reader sees it on the page. */
+export function isClippedAway(style) {
+  if (!style || !/^(?:absolute|fixed)$/.test(style.position || '')) return false;
+  const point = value => /^[01](?:\.\d+)?px$/.test(value || '');
+  return point(style.width) && point(style.height) && /hidden|clip/.test(style.overflow || '') ||
+    /^rect\((?:[01](?:px)?[,\s]*){4}\)$/.test(style.clip || '') || /^inset\((?:50|100)%\)$/.test(style.clipPath || '');
+}
+
+/** A closed section of an accordion: its heading is on the page, so its text belongs to the article like a closed details. */
+export function isCollapsedSection(element) {
+  if (!element.id || element.closest(INTERFACE_REGIONS + ',aside,form')) return false;
+  return Array.from(element.ownerDocument.querySelectorAll('button[aria-expanded="false"][aria-controls]')).some(button =>
+    button.getAttribute('aria-controls') === element.id && !!button.closest('h2,h3,h4,h5,h6') &&
+    !button.closest(INTERFACE_REGIONS + ',aside,form') && compareDomOrder(button, element) < 0);
+}
+
 export const MATHJAX_COMMON_HTML = '.mjx-chtml';
 
 /** An emoji image represents text in the sentence that owns it. */
@@ -262,6 +279,7 @@ export function getTextContent(element) {
 
 /** Apply source exclusions while retaining the reading alternative of an embedded quotation. */
 export function isSourceExcluded(element, exclusions = []) {
+  if (element.closest(ACTIVE_EDITOR_SELECTOR)) return true;
   return exclusions.some(rule => {
     try {
       const owner = typeof rule === 'string' ? element.closest(rule) : rule.contains(element) ? rule : null;
@@ -399,7 +417,8 @@ export function cloneReadingContent(element, exclusions = [], copyMap = null, { 
     if (excluded(original)) { copy.remove(); continue; }
     const literal = original.closest('pre,code,math,mjx-container,.MathJax,.katex,' + MATHJAX_COMMON_HTML);
     const style = original.ownerDocument.defaultView ? safeGetComputedStyle(original.ownerDocument.defaultView, original) : null;
-    if (!literal && (isCopyExcludedLinkHint(original, style) || isClippedLinkHint(original, style, win))) {
+    if (!literal && (isCopyExcludedLinkHint(original, style) || isClippedLinkHint(original, style, win) ||
+        original.matches('a[href^="#"]:not([role~="doc-noteref"])') && isClippedAway(style))) {
       copy.remove();
       continue;
     }
@@ -462,8 +481,8 @@ export function cloneReadingContent(element, exclusions = [], copyMap = null, { 
     const parentStyle = original.parentElement && original.ownerDocument.defaultView?.getComputedStyle(original.parentElement);
     // Flex and grid items are blockified even when the whole label is inline.
     if (['inline-flex', 'inline-grid'].includes(parentStyle?.display)) continue;
-    if (['block', 'flex', 'grid', 'table', 'table-row'].includes(style?.display) ||
-        ['flex', 'grid'].includes(parentStyle?.display)) {
+    if (!isClippedAway(style) && (['block', 'flex', 'grid', 'table', 'table-row'].includes(style?.display) ||
+        ['flex', 'grid'].includes(parentStyle?.display))) {
       copy.before(clone.ownerDocument.createElement('br'), '\n');
       copy.after(clone.ownerDocument.createElement('br'), '\n');
     } else {
@@ -577,6 +596,12 @@ export function readArticleMetadataText(element, exclusions = []) {
   }
   for (const reference of Array.from(clone.querySelectorAll('a[href]'))) {
     const marker = reference.textContent?.trim();
+    if (/^h[1-6]$/i.test(element.tagName) && /^(?:back to )?top$/i.test(marker || '') &&
+        /^#(?:top(?:[-_]of[-_]page)?|page[-_]top)?$/i.test(reference.getAttribute('href')) &&
+        clone.textContent.trim() !== marker) {
+      reference.remove();
+      continue;
+    }
     const target = /^[#\u00b6\u00a7]$/u.test(marker || '') ? getDocumentFragmentTarget(reference) : null;
     if (target && (target === element || (target.contains(element) &&
         target.querySelector('h1,h2,h3,h4,h5,h6') === element)) &&

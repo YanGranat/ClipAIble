@@ -2,7 +2,7 @@
 // Key theses management module (mirrors summary.js)
 
 import { startPanelGeneration } from './generation-request.js';
-import { downloadResultMarkdown, getResultMarkdown, setResultExpanded } from '../utils/generation-result.js';
+import { downloadResultMarkdown, getResultMarkdown, setResultExpanded, showResultSource } from '../utils/generation-result.js';
 import { createGenerationErrorPresenter, createGenerationResultGuard, describeGenerationError } from '../utils/generation-status.js';
 
 /**
@@ -88,7 +88,7 @@ export function initKeyTheses(deps) {
   }
 
   async function sendGeneration(message, attempt) {
-    const result = await chrome.runtime.sendMessage(message);
+    const result = await (deps.sendRequest ? deps.sendRequest(message) : chrome.runtime.sendMessage(message));
     if (result?.generationId && (result.started || result.extracting)) {
       if (attempt !== currentAttempt) {
         await chrome.runtime.sendMessage({ action: 'cancelKeyThesesGeneration', data: { generationId: result.generationId } });
@@ -159,6 +159,7 @@ export function initKeyTheses(deps) {
         'key_theses_generating_start_time',
         'key_theses_saved_timestamp',
         'key_theses_generation_id',
+        'key_theses_article_title',
         'key_theses_error',
         'key_theses_error_translation',
         'key_theses_error_seen'
@@ -189,6 +190,7 @@ export function initKeyTheses(deps) {
 
         if (elements.generateKeyThesesBtn) await setGeneratingView(false, attempt, isCurrent);
         if (!canShowResult() || !isCurrent()) return;
+        showResultSource(elements.keyThesesToggle, storageResult.key_theses_article_title);
         const keyThesesStr = typeof saved === 'string' ? saved : String(saved || '');
         if (currentMarkdown !== keyThesesStr || containerWasHidden) {
           elements.keyThesesText.dataset.originalMarkdown = keyThesesStr;
@@ -228,7 +230,6 @@ export function initKeyTheses(deps) {
     isPreparing = true;
     try {
       const result = await startPanelGeneration(deps, {
-        action: 'generateKeyTheses',
         extractFlag: 'autoGenerateKeyTheses',
         errorKey: 'keyThesesGenerationError',
         isCurrent,

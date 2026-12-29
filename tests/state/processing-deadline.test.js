@@ -55,6 +55,20 @@ describe('processing request lifetime', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('does not expire while the Save As dialog waits, and limits the remaining work again afterwards', async () => {
+    await state.startProcessing(vi.fn());
+    const run = state.getProcessingRunId(), signal = state.getProcessingSignal(run);
+    state.pauseProcessingDeadline('another-run');
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    state.pauseProcessingDeadline(run);
+    await vi.advanceTimersByTimeAsync(CONFIG.PROCESSING_INACTIVITY_TIMEOUT_MS * 5);
+    expect(signal.aborted).toBe(false);
+    expect(state.getProcessingState()).toMatchObject({ isProcessing: true, inactivityDeadlineAt: null });
+    state.markProcessingRequestStarted(run);
+    await vi.advanceTimersByTimeAsync(CONFIG.PROCESSING_INACTIVITY_TIMEOUT_MS + 1);
+    expect(signal.reason.name).toBe('TimeoutError');
+  });
+
   it('refreshes only real progress and admitted requests, without heartbeat extension', async () => {
     await state.startProcessing(vi.fn());
     const run = state.getProcessingRunId(), initial = state.getProcessingState().inactivityDeadlineAt;

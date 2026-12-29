@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDownload } from '../../scripts/api/download-storage.js';
 import { handleDownloadMessage } from '../../scripts/offscreen/download.js';
+import { CONFIG } from '../../scripts/utils/config.js';
 
-vi.mock('../../scripts/api/download-storage.js', () => ({ getDownload: vi.fn(), removeDownload: vi.fn() }));
+vi.mock('../../scripts/api/download-storage.js', () => ({ getDownload: vi.fn(), removeDownload: vi.fn(async () => {}) }));
 
 const operationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const data = { operationId, processingRunId: 'run-a' };
@@ -45,6 +46,21 @@ it('shares an in-flight URL request from the same run', async () => {
   ]);
   expect(getDownload).toHaveBeenCalledOnce();
   expect(URL.createObjectURL).toHaveBeenCalledOnce();
+});
+
+it('renews a pending destination picker without leaking the URL after its owner disappears', async () => {
+  vi.useFakeTimers();
+  try {
+    const timeout = CONFIG.API_TIMEOUT_MS;
+    const result = await handleDownloadMessage('CREATE_DOWNLOAD_URL', data);
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(timeout / 2);
+      expect(await handleDownloadMessage('CREATE_DOWNLOAD_URL', data)).toEqual(result);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(timeout + 1);
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(result.url);
+  } finally { vi.useRealTimers(); }
 });
 
 it('discards an obsolete storage response after its run released the operation', async () => {

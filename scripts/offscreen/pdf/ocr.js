@@ -8,8 +8,15 @@ import { DEFAULT_PDF_OCR_RENDER_SCALE, getPdfOcrRenderScale } from './ocr-render
 import { getPdfFilenameTitle, shouldIgnoreMetadataTitle } from './utils/title-extractor.js';
 import { hasParallelTextColumns } from './ocr-layout.js';
 import { measureOcrMargins, stripOcrMargins } from './ocr-margins.js';
+import { joinOcrLines, readOcrPage, readOcrParagraphs } from './ocr-text.js';
 
 const AUTOMATIC_PAGE_SEGMENTATION = Object.freeze({ tessedit_pageseg_mode: '3' });
+// Require a marked improvement before rotating a noisy scan.
+const MISREAD_CONFIDENCE = 70;
+const TURN_CONFIDENCE_GAIN = 15;
+
+/** An empty or unreliable reading may be a scan at the wrong angle. */
+const isMisread = reading => Number.isFinite(reading.confidence) && reading.confidence < MISREAD_CONFIDENCE;
 
 /** Send one command to the pinned Tesseract worker. */
 function request(worker, signal, action, jobId, payload) {
@@ -60,8 +67,29 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
       langs: languages, options: { langPath, gzip: true, cacheMethod: 'none', lstmOnly: true }
     });
     await run('initialize', { langs: languages, oem: 1, config: {} });
-    const content = [];
-    const margins = [];
+    /** Recognize a page in one orientation, given as a turn from the way the PDF shows it. */
+    const readPage = async (page, pageNum, scale, turn) => {
+      const rendered = await renderPdfPage(page, pageNum, scale, operation, {
+        mimeType: 'image/png', ...(turn ? { rotation: ((page.rotate || 0) + turn) % 360 } : {})
+      });
+      if (!rendered) throw createPdfError('PDF page could not be rendered', 'errorPdfRenderFailed');
+      const image = new Uint8Array(await rendered.blob.arrayBuffer());
+      let layout;
+      try {
+        layout = await run('recognize', { image, options: AUTOMATIC_PAGE_SEGMENTATION,
+          output: { text: false, layoutBlocks: true } });
+      } catch {
+        operation.check();
+      }
+      const options = hasParallelTextColumns(layout?.layoutBlocks, rendered.width, rendered.height)
+        ? AUTOMATIC_PAGE_SEGMENTATION : {};
+      const result = await run('recognize', { image, options, output: { text: true, blocks: true } });
+      if (typeof result?.text !== 'string') throw createPdfError('OCR returned no text result', 'errorPdfOcrFailed');
+      operation.check();
+      return { turn, confidence: result.confidence, content: readOcrPage(result, rendered.width, rendered.height, pageNum) };
+    };
+    const pages = [];
+    let turn = 0;
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
       operation.check();
       const page = await pdf.getPage(pageNum);
@@ -69,40 +97,33 @@ export async function recognizePdfPages(url, pdfData, operation, onProgress, lan
         // Keep the established render scale for the combined language preset.
         const scale = languages.length === 1
           ? await getPdfOcrRenderScale(page, operation) : DEFAULT_PDF_OCR_RENDER_SCALE;
-        const rendered = await renderPdfPage(page, pageNum, scale, operation, { mimeType: 'image/png' });
-        if (!rendered) throw createPdfError('PDF page could not be rendered', 'errorPdfRenderFailed');
-        const image = new Uint8Array(await rendered.blob.arrayBuffer());
-        let layout;
-        try {
-          layout = await run('recognize', { image, options: AUTOMATIC_PAGE_SEGMENTATION,
-            output: { text: false, layoutBlocks: true } });
-        } catch {
-          operation.check();
+        let reading = await readPage(page, pageNum, scale, turn);
+        if (isMisread(reading)) {
+          const first = reading;
+          for (const candidate of [0, 90, 270, 180].filter(value => value !== turn)) {
+            const other = await readPage(page, pageNum, scale, candidate);
+            if (other.content.paragraphs.length && other.confidence >= first.confidence + TURN_CONFIDENCE_GAIN &&
+                other.confidence > reading.confidence) reading = other;
+            if (reading !== first && !isMisread(reading)) break;
+          }
+          // Keep the chosen orientation as a hint only while recognition remains reliable.
+          turn = isMisread(reading) ? 0 : reading.turn;
         }
-        const options = hasParallelTextColumns(layout?.layoutBlocks, rendered.width, rendered.height)
-          ? AUTOMATIC_PAGE_SEGMENTATION : {};
-        const result = await run('recognize', { image, options, output: { text: true, blocks: numPages >= 3 } });
-        if (typeof result?.text !== 'string') throw createPdfError('OCR returned no text result', 'errorPdfOcrFailed');
-        const paragraphs = [];
-        for (const part of result.text.split(/\r?\n[ \t]*\r?\n/)) {
-          const text = part.replace(/[ \t]*\r?\n[ \t]*/g, ' ').trim();
-          if (!text) continue;
-          const paragraph = { type: 'paragraph', format: 'text', text, pageNum };
-          paragraphs.push(paragraph);
-          content.push(paragraph);
-        }
-        const margin = measureOcrMargins(result.blocks, rendered.width, rendered.height, pageNum, paragraphs);
-        if (margin) margins.push(margin);
+        pages.push(reading.content);
         operation.check();
         onProgress(pageNum, numPages);
       } finally {
         page.cleanup();
       }
     }
+    const paragraphs = readOcrParagraphs(pages);
+    const content = paragraphs.flat();
     if (!content.length) throw createPdfError('No text recognized in PDF', 'errorPdfOcrNoText');
+    const margins = numPages < 3 ? [] : pages.map((page, index) =>
+      measureOcrMargins(page.regions, page.width, page.height, page.pageNum, paragraphs[index])).filter(Boolean);
     const title = shouldIgnoreMetadataTitle(metadata.title) ? getPdfFilenameTitle(url) : metadata.title.trim();
     return { title, author: metadata.author || '', publishDate: metadata.publishDate || '',
-      content: stripOcrMargins(content, margins, numPages) };
+      content: joinOcrLines(stripOcrMargins(content, margins, numPages)) };
   } catch (error) {
     operation.check();
     if (error?.translationKey) throw error;

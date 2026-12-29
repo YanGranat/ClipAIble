@@ -31,6 +31,8 @@ export function isPlaceholderUrl(url, image) {
     } catch (_) { }
     return false;
   }
+  // Lazy loaders keep a size template until their script fills it in: no resource lives at that address.
+  if (/\{\{?\s*(?:width|height|w|h|size)\s*\}?\}/i.test(url)) return true;
   try {
     const basename = decodeURIComponent(new URL(url, 'https://example.invalid/').pathname.split('/').pop() || '');
     if (/^(?:placeholder|spacer|blank|transparent|1x1|pixel)\.(?:gif|png|svg|webp)$/i.test(basename)) return true;
@@ -55,39 +57,46 @@ export function isDecorativeImageUrl(url, patterns) {
  * @param {HTMLImageElement} [image] - Source element, for explicitly labelled fallbacks
  * @returns {string|null} - Best URL or null
  */
-export function getBestSrcsetUrl(srcset, image) {
+export function getBestSrcsetUrl(srcset, image, candidates = null) {
   if (!srcset) return null;
-  const sources = srcset.split(',').map(s => s.trim());
   let bestUrl = null;
   let bestSize = 0;
-  
-  for (const source of sources) {
-    const parts = source.trim().split(/\s+/);
-    if (parts.length < 1) continue;
-    const url = parts[0];
+  // Image services put commas inside the address: only whitespace or a trailing comma ends it.
+  for (let rest = srcset.trim(); rest;) {
+    const token = rest.split(/\s/, 1)[0];
+    const url = token.replace(/,+$/, '');
+    rest = rest.slice(token.length);
+    let descriptor = '';
+    if (url === token) {
+      descriptor = rest.split(',', 1)[0];
+      rest = rest.slice(descriptor.length);
+    }
+    rest = rest.replace(/^[\s,]+/, '');
     if (isPlaceholderUrl(url, image)) continue;
-    
-    if (parts.length > 1) {
-      const descriptor = parts[1];
-      if (descriptor.endsWith('x')) {
-        const multiplier = parseFloat(descriptor);
-        if (multiplier > bestSize) {
-          bestSize = multiplier;
-          bestUrl = url;
-        }
-      } else if (descriptor.endsWith('w')) {
-        const width = parseInt(descriptor);
-        if (width > bestSize) {
-          bestSize = width;
-          bestUrl = url;
-        }
-      }
-    } else {
-      if (!bestUrl) bestUrl = url;
+    if (descriptor.trim() && !/^(?:\d+w|\d*\.?\d+x)$/.test(descriptor.trim())) continue;
+    candidates?.push(url);
+    const size = parseFloat(descriptor) || 0;
+    if (!bestUrl || size > bestSize) {
+      bestSize = size;
+      bestUrl = url;
     }
   }
-  
   return bestUrl;
+}
+
+/** Additional copies of this image, for example a smaller rendition hosted without a redirect. */
+export function imageSourceAlternatives(img, selected, baseUrl) {
+  const candidates = [img.currentSrc, img.getAttribute('src')];
+  const sizes = [];
+  const best = getBestSrcsetUrl(img.getAttribute('srcset'), img, sizes);
+  const variants = new Set();
+  for (const value of [...candidates, best, ...sizes.reverse()]) {
+    if (!value || isPlaceholderUrl(value, img)) continue;
+    const address = toAbsoluteUrl(value, baseUrl);
+    if (/^https?:\/\//i.test(address) && address !== selected) variants.add(address);
+    if (variants.size === 3) break;
+  }
+  return Array.from(variants);
 }
 
 /**
@@ -284,7 +293,7 @@ export function isDecorativeImage(win, img, logoPatterns) {
   if (img.closest('[class*="signature" i]') && naturalWidth === naturalHeight && naturalWidth > 0 &&
       naturalWidth <= 256 && (img.width || naturalWidth) <= 96 && !img.closest('figure')?.querySelector('figcaption')) return true;
   if (img.getAttribute('role') === 'separator') return true;
-  if (isHeaderBrandImage(img)) return true;
+  if (isHeaderBrandImage(img) || isNavigationImage(img) || isLinkLabelIcon(img)) return true;
   if (isCoveredImagePreview(win, img, src, naturalSize.width, naturalSize.height)) return true;
   if (naturalWidth > 0 && naturalHeight > 0 &&
       ((naturalWidth > 3 && naturalHeight <= 3) || (naturalHeight > 3 && naturalWidth <= 3))) {
@@ -348,6 +357,43 @@ export function isDecorativeImage(win, img, logoPatterns) {
   }
   
   return false;
+}
+
+/** A thumbnail-sized picture beside the words of its own link ("Go", an author's name) is that label's icon. */
+function isLinkLabelIcon(img) {
+  const label = img.closest('a[href]')?.textContent?.trim().toLowerCase();
+  if (!label || img.closest('figure,table') || img.alt.trim() && !label.includes(img.alt.trim().toLowerCase())) return false;
+  const { width, height } = img.getBoundingClientRect();
+  return width > 0 && height > 0 && width <= 40 && height <= 40;
+}
+
+/** Does the link lead to the front page of the same site? */
+function leadsHome(img, link) {
+  try {
+    const doc = img.ownerDocument;
+    const target = new URL(link.getAttribute('href'), doc.baseURI);
+    return target.origin === new URL(doc.URL).origin && !target.hash && !target.search &&
+      /^\/(?:(?:home|index|default)(?:\.\w{2,5})?\/?)?$|\/home\/?$/i.test(target.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** Unlabelled pictures whose only job is to lead elsewhere on the site: a menu image map or a home banner. */
+function isNavigationImage(img) {
+  // A group of image-only navigation links above the headline is a masthead, not a gallery.
+  const row = img.closest('p');
+  if (row && !row.textContent?.trim() && row.nextElementSibling?.tagName === 'HR' &&
+      row.nextElementSibling.nextElementSibling?.tagName === 'H1' &&
+      row.querySelectorAll('a[href] > img:only-child').length >= 2 && !row.closest('figure')) return true;
+  if (img.alt.trim() || img.title.trim() || img.getAttribute('aria-label')?.trim() || img.closest('figure')) return false;
+  const map = img.useMap && Array.from(img.ownerDocument.querySelectorAll('map')).find(node => '#' + node.name === img.useMap);
+  if (map) {
+    const page = value => { try { return new URL(value, img.ownerDocument.baseURI).href.split('#')[0]; } catch { return ''; } };
+    return new Set(Array.from(map.querySelectorAll('area[href]')).map(area => page(area.getAttribute('href')))).size >= 3;
+  }
+  const link = img.closest('a[href]');
+  return !!link && !link.textContent?.trim() && leadsHome(img, link);
 }
 
 /** A header's linked brand identifies the site, not an illustration of the article. */
@@ -654,12 +700,16 @@ export function isDecorativeInlineGraphic(element) {
     if (width > 0 && height > 0 && width <= 24 && height <= 24) return true;
   }
   if (wrapper?.matches('span') && wrapper.childElementCount === 1 && !wrapper.textContent?.trim() &&
-      Array.from(wrapper.classList).some(name => /(?:^|[-_])icon(?:$|[-_])/i.test(name)) &&
+      Array.from(wrapper.classList).some(name => /(?:^|[-_])icon(?:$|[-_])/i.test(name.replace(/([a-z])([A-Z])/g, '$1-$2'))) &&
       wrapper.parentElement?.textContent?.trim()) {
     const rect = element.getBoundingClientRect();
     const width = rect.width || Number(element.getAttribute('width'));
     const height = rect.height || Number(element.getAttribute('height'));
     if (width > 0 && height > 0 && width <= 48 && height <= 48) return true;
+  }
+  if (!element.closest('p,li,dd,dt,table,figure,h1,h2,h3,h4,h5,h6')) {
+    const { width, height } = element.getBoundingClientRect();
+    if (width > 0 && height > 0 && width <= 24 && height <= 24) return true;
   }
   if (!element.querySelector('use') || element.querySelector('path,rect,circle,ellipse,line,polygon,polyline')) return false;
   const label = element.closest('h1,h2,h3,h4,h5,h6,a[href],button,[role~="heading"],[role~="button"]');

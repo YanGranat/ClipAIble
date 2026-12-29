@@ -38,3 +38,10 @@ it('settles a corrupt stored record as a rejected read without an uncaught event
   await expect(getPdfData('pdf-render:sample')).rejects.toThrow('Invalid PDF header');
   expect(close).toHaveBeenCalledOnce();
 });
+it('accepts a PDF with a few bytes in front of its header, as Chrome does', async () => {
+  const bytes = new TextEncoder().encode('\r\n\r\n%PDF-1.7\n').buffer;
+  await savePdfData('pdf-render:sample', bytes);
+  expect(await getPdfData('pdf-render:sample')).toBe(bytes);
+  const late = new TextEncoder().encode(`${' '.repeat(1100)}%PDF-1.7`).buffer;
+  await expect(savePdfData('pdf-render:late', late)).rejects.toThrow('Invalid PDF header');
+});

@@ -1,6 +1,6 @@
 // @ts-check
 
-import { getDefaultModel, getModelMetadata } from '../utils/model-catalog.js';
+import { getDefaultModel, getModelMetadata, getRequestReasoningEffort } from '../utils/model-catalog.js';
 import { makeChatImageMessage, postChatCompletion, readChatCompletion, unwrapChatJson } from './chat-completions.js';
 import { createProviderResponseError } from './provider-response.js';
 
@@ -20,10 +20,7 @@ export function getOpenRouterRequestConfig(model, { maxTokens, temperature, shor
   const metadata = getModelMetadata('openrouter', selected, { strict: true });
   if (imageInput && metadata?.inputModalities && !metadata.inputModalities.includes('image')) throw Object.assign(new Error('The selected model does not support image input.'), { code: 'AI_MODEL_UNSUPPORTED_IMAGE' });
   const disabled = metadata?.reasoningEnabled === false;
-  let effort = requestedEffort && metadata?.reasoningEfforts?.includes(requestedEffort) ? requestedEffort : metadata?.reasoningEffort;
-  if (shortResponse && !disabled && metadata?.reasoningEfforts) {
-    effort = metadata.reasoningEfforts.includes('none') ? 'none' : 'low';
-  }
+  const effort = getRequestReasoningEffort(metadata, { shortResponse, reasoningEffort: requestedEffort });
   /** @type {{model: string, reasoning?: {enabled?: boolean, effort?: string}, provider?: {require_parameters: boolean}, max_tokens?: number, temperature?: number, response_format?: {type: 'json_object'}}} */
   const parameters = { model: metadata?.apiModel || selected };
   if (disabled) parameters.reasoning = { enabled: false };

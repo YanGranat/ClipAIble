@@ -3,6 +3,7 @@
 
 import { log, logWarn } from '../../utils/logging.js';
 import { normalizeSpeechText } from '../../utils/audio-text.js';
+import { isAbbreviation } from '../../utils/narration-chunks.js';
 
 const MAX_SENTENCE_LENGTH = 200;
 const UKRAINIAN_DIGITS = ['нуль', 'один', 'два', 'три', 'чотири', "п'ять", 'шість', 'сім', 'вісім', "дев'ять"];
@@ -66,6 +67,15 @@ export function sanitizeText(text, langCode, messageId) {
   return sanitized;
 }
 
+// A closing quote belongs to the sentence it ends. CJK punctuation needs no following space.
+const SENTENCE_END = /[.!?…]+["'”’»)\]]*(?=\s|$)|[。！？]+["'”’」』】）]*/gu;
+const SHORT_WORD_END = /(?:^|[\s"'«(])(?:\p{L}{1,4}|(?:\p{L}\.)+\p{L})\.$/u;
+const INNER_SENTENCE_END = /[.!?…]+["'”’»)\]]*(?=\s+["'«(]?[\p{Lu}\p{N}])/gu;
+const LINE_BREAK = /[^\S\n]*\n/gu;
+const CLAUSE_END = /[,;:]["'”’»)\]]*(?=\s)|\s-(?=\s)|[，、；：]/gu;
+const WORD_END = /\S(?=\s)/gu;
+const MIN_CLAUSE_LENGTH = 40;
+
 /**
  * Split text into sentences/phrases for streaming
  * @param {string} text - Text to split
@@ -75,109 +85,48 @@ export function splitIntoSentences(text) {
   // Keep decimal points and short abbreviations inside a narration chunk.
   const sentences = [];
   let start = 0;
-  for (const match of text.matchAll(/[.!?…]+(?=\s|$)/g)) {
+  for (const match of text.matchAll(SENTENCE_END)) {
     const end = match.index + match[0].length;
     const fragment = text.slice(start, end);
-    if (match[0] === '.' && /(?:^|\s)(?:\p{L}{1,4}|(?:\p{L}\.)+\p{L})\.$/u.test(fragment)) continue;
+    if (match[0] === '.' && SHORT_WORD_END.test(fragment)) continue;
     if (fragment.trim()) sentences.push(fragment.trim());
     start = end;
   }
   if (text.slice(start).trim()) sentences.push(text.slice(start).trim());
-  
-  // Split long sentences
-  const result = [];
-  for (const sentence of sentences) {
-    result.push(...splitLongSentence(sentence));
+  return sentences.flatMap(splitLongSentence);
+}
+
+/** The end of the last match that fits the length limit. */
+function lastBoundary(text, pattern, accept = _end => true) {
+  let last = 0;
+  for (const match of text.slice(0, MAX_SENTENCE_LENGTH + 2).matchAll(pattern)) {
+    const end = match.index + match[0].length;
+    if (end > MAX_SENTENCE_LENGTH) break;
+    if (accept(end)) last = end;
   }
-  
-  return result;
+  return last;
 }
 
 /**
- * Split a long sentence into smaller phrases
+ * Break an overlong piece where a reader would pause: at a line, a sentence, a clause, then a word.
  * @param {string} sentence - Sentence to split
- * @returns {string[]} Array of phrases
+ * @returns {string[]} Array of shorter phrases
  */
 function splitLongSentence(sentence) {
-  if (sentence.length <= MAX_SENTENCE_LENGTH) {
-    return [sentence];
+  const parts = [];
+  let rest = sentence;
+  while (rest.length > MAX_SENTENCE_LENGTH) {
+    const clause = lastBoundary(rest, CLAUSE_END);
+    let end = lastBoundary(rest, LINE_BREAK) ||
+      lastBoundary(rest, INNER_SENTENCE_END, end => !isAbbreviation(rest.slice(0, end))) ||
+      (clause >= MIN_CLAUSE_LENGTH ? clause : 0) || lastBoundary(rest, WORD_END) || MAX_SENTENCE_LENGTH;
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1]) && /[\uDC00-\uDFFF]/.test(rest[end])) end--;
+    const part = rest.slice(0, end).trim();
+    if (part) parts.push(part);
+    rest = rest.slice(end).trim();
   }
-  
-  // Split by commas, semicolons
-  const phrases = sentence.split(/([,;:]\s+)/);
-  const result = [];
-  let current = '';
-  
-  for (const phrase of phrases) {
-    if ((current + phrase).length <= MAX_SENTENCE_LENGTH) {
-      current += phrase;
-    } else {
-      if (current.trim()) {
-        result.push(current.trim());
-      }
-      current = phrase;
-    }
-  }
-  
-  if (current.trim()) {
-    result.push(current.trim());
-  }
-  
-  // If still too long, split by words
-  const final = [];
-  for (const phrase of result) {
-    if (phrase.length <= MAX_SENTENCE_LENGTH) {
-      final.push(phrase);
-    } else {
-      final.push(...splitByWords(phrase));
-    }
-  }
-  
-  return final.length > 0 ? final : [sentence];
-}
-
-/**
- * Split text by words
- * @param {string} text - Text to split
- * @returns {string[]} Array of chunks
- */
-function splitByWords(text) {
-  const words = text.split(/\s+/);
-  const result = [];
-  let current = '';
-  
-  for (const word of words) {
-    if (word.length > MAX_SENTENCE_LENGTH) {
-      if (current) {
-        result.push(current);
-        current = '';
-      }
-      let offset = 0;
-      while (offset < word.length) {
-        let end = Math.min(offset + MAX_SENTENCE_LENGTH, word.length);
-        if (end < word.length && /[\uD800-\uDBFF]/.test(word[end - 1]) && /[\uDC00-\uDFFF]/.test(word[end])) {
-          end--;
-        }
-        result.push(word.slice(offset, end));
-        offset = end;
-      }
-      continue;
-    }
-    if ((current + ' ' + word).length <= MAX_SENTENCE_LENGTH) {
-      current = current ? current + ' ' + word : word;
-    } else {
-      if (current) {
-        result.push(current);
-      }
-      current = word;
-    }
-  }
-  
-  if (current) {
-    result.push(current);
-  }
-  
-  return result;
+  if (rest) parts.push(rest);
+  return parts;
 }
 
 /**

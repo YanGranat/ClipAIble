@@ -27,7 +27,11 @@ export function getClaudeRequestConfig(model, { maxTokens = 50000, shortResponse
   if (shortResponse) {
     if (!metadata?.reasoningEffort && modelName === 'claude-sonnet-5-5') config.thinking = { type: 'between_tools' };
     else if (!metadata?.reasoningEffort && modelName === 'claude-haiku-5-5') config.thinking = { type: 'disabled' };
-    if ((metadata?.reasoningEffort && metadata.reasoningEffort !== 'none') || modelName === 'claude-opus-5-5' || modelName === 'claude-fable-5-2') config.max_tokens = 50000;
+    else if (!metadata?.reasoningEffort && (modelName === 'claude-sonnet-5-6' || modelName === 'claude-opus-5-6')) {
+      config.output_config = { effort: 'low' };
+    }
+    // Adaptive thinking shares the output budget with the visible answer.
+    if (config.thinking?.type === 'adaptive' || (!config.thinking && metadata?.reasoningEfforts)) config.max_tokens = 50000;
   }
   return config;
 }

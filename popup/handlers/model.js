@@ -1,5 +1,6 @@
 // @ts-check
 import { logError } from '../../scripts/utils/logging.js';
+import { reportSettingsSaveFailure } from '../utils/settings-helpers.js';
 
 /** Bind model selection and the custom model grid to one interactive trigger. */
 export function setupModelHandlers({ elements, settingsModule }) {
@@ -11,11 +12,13 @@ export function setupModelHandlers({ elements, settingsModule }) {
 
   select?.addEventListener('change', async () => {
     sync();
-    await settingsModule?.selectModel(select.value);
+    try { await settingsModule?.selectModel(select.value); }
+    catch (error) { reportSettingsSaveFailure(error); }
   });
   elements.addModelBtn?.addEventListener('click', async event => {
     event.stopPropagation();
-    await settingsModule?.showAddModelDialog();
+    try { await settingsModule?.showAddModelDialog(); }
+    catch (error) { reportSettingsSaveFailure(error); }
   });
   if (!select || !trigger || !popup || !grid) return;
 

@@ -396,6 +396,7 @@ export function createColumnCandidates(xClusters, lines, xTolerance, baseFontSiz
  */
 export function assignLinesToColumns(lines, columnCandidates, clusterLines, xTolerance, baseFontSize) {
   const lineToColumn = new Map();
+  const linesByColumn = new Map(columnCandidates.map(column => [column, []]));
   
   for (const line of lines) {
     const lineX = line.x || 0;
@@ -417,11 +418,7 @@ export function assignLinesToColumns(lines, columnCandidates, clusterLines, xTol
       const columnOverlapRatio = columnWidth > 0 ? overlap / columnWidth : 0;
       
       // Get column lines for vertical proximity calculation
-      const assignedLines = Array.from(lineToColumn.entries())
-        .filter(([l, col]) => col === column)
-        .map(([l]) => l);
-      
-      let columnLines = assignedLines;
+      let columnLines = linesByColumn.get(column);
       if (columnLines.length === 0) {
         const clusterData = clusterLines.find(c => Math.abs(c.clusterX - column.centerX) < xTolerance);
         if (clusterData) {
@@ -442,6 +439,7 @@ export function assignLinesToColumns(lines, columnCandidates, clusterLines, xTol
     
     if (bestColumn && bestScore >= 0.40) {
       lineToColumn.set(line, bestColumn);
+      linesByColumn.get(bestColumn).push(line);
     }
   }
   

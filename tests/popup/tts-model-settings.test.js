@@ -17,7 +17,7 @@ beforeEach(() => {
   elements.mainFormatSelect.value = 'audio';
   saves = vi.fn(); voices = { current: {} };
   audio = initAudio({ elements, STORAGE_KEYS, debouncedSaveSettings: saves, audioVoiceMap: voices,
-    getElement: id => elements[id], setElementGroupDisplay: (id, display) => { elements[id].style.display = display; } });
+    getElement: id => elements[id], setElementGroupDisplay: (id, visible) => { elements[id].classList.toggle('hidden', !visible); } });
 });
 afterEach(() => { vi.useRealTimers(); dom.window.close(); vi.unstubAllGlobals(); });
 
@@ -83,7 +83,7 @@ it('keeps Google voice options synchronized with the provider and does not write
   voices.current.google = 'stale-generic-voice';
   restoreGoogleTtsPreferences(elements, undefined, 'Sulafat');
   elements.audioProvider.value = 'google'; audio.updateAudioProviderUI();
-  expect(elements.audioVoiceGroup.style.display).toBe('none');
+  expect(elements.audioVoiceGroup.classList.contains('hidden')).toBe(true);
   expect(elements.audioVoice.options).toHaveLength(0);
   expect(elements.googleTtsVoice.value).toBe('Sulafat');
   expect(saves).not.toHaveBeenCalled();
@@ -101,13 +101,13 @@ it('keeps deprecated ElevenLabs rows out of new choices but restores saved ones'
 it('shows only the selected ElevenLabs model capabilities and preserves inactive values', () => {
   elements.audioProvider.value = 'elevenlabs'; elements.audioSpeed.value = '1.7'; elements.elevenlabsStyle.value = '0.4';
   audio.updateAudioProviderUI();
-  expect(elements.audioSpeedGroup.style.display).toBe('none');
+  expect(elements.audioSpeedGroup.classList.contains('hidden')).toBe(true);
   expect(elements.elevenlabsStyle.closest('.setting-item').style.display).toBe('none');
   expect(elements.elevenlabsSimilarity.closest('.setting-item').style.display).toBe('');
   elements.elevenlabsModel.value = 'eleven_v3'; audio.updateAudioProviderUI();
   expect(elements.elevenlabsSimilarity.closest('.setting-item').style.display).toBe('none');
   elements.elevenlabsModel.value = 'eleven_flash_v2_5'; audio.updateAudioProviderUI();
-  expect(elements.audioSpeedGroup.style.display).toBe('flex');
+  expect(elements.audioSpeedGroup.classList.contains('hidden')).toBe(false);
   expect(elements.elevenlabsStyle.closest('.setting-item').style.display).toBe('');
   expect(elements.audioSpeed.min).toBe('0.7'); expect(elements.audioSpeed.max).toBe('1.2');
   expect(elements.audioSpeed.value).toBe('1.2'); expect(elements.elevenlabsStyle.value).toBe('0.4');
@@ -121,13 +121,13 @@ it('shows workspace configuration for Qwen 3.1 and retains a saved legacy voice 
   elements.audioProvider.value = 'qwen'; audio.updateAudioProviderUI();
   expect(elements.qwenModel.value).toBe('qwen-audio-3.1-tts-flash');
   expect(elements.audioVoice.value).toBe('longanhuan_v3.1');
-  expect(elements.qwenWorkspaceGroup.style.display).toBe('flex');
+  expect(elements.qwenWorkspaceGroup.classList.contains('hidden')).toBe(false);
   voices.current.qwen = 'Elias'; audio.updateAudioProviderUI();
   expect(elements.audioVoice.value).toBe('Elias');
   expect(elements.audioVoice.selectedOptions[0].disabled).toBe(true);
   expect(elements.audioVoice.selectedOptions[0].dataset.i18n).toBe('voiceUnavailable');
   elements.qwenModel.value = 'qwen3-tts-flash'; audio.updateAudioProviderUI();
-  expect(elements.qwenWorkspaceGroup.style.display).toBe('none');
+  expect(elements.qwenWorkspaceGroup.classList.contains('hidden')).toBe(true);
   expect(elements.audioVoice.value).toBe('Elias');
   expect(elements.audioVoice.selectedOptions[0].disabled).toBe(false);
   expect(voices.current.qwen).toBe('Elias');
@@ -197,9 +197,9 @@ it('persists Qwen setup fields and updates model capabilities through the regist
   expect(saves).toHaveBeenCalledWith('qwen_workspace_id', 'sample-workspace');
   elements.audioProvider.value = 'elevenlabs';
   elements.elevenlabsModel.value = 'eleven_flash_v2_5'; elements.elevenlabsModel.dispatchEvent(new dom.window.Event('change'));
-  expect(elements.audioSpeedGroup.style.display).toBe('flex');
+  expect(elements.audioSpeedGroup.classList.contains('hidden')).toBe(false);
   elements.elevenlabsModel.value = 'eleven_v4'; elements.elevenlabsModel.dispatchEvent(new dom.window.Event('change'));
-  expect(elements.audioSpeedGroup.style.display).toBe('none');
+  expect(elements.audioSpeedGroup.classList.contains('hidden')).toBe(true);
 });
 
 it('keeps another provider’s saved voice when the picker is used during a provider switch', async () => {
@@ -209,7 +209,7 @@ it('keeps another provider’s saved voice when the picker is used during a prov
   const stored = { [STORAGE_KEYS.STORAGE_AUDIO_VOICE_MAP]: { current: { ...voices.current } } };
   chrome.storage.local.set.mockImplementation(async patch => Object.assign(stored, structuredClone(patch)));
   const realAudio = initAudio({ elements, STORAGE_KEYS, debouncedSaveSettings, audioVoiceMap: voices,
-    getElement: id => elements[id], setElementGroupDisplay: (id, display) => { elements[id].style.display = display; } });
+    getElement: id => elements[id], setElementGroupDisplay: (id, visible) => { elements[id].classList.toggle('hidden', !visible); } });
   setupAudioHandlers({ elements, STORAGE_KEYS, debouncedSaveSettings, settingsModule: realAudio });
   elements.audioProvider.value = 'openai';
   realAudio.updateAudioProviderUI();

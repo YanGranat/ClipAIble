@@ -3,6 +3,7 @@ import { logWarn } from '../../../utils/logging.js';
 import { CONFIG } from '../../../utils/config.js';
 import { loadPdfJs } from './pdf-loader.js';
 import { createPdfError } from '../../../utils/pdf-errors.js';
+import { hasPdfHeader } from '../../../utils/pdf-header.js';
 
 const documents = new WeakMap();
 
@@ -13,10 +14,8 @@ const documents = new WeakMap();
  */
 export async function parsePdfDocument(arrayBuffer, { signal } = {}) {
   if (signal?.aborted) throw signal.reason;
+  if (!hasPdfHeader(arrayBuffer)) throw createPdfError('Invalid PDF file: expected a %PDF header', 'errorPdfInvalid');
   const data = new Uint8Array(arrayBuffer.slice(0));
-  if (String.fromCharCode(...data.subarray(0, 4)) !== '%PDF') {
-    throw createPdfError('Invalid PDF file: expected a %PDF header', 'errorPdfInvalid');
-  }
   let loadingTask;
   let disposal;
   let rejectAbort;

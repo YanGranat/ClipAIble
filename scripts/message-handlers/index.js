@@ -5,24 +5,26 @@ import { updateState, getProcessingState, isCancelled } from '../state/processin
 import { readTtsProgress } from '../state/processing-messages.js';
 import { handleError, getErrorTranslation } from '../utils/error-handler.js';
 import { isValidMessageSize } from '../utils/security/security.js';
-import { isTrustedExtensionSender, isYouTubeContentSender } from '../utils/security/message-sender.js';
-import { tSync } from '../locales.js';
+import { isTrustedExtensionSender } from '../utils/security/message-sender.js';
+import { t, tSync } from '../locales.js';
 import { requirePrivacyConsent } from '../privacy-consent.js';
 import { handleLog, handleLogError, handlePing, handleGetState, handleCancelProcessing } from './simple.js';
 import { handleGetStats, handleClearStats, handleDeleteHistoryItem } from './stats.js';
 import { handleGetCacheStats, handleClearSelectorCache, handleDeleteDomainFromCache } from './cache.js';
 import { handleExportSettings, handleImportSettings } from './settings.js';
 import { handleProcessArticle, handleGeneratePdfDebugger, handlePrintJobFailed } from './processing.js';
-import { handleExtractYouTubeSubtitlesForSummary } from './video.js';
 import { handleExtractContentOnly, handleGenerateSummary, handleGenerateKeyTheses } from './complex.js';
 import { requestCancelKeyThesesGeneration } from './key-theses.js';
+import { preparePopupRequest } from './popup-request.js';
+import { isPopupOpen } from '../background/popup-connection.js';
+import { createNotification } from '../background/notifications.js';
 
 /** @typedef {import('../types.js').MessageRequest} MessageRequest */
 /** @typedef {import('../types.js').ChromeRuntimeMessageSender} MessageSender */
 /** @typedef {import('../types.js').MessageHandlerDeps} MessageHandlerDeps */
 /** @typedef {(response: import('../types.js').MessageResponse) => void} SendResponse */
 /** @typedef {(request: MessageRequest, sender: MessageSender, respond: SendResponse, deps: MessageHandlerDeps) => boolean | Promise<boolean>} RouteHandler */
-/** @typedef {{handle: RouteHandler, fields?: Record<string,string>, checkData?: (data: any) => string | undefined, consent?: boolean, retryStartup?: boolean, youtubeDiagnostics?: boolean}} Route */
+/** @typedef {{handle: RouteHandler, fields?: Record<string,string>, checkData?: (data: any) => string | undefined, consent?: boolean, retryStartup?: boolean}} Route */
 
 const ARTICLE_FIELDS = { url: 'string', apiKey: 'string', model: 'string', mode: 'string', html: 'string', tabId: 'number' };
 const GENERATION_FIELDS = { url: 'string', apiKey: 'string', model: 'string', content: 'string' };
@@ -35,7 +37,7 @@ function withoutDependencies(handle) {
 /** @type {Record<string, Route>} */
 const ROUTES = {
   log: { handle: handleRoutedLog },
-  logError: { handle: withoutDependencies(handleLogError), youtubeDiagnostics: true },
+  logError: { handle: withoutDependencies(handleLogError) },
   ping: { handle: withoutDependencies(handlePing) },
   getState: { handle: withoutDependencies(handleGetState) },
   cancelProcessing: {
@@ -68,7 +70,6 @@ const ROUTES = {
       (data.processingRunId !== undefined && typeof data.processingRunId !== 'string')
       ? 'printJobFailed requires a printJobId and error strings' : undefined
   },
-  extractYouTubeSubtitlesForSummary: { handle: withoutDependencies(handleExtractYouTubeSubtitlesForSummary), consent: true },
   extractContentOnly: {
     handle: (request, sender, respond, deps) => handleExtractContentOnly(
       request, sender, respond, deps.processWithSelectorMode, deps.processWithExtractMode,
@@ -185,7 +186,25 @@ async function reportRouteError(error, action, errorType, respond) {
  * @returns {boolean}
  */
 function dispatch(route, request, sender, respond, deps) {
-  const handle = () => route.handle(request, sender, respond, deps);
+  const handle = () => {
+    if ((request.action === 'processArticle' || request.action === 'extractContentOnly') && request.data?.popupInputs) {
+      return preparePopupRequest(request).then(
+        prepared => route.handle(prepared, sender, respond, deps),
+        async error => {
+          const key = error.translationKey || 'errorContentExtractionFailed';
+          const params = error.translationParams || {};
+          const message = await t(key, undefined, params);
+          respond({ success: false, error: message, translationKey: key, translationParams: params });
+          if (!isPopupOpen()) {
+            const title = request.data.title;
+            await createNotification(title ? message + '\n' + title : message);
+          }
+          return true;
+        }
+      );
+    }
+    return route.handle(request, sender, respond, deps);
+  };
   try {
     const result = route.consent
       ? requirePrivacyConsent().then(handle, error => respond({ success: false, error: error.message, ...getErrorTranslation(error) }))
@@ -223,8 +242,8 @@ export function routeMessage(request, sender, sendResponse, deps) {
     respond({ success: false, error: 'Invalid message structure' });
     return true;
   }
-  if (!isTrustedExtensionSender(sender) && !(route.youtubeDiagnostics && isYouTubeContentSender(sender))) {
-    logWarn('Invalid message origin', { action: request.action, senderId: sender?.id, senderUrl: sender?.url });
+  if (!isTrustedExtensionSender(sender)) {
+    logWarn('Invalid message origin', { action: request.action, hasTab: !!sender?.tab });
     respond({ success: false, error: 'Invalid sender origin' });
     return true;
   }

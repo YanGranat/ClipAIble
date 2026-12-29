@@ -153,7 +153,7 @@ function extractListItemText(text, pattern) {
     }
   } else if (pattern === 'bullet') {
     // Remove bullet marker: "• ", "- ", etc.
-    const match = /^[\s]*[•\-\*\+▪▫◦‣⁃]\s+/.exec(trimmed);
+    const match = /^(?:[•●○■□▪▫◦‣⁃·∙➢✓\uf0a7\uf0b7\uf0d8\uf0fc]\s*(?=\S)|[-*+]\s+)/u.exec(trimmed);
     if (match) {
       return trimmed.substring(match[0].length).trim();
     }
@@ -245,7 +245,11 @@ export function groupConsecutiveListItems(elements, metrics = {}) {
       const xDiff = isNested ? (element.minX - (currentList?.minX || 0)) : 0;
       const levelDiff = xDiff > indentThreshold ? Math.floor(xDiff / indentThreshold) : 0;
       
-      const shouldMerge = currentList && (
+      // A number that does not follow the last one opens a list of its own.
+      const number = elementOrdered && /^\d+$/.test(String(element.listMarker ?? '')) ? Number(element.listMarker) : null;
+      const lastNumber = currentList?.items?.findLast(item => item.number != null && item.listLevel === (element.listLevel || 0))?.number;
+      const restarts = number != null && lastNumber != null && number !== lastNumber + 1;
+      const shouldMerge = currentList && !restarts && (
         shouldGroupLists(currentList, element, context) ||
         // CRITICAL: If element is nested within current list (based on minX), add it as nested item
         // This handles nested unordered lists within ordered lists
@@ -289,6 +293,7 @@ export function groupConsecutiveListItems(elements, metrics = {}) {
           maxY: element.maxY,
           minX: element.minX,
           listLevel: actualLevel,
+          ...(number != null ? { number } : {}),
           // CRITICAL: Preserve parent list type for nested items
           parentIsOrdered: currentList.ordered || currentList.listType === 'ordered',
           // CRITICAL: Preserve element's own list type (ordered/unordered) for markdown generation
@@ -325,6 +330,7 @@ export function groupConsecutiveListItems(elements, metrics = {}) {
           listLevel: element.listLevel || 0, // Ensure level is set
           // CRITICAL: Preserve ordered flag for markdown generation
           ordered: element.ordered !== undefined ? element.ordered : (element.listType === 'ordered'),
+          ...(number > 1 ? { start: number } : {}),
           items: [{
             text: itemText || element.text || '',
             pageNum: element.pageNum,
@@ -332,7 +338,8 @@ export function groupConsecutiveListItems(elements, metrics = {}) {
             minY: element.minY,
             maxY: element.maxY,
             minX: element.minX,
-            listLevel: element.listLevel || 0
+            listLevel: element.listLevel || 0,
+            ...(number != null ? { number } : {})
           }]
         };
       }
@@ -356,3 +363,35 @@ export function groupConsecutiveListItems(elements, metrics = {}) {
   return processed;
 }
 
+
+const escape = text => String(text || '').replace(/[&<>"]/g, sign => `&#${sign.charCodeAt(0)};`);
+
+/** Write the deeper items of a list inside the item they belong to, so that they do not take its numbers. */
+export function nestListItems(elements) {
+  return elements.map(element => {
+    if (element.type !== 'list' || !element.items?.some(item => item.listLevel > (element.items[0].listLevel || 0))) return element;
+    const base = element.items[0].listLevel || 0;
+    const items = [];
+    for (const item of element.items) {
+      if ((item.listLevel || 0) <= base) items.push({ ...item, children: [] });
+      else items.at(-1).children.push(item);
+    }
+    const render = children => {
+      const level = Math.min(...children.map(child => child.listLevel));
+      let html = '';
+      let kind = null;
+      for (let index = 0; index < children.length;) {
+        const child = children[index++];
+        const nested = [];
+        while (index < children.length && children[index].listLevel > level) nested.push(children[index++]);
+        const tag = child.isOrdered ? 'ol' : 'ul';
+        if (tag !== kind) html += `${kind ? `</${kind}>` : ''}<${tag}${child.isOrdered && child.number > 1 ? ` start="${child.number}"` : ''}>`;
+        kind = tag;
+        html += `<li>${escape(child.text)}${nested.length ? render(nested) : ''}</li>`;
+      }
+      return `${html}</${kind}>`;
+    };
+    return { ...element, items: items.map(({ children, ...item }) => children.length
+      ? { ...item, html: escape(item.text) + render(children) } : item) };
+  });
+}

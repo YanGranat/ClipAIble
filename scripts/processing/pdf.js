@@ -211,6 +211,27 @@ function parseLLMResponse(pageResponse, pageNum) {
   };
 }
 
+/** Ask once more after a malformed reply, so that it does not cost the pages already converted. */
+async function readPageReply(pageNum, ask, checkCancelled) {
+  for (let attempt = 1; ; attempt++) {
+    let reply;
+    try {
+      reply = await ask();
+    } catch (error) {
+      await checkCancelled();
+      if (attempt > 1 || error.code !== 'parse_error') throw error;
+      logWarn('Malformed AI reply for a PDF page; asking again', { pageNum });
+      continue;
+    }
+    await checkCancelled();
+    try { return { pageData: parseLLMResponse(reply.result, pageNum), assistantMessage: reply.assistantMessage }; }
+    catch (error) {
+      if (attempt > 1) throw error;
+      logWarn('Unusable AI reply for a PDF page; asking again', { pageNum });
+    }
+  }
+}
+
 /**
  * Run the PDF extraction policy shared by document export and independent extraction.
  * @param {import('../types.js').ProcessingData} data
@@ -363,7 +384,7 @@ async function processPdfPageWithAI(data, pdfUrl) {
   log(`PDF has ${numPages} pages - starting parallel extraction`);
   
   // Stage 2: Process each page with AI (10-40%)
-  // Keep only the immediately preceding text turn and its signed assistant blocks.
+  // Keep only the immediately preceding text turn.
   const allMarkdownParts = [];
   const messageHistory = [];
   const processedPages = []; // Track successfully processed pages
@@ -423,12 +444,10 @@ async function processPdfPageWithAI(data, pdfUrl) {
       await checkCancellation('PDF page image');
       const shouldExtractMetadata = needsMetadata(pageNum);
       const userPrompt = buildPdfPageUserPrompt(imageData, pageNum, numPages, pageNum === 1, shouldExtractMetadata, requestOptions);
-      const { result: pageResponse, assistantMessage } = await callAIWithImageAndHistory(
+      const { pageData, assistantMessage } = await readPageReply(pageNum, () => callAIWithImageAndHistory(
         systemPrompt, userPrompt, imageData, messageHistory,
         apiKey, model, true, requestOptions
-      );
-      await checkCancellation('PDF page response');
-      const pageData = parseLLMResponse(pageResponse, pageNum);
+      ), () => checkCancellation('PDF page response'));
       const pageMarkdown = cleanMarkdownText(pageData.text);
       if (shouldExtractMetadata) {
         const changes = extractMetadataFromPage(pageData.metadata, pageNum,
@@ -440,10 +459,15 @@ async function processPdfPageWithAI(data, pdfUrl) {
       }
       if (pageMarkdown.trim()) {
         // Retain one preceding page for continuity, without replaying its image.
-        // Provider-signed assistant blocks remain opaque and intact.
+        // Claude binds signed thinking to that image and rejects the turn if the thinking stays.
+        let previousAnswer = Array.isArray(assistantMessage) ? assistantMessage : pageMarkdown;
+        if (Array.isArray(previousAnswer) && (requestOptions.provider === 'claude' || (!requestOptions.provider && /^claude-/i.test(model)))) {
+          previousAnswer = previousAnswer.filter(block => block?.type !== 'thinking' && block?.type !== 'redacted_thinking');
+          if (!previousAnswer.length) previousAnswer = pageMarkdown;
+        }
         messageHistory.splice(0, messageHistory.length,
           { role: 'user', content: userPrompt },
-          { role: 'assistant', content: Array.isArray(assistantMessage) ? assistantMessage : pageMarkdown });
+          { role: 'assistant', content: previousAnswer });
       }
       const markdown = await preservePdfFigures(pageMarkdown, imageData, pageNum, figures, checkCancellation);
       allMarkdownParts.push({ pageNum, markdown, mergeWithPrevious: pageData.mergeWithPrevious });

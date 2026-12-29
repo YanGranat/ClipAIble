@@ -141,7 +141,7 @@ export const AUTHOR_SELECTORS = [
   '[itemprop="author"]',
   'a[rel="author"]',
   'a[href*="/author/"]', // Link to author page
-  'a[href*="/profile/"]' // Link to profile page (The Guardian uses this)
+  'a[href*="/profile/"]' // Link to profile page
 ];
 
 /**

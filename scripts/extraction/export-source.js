@@ -2,6 +2,7 @@
 import { getUILanguage, tSync } from '../locales.js';
 import { createUserFriendlyError } from '../utils/error-messages.js';
 import { isChromePdfViewer, isDirectLocalPdf, isPdfTabWithoutContent, resolveLocalPdfTab } from '../utils/pdf.js';
+import { ACTIVE_EDITOR_SELECTOR } from './editable-fields.js';
 
 const SOURCE_CAPTURE_TIMEOUT_MS = 5000;
 
@@ -10,13 +11,21 @@ async function captureErrorWithKey(key) {
 }
 
 /** Runs in the isolated world of the source tab. Keep it independent of module scope. */
-function inspectDocument(measureOnly, useDocumentTitle) {
+function inspectDocument(measureOnly, useDocumentTitle, editorSelector) {
   const url = window.location.href;
   const sourceContentType = document.contentType;
   let title = document.title.trim();
   if (sourceContentType === 'application/pdf') return { url, title, sourceContentType, html: '' };
 
-  const heading = useDocumentTitle && title ? null : document.querySelector('h1');
+  let root = document.documentElement;
+  if (document.querySelector(editorSelector)) {
+    // Import into an inert document to avoid activating media or custom elements.
+    const inert = document.createElement('template').content.ownerDocument;
+    root = inert.importNode(root, true);
+    if (root.matches(editorSelector)) root.replaceChildren();
+    else for (const field of root.querySelectorAll(editorSelector)) field.replaceChildren();
+  }
+  const heading = useDocumentTitle && title ? null : root.querySelector('h1');
   if (heading) {
     const copy = /** @type {Element} */ (heading.cloneNode(true));
     copy.querySelectorAll('.mw-editsection, [class*="edit-section"], [class*="editsection"]').forEach(element => element.remove());
@@ -24,7 +33,7 @@ function inspectDocument(measureOnly, useDocumentTitle) {
     if (headingTitle && !/^\d+$/.test(headingTitle)) title = headingTitle;
   }
 
-  const html = document.documentElement?.outerHTML ?? '';
+  const html = root.outerHTML;
   return measureOnly
     ? { url, title, sourceContentType, sourceHtmlLength: html.length }
     : { url, title, sourceContentType, html };
@@ -62,7 +71,7 @@ export async function captureExportSource(tab, mode, preferDocumentTitle = false
     const [injection] = await Promise.race([chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: inspectDocument,
-      args: [measureOnly, preferDocumentTitle || mode === 'extract']
+      args: [measureOnly, preferDocumentTitle || mode === 'extract', ACTIVE_EDITOR_SELECTOR]
     }), deadline]);
     result = injection?.result;
   } catch (error) {

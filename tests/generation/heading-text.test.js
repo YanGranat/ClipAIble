@@ -19,7 +19,8 @@ it('keeps authored heading text in Markdown and FB2', async () => {
   const markdown = await generateMarkdown(input);
   expect(markdown.match(/T220 sensor response/g) || []).toHaveLength(2);
   expect(markdown.match(/\bT031\b/g) || []).toHaveLength(2);
-  expect(markdown).toContain('<a id="calibration"></a>');
+  expect(markdown).toContain('\n## T220 sensor response\n');
+  expect(markdown).not.toContain('<a id=');
 
   const fb2 = await generateFb2(input);
   const xml = await fb2.text();

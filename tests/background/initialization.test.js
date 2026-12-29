@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initInitialization, createInitializationGate } from '../../scripts/background/initialization.js';
 import { initPortListener } from '../../scripts/background/port-listener.js';
+import { createNotification } from '../../scripts/background/notifications.js';
+import { UI_LOCALES } from '../../scripts/locales.js';
+
+vi.mock('../../scripts/background/notifications.js', () => ({ createNotification: vi.fn(async () => {}) }));
 
 let deps;
 let storage;
@@ -45,17 +49,21 @@ describe('background initialization lifecycle', () => {
   it('clears interrupted job flags while preserving completed text', async () => {
     storage.get.mockResolvedValue({
       summary_text: 'Summary', key_theses_text: 'Theses',
-      summary_generating: true, key_theses_generating: true
+      summary_generating: true, key_theses_generating: false
     });
     const ready = initInitialization(deps)();
     await vi.advanceTimersByTimeAsync(0);
     await ready;
     expect(storage.remove).not.toHaveBeenCalled();
-    expect(storage.set).toHaveBeenCalledWith({
+    // Only the task that was really running reports an interruption.
+    expect(storage.set).toHaveBeenCalledExactlyOnceWith({
       summary_generating: false, summary_generating_start_time: null,
       key_theses_generating: false, key_theses_generating_start_time: null,
-      key_theses_cancel_requested: false
+      key_theses_cancel_requested: false,
+      summary_error: UI_LOCALES.en.statusProcessingInterrupted,
+      summary_error_translation: { key: 'statusProcessingInterrupted', params: {} }
     });
+    expect(createNotification).toHaveBeenCalledExactlyOnceWith(UI_LOCALES.en.statusProcessingInterrupted);
   });
 
   it('delegates persisted processing recovery to its state owner', async () => {

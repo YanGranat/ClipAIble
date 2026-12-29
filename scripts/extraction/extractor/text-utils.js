@@ -34,13 +34,19 @@ export function stripObjMarkers(text) {
  */
 export function cleanLatexFormula(latex) {
   if (!latex) return '';
-  return latex
-    // Remove {\\displaystyle ...} wrapper
-    .replace(/^\{\\displaystyle\s*(.+?)\}$/s, '$1')
-    .replace(/\\displaystyle\s*/g, '')
-    // Clean up extra braces
-    .replace(/^\{(.+)\}$/, '$1')
-    .trim();
+  // Only a pair that encloses the whole formula is a wrapper: {a}={b} opens and closes two groups.
+  const unwrap = value => {
+    if (!value.startsWith('{')) return value;
+    let depth = 0;
+    for (let index = 0; index < value.length; index++) {
+      if (value[index] === '\\') { index++; continue; }
+      if (value[index] === '{') depth++;
+      else if (value[index] === '}' && --depth === 0) return index === value.length - 1 ? value.slice(1, -1).trim() : value;
+    }
+    return value;
+  };
+  // Remove {\\displaystyle ...} wrapper and extra braces
+  return unwrap(unwrap(latex.trim()).replace(/\\displaystyle(?![a-zA-Z])\s*/g, '').trim());
 }
 
 /**

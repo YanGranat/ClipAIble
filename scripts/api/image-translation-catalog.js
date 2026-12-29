@@ -14,6 +14,7 @@ export const OPENAI_IMAGE_DETECTION_MODEL = 'gpt-6-luna-none';
 export const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-nano-banana-2.1';
 export const OPENROUTER_IMAGE_DETECTION_MODEL = 'google/gemini-3.1-flash-lite';
 export const OPENROUTER_IMAGE_MODELS = Object.freeze({
+  'google/gemini-nano-banana-3': 'Google: Nano Banana 3',
   [DEFAULT_OPENROUTER_IMAGE_MODEL]: 'Google: Nano Banana 2.1',
   'google/gemini-3.1-flash-lite-image': 'Google: Nano Banana 2 Lite',
   'google/gemini-3-pro-image': 'Google: Nano Banana Pro',

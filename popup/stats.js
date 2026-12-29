@@ -265,6 +265,7 @@ export function initStats(deps) {
     const panel = document.getElementById(ELEMENT_IDS.STATS_PANEL);
     panel?.setAttribute('aria-busy', 'true');
     const read = async (action, display, id, selector, loaded) => {
+      let unreadable = false;
       try {
         const response = await chrome.runtime.sendMessage({ action });
         if (revision !== loadRevision) return;
@@ -272,13 +273,14 @@ export function initStats(deps) {
           await display(response.stats);
           return;
         }
+        unreadable = Boolean(response?.error);
       } catch (error) {
         logError('Failed to load stats', { action, error });
       }
       const language = await getUILanguage();
       if (revision !== loadRevision || loaded()) return;
       const container = document.getElementById(id);
-      if (container) showListMessage(container, selector, 'errorUnknown', language);
+      if (container) showListMessage(container, selector, unreadable && action === 'getStats' ? 'statisticsUnreadable' : 'errorUnknown', language);
     };
     try {
       await Promise.all([

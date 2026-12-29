@@ -94,16 +94,13 @@ export async function migrateApiKeys() {
 
 /**
  * Initialize default settings on first run
- * Ensures use_selector_cache and enable_selector_caching are set to true by default
  * Also cleans up deprecated transcription settings
  */
 export async function initializeDefaultSettings() {
   try {
     await chrome.storage.local.remove(['lastSubtitles', 'pendingSubtitles']);
     const result = await chrome.storage.local.get([
-      'use_selector_cache',
       'audio_provider', 'audio_voice', 'audio_voice_map',
-      'enable_selector_caching',
       'transcribe_if_no_subtitles',
       'cobalt_api_url',
       'transcription_settings_cleaned'
@@ -112,17 +109,6 @@ export async function initializeDefaultSettings() {
     const voiceMigration = planPiperVoiceMigration(result);
     if (voiceMigration) await chrome.storage.local.set(voiceMigration);
 
-    // If use_selector_cache is undefined or null, set it to true (default: enabled)
-    // Only set if it's truly undefined/null, not if it's explicitly false
-    if (result.use_selector_cache === undefined || result.use_selector_cache === null) {
-      await chrome.storage.local.set({ use_selector_cache: true });
-    }
-    
-    // If enable_selector_caching is undefined or null, set it to true (default: enabled)
-    if (result.enable_selector_caching === undefined || result.enable_selector_caching === null) {
-      await chrome.storage.local.set({ enable_selector_caching: true });
-    }
-    
     // Clean up deprecated transcription settings (one-time cleanup)
     if (!result.transcription_settings_cleaned) {
       const keysToRemove = [];

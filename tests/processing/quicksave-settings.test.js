@@ -13,7 +13,7 @@ it('reads custom-model ownership before migrating a context-menu selection', () 
 
 it.each([
   ['openai', 'gpt-5.2-high', 'gpt-6.2-sol-high'],
-  ['claude', 'claude-sonnet-4-5', 'claude-sonnet-5-5'],
+  ['claude', 'claude-sonnet-4-5', 'claude-sonnet-5-6'],
   ['gemini', 'gemini-3-pro-preview', 'gemini-4-carbon'],
   ['grok', 'grok-4', 'grok-4.7'],
   ['grok', 'grok-4.3', 'grok-4.7'],
@@ -22,9 +22,9 @@ it.each([
   ['deepseek', 'deepseek-chat', 'deepseek-flash'],
   ['deepseek', 'deepseek-flash-no-thinking', 'deepseek-flash'],
   ['deepseek', 'deepseek-v4-pro', 'deepseek-flash'],
-  ['openrouter', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017'],
-  ['openrouter', 'deepseek/deepseek-v4.1-flash-no-thinking', 'deepseek/deepseek-v4.1-flash-1017'],
-  ['openrouter', 'deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4.1-flash-1017']
+  ['openrouter', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1214'],
+  ['openrouter', 'deepseek/deepseek-v4.1-flash-no-thinking', 'deepseek/deepseek-v4.1-flash-1214'],
+  ['openrouter', 'deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4.1-flash-1214']
 ])('refreshes the saved %s built-in even before the popup opens', async (provider, previous, current) => {
   const settings = { api_provider: provider, model_by_provider: { [provider]: previous }, extraction_mode: 'automatic' };
   expect(determineProviderAndModel(settings)).toEqual({ provider, model: current });
@@ -39,11 +39,11 @@ it('retains a custom ID that happens to equal a replaced built-in', async () => 
 
 it('restores the provider of a historical global selection and uses its matching key', async () => {
   const settings = { openai_model: 'claude-sonnet-4-5', claude_api_key: 'synthetic-claude-key', openai_api_key: 'synthetic-other-key', extraction_mode: 'automatic' };
-  await expect(prepare(settings)).resolves.toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-5', apiKey: 'synthetic-claude-key' });
+  await expect(prepare(settings)).resolves.toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-6', apiKey: 'synthetic-claude-key' });
 });
 
 it('uses the selected provider default when it has no saved model', () => {
-  expect(determineProviderAndModel({ api_provider: 'gemini' })).toEqual({ provider: 'gemini', model: 'gemini-4-hydrogen' });
+  expect(determineProviderAndModel({ api_provider: 'gemini' })).toEqual({ provider: 'gemini', model: 'gemini-helium' });
 });
 
 it.each(['pdf', 'epub', 'fb2', 'markdown', 'audio'])('allows automatic %s quick save without an AI key', async format => {
@@ -60,11 +60,13 @@ it('starts automatic audio in Piper without a key before the first popup opens',
   });
 });
 
-it('migrates the saved English Piper voice on quick save and honors later manual choices', async () => {
-  const settings = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_GB-alan-medium' } } };
+it('honors manual Piper voices before and after migration on quick save', async () => {
+  const settings = { audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_US-lessac-medium' } } };
   await expect(prepare(settings, 'audio')).resolves.toMatchObject({ audioVoice: 'auto' });
   settings.audio_voice_map.version = 2;
-  await expect(prepare(settings, 'audio')).resolves.toMatchObject({ audioVoice: 'en_GB-alan-medium' });
+  await expect(prepare(settings, 'audio')).resolves.toMatchObject({ audioVoice: 'en_US-lessac-medium' });
+  await expect(prepare({ audio_provider: 'offline', audio_voice_map: { current: { offline: 'en_GB-alan-medium' } } }, 'audio'))
+    .resolves.toMatchObject({ audioVoice: 'en_GB-alan-medium' });
   await expect(prepare({ audio_provider: 'offline', audio_voice: 'marin' }, 'audio')).resolves.toMatchObject({ audioProvider: 'offline', audioVoice: 'auto' });
 });
 

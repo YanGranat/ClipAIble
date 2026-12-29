@@ -3,6 +3,30 @@
 
 // @ts-check
 
+import { isMaskedKey, saveApiKeySettings } from '../../scripts/utils/encryption.js';
+
+/** A stored key is replaced or cleared as a whole, because its mask cannot be edited by characters. */
+export function selectMaskOnEdit(input) {
+  const selectMask = () => { if (isMaskedKey(input.value)) input.select(); };
+  input.addEventListener('paste', selectMask);
+  input.addEventListener('beforeinput', event => {
+    if (/^(?:insert|delete)/.test(event.inputType || '')) selectMask();
+  });
+  input.addEventListener('input', () => { input.dataset.edited = 'true'; });
+}
+
+/** Remove a stored key when the user emptied its field. An untouched field can still be loading. */
+export async function removeClearedApiKey(input, storageKey, ownsSave) {
+  if (!input.dataset.edited || !(await chrome.storage.local.get([storageKey]))[storageKey]) return false;
+  if (!ownsSave() || input.value.trim()) return false;
+  await saveApiKeySettings({}, [storageKey]);
+  if (ownsSave() && !input.value.trim()) {
+    delete input.dataset.edited;
+    delete input.dataset.encrypted;
+  }
+  return true;
+}
+
 /**
  * @param {HTMLInputElement} input
  * @param {HTMLElement | null | undefined} toggleButton
@@ -27,13 +51,7 @@ export function setApiKeyVisibility(input, toggleButton, visible) {
 export function setupApiKeyToggle(toggleButton, input, decryptApiKey, maskApiKey, logError, showToast = null, t = null, providerSelect = null) {
   if (!toggleButton || !input) return;
   let revision = 0;
-  const selectStoredMask = () => {
-    if (input.dataset.encrypted && /^(?:\*{4}|••••)/.test(input.value)) input.select();
-  };
-  input.addEventListener('paste', selectStoredMask);
-  input.addEventListener('beforeinput', event => {
-    if (event.inputType?.startsWith('insert')) selectStoredMask();
-  });
+  selectMaskOnEdit(input);
   providerSelect?.addEventListener('change', () => { revision++; });
   input.addEventListener('input', () => {
     revision++;

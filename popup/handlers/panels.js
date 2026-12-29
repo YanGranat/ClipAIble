@@ -4,6 +4,8 @@ import { formatMessage } from '../../scripts/locales.js';
 import { mutateStatistics } from '../stats.js';
 import { activateModalDialog } from '../utils/dom-helpers.js';
 
+const IMPORT_RESULT_KEY = 'importResult';
+
 /** @returns {Promise<{includeStats: boolean, includeCache: boolean, overwriteExisting: boolean, dataMode: 'add' | 'replace'}|null>} */
 function reviewSettingsTransfer(mode, origin, language, onAbort, available = { statistics: true, cache: true }) {
   const modal = document.getElementById('settingsTransferModal');
@@ -119,6 +121,19 @@ export function setupPanelHandlers(deps) {
     deferAsyncWork,
     settingsModule
   } = deps;
+
+  async function showImportResult(parts, level) {
+    const uiLang = await getUILanguage();
+    showToast(parts.map(part => part.key ? formatMessage(part.key, uiLang, part.params) : part.text).join(''), level, { parts });
+  }
+  try {
+    const pendingResult = globalThis.sessionStorage?.getItem(IMPORT_RESULT_KEY);
+    if (pendingResult) {
+      sessionStorage.removeItem(IMPORT_RESULT_KEY);
+      const { parts, level } = JSON.parse(pendingResult);
+      if (Array.isArray(parts)) void showImportResult(parts, level);
+    }
+  } catch (error) { logWarn('Could not restore the import result', error); }
 
   let transferOwner = null;
   function releaseTransfer(owner, fileInput) {
@@ -332,41 +347,22 @@ export function setupPanelHandlers(deps) {
         }
         
         const result = response.result;
-        const uiLang = await getUILanguage();
-        const locale = UI_LOCALES[uiLang] || UI_LOCALES.en;
-        
-        /** @type {Array<import('../../scripts/types.js').LocalizedMessage>} */
+        /** @type {Array<{key?: string, params?: Record<string, unknown>, text?: string}>} */
         const parts = [{ key: 'importSettingsCount', params: { count: result.settingsImported } }];
         if (result.settingsSkipped > 0) {
           parts.push({ key: 'importSettingsSkipped', params: { count: result.settingsSkipped } });
         }
         if (result.statsImported) parts.push({ key: 'importWithStatistics' });
         if (result.cacheImported) parts.push({ key: 'importWithCache' });
-        const render = values => values.map(part => part.key ? formatMessage(part.key, uiLang, part.params) : part.text).join('');
-        const message = render(parts);
-        
-        if (result.warnings && result.warnings.length > 0) {
-          const warningsText = result.warnings.join('; ');
-          logWarn('Import warnings', { warnings: result.warnings });
-          const warningsMsg = locale.importWarnings.replace('{warnings}', warningsText);
-          const warnings = result.warningTranslations?.length === result.warnings.length
-            ? result.warningTranslations.flatMap((part, index) => index ? [{ text: '; ' }, part] : [part])
-            : [{ text: warningsText }];
-          const warningParts = [...parts, { text: '. ' }, ...warnings];
-          showToast(render(warningParts), 'warning', { parts: warningParts });
-        } else {
-          showToast(message, 'success', { parts });
-        }
-        
-        if (result.errors && result.errors.length > 0) {
-          const errorsText = result.errors.join('; ');
-          logError('Import errors', { errors: result.errors });
-          const errorMsg = locale.importCompletedWithErrors.replace('{errors}', errorsText);
-          const errorParts = result.errorTranslations?.length === result.errors.length
-            ? result.errorTranslations.flatMap((part, index) => index ? [{ text: '; ' }, part] : [part])
-            : [{ key: 'importCompletedWithErrors', params: { errors: errorsText } }];
-          showToast(render(errorParts), 'error', { parts: errorParts });
-        }
+        const notices = (messages = [], translations = []) =>
+          translations.length === messages.length ? translations : messages.map(text => ({ text }));
+        const errors = notices(result.errors, result.errorTranslations);
+        const warnings = notices(result.warnings, result.warningTranslations);
+        [...errors, ...warnings].forEach((notice, index) => parts.push({ text: index ? '; ' : '. ' }, notice));
+        if (errors.length) logError('Import errors', { errors: result.errors });
+        if (warnings.length) logWarn('Import warnings', { warnings: result.warnings });
+        const level = errors.length ? 'error' : warnings.length ? 'warning' : 'success';
+        await showImportResult(parts, level);
         
         if (settingsModule && settingsModule.loadSettings) {
           await settingsModule.loadSettings();
@@ -381,6 +377,9 @@ export function setupPanelHandlers(deps) {
         
         if (result.settingsImported > 0) {
           setTimeout(() => {
+            // The reload applies the theme and language, so unread notices continue after it.
+            try { sessionStorage.setItem(IMPORT_RESULT_KEY, JSON.stringify({ parts, level })); }
+            catch (error) { logWarn('Could not keep the import result across reload', error); }
             window.location.reload();
           }, 1000);
         }

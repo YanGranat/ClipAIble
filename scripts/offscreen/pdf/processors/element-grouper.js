@@ -1,5 +1,6 @@
-import { joinPdfText } from '../utils/text-join.js';
 // @ts-check
+import { readAlignedCells } from '../analyzers/row-pieces.js';
+import { joinPdfText } from '../utils/text-join.js';
 // Element grouper - groups lines into elements (paragraphs, headings, lists)
 // Strategy: First group lines into blocks by gaps, then classify grouped blocks
 
@@ -91,9 +92,10 @@ function prepareGapAnalysis(lines, metrics) {
 /**
  * Convert text blocks to grouped blocks format
  * @param {Array} blocks - Text blocks from analyzeTextBlocks
+ * @param {Set<string>} [vocabulary] - Words the document prints away from line edges
  * @returns {Array} Grouped blocks
  */
-function convertTextBlocksToGroupedBlocks(blocks) {
+function convertTextBlocksToGroupedBlocks(blocks, vocabulary) {
   return blocks.map((textBlock) => {
     let blockLines = textBlock.lines || [];
     blockLines = [...blockLines].sort((a, b) => {
@@ -105,7 +107,7 @@ function convertTextBlocksToGroupedBlocks(blocks) {
     const combinedText = blockLines.reduce((acc, l) => {
       const trimmed = (l.text || '').trim();
       if (trimmed) {
-        acc = joinPdfText(acc, trimmed);
+        acc = joinPdfText(acc, trimmed, vocabulary);
       }
       return acc;
     }, '');
@@ -205,9 +207,15 @@ function createElementFromBlock(block, elementType, classificationResults, eleme
     log(`[PDF v3] groupLinesIntoElements: Creating table element - text="${truncateText(block.combinedText, 50)}", lineCount=${block.lines?.length || 0}`);
     
     // Extract table structure
-    const tableStructure = extractTableStructure(block, { metrics });
+    const ink = text => text.replace(/\s+/gu, '');
+    const detected = extractTableStructure(block, { metrics });
+    const brokenSentence = detected?.rows.some(row => row.slice(1).some(cell => /^\s*[,;:]/.test(cell)));
+    const complete = detected && !brokenSentence && ink(detected.rows.flat().join('')) === ink(block.combinedText);
+    const tableStructure = complete ? detected : readAlignedCells(block.lines, metrics.baseFontSize || DEFAULT_METRICS.BASE_FONT_SIZE);
     
-    if (!tableStructure) {
+    // One wide space in a run of code or prose is not a second column.
+    const paired = tableStructure?.rows?.filter(row => row.filter(cell => String(cell?.text ?? cell ?? '').trim()).length > 1).length || 0;
+    if (!tableStructure || paired * 4 < tableStructure.rows.length) {
       // Fallback to paragraph if table extraction failed
       logWarn(`[PDF v3] groupLinesIntoElements: Table extraction failed, falling back to paragraph - text="${truncateText(block.combinedText, 50)}"`);
       return {
@@ -274,7 +282,7 @@ export function groupLinesIntoElements(lines, metrics) {
     const blocksToProcess = splitListHeadings(textBlockAnalysis.blocks);
     log(`[PDF v3] groupLinesIntoElements: After splitListHeadings - inputBlocks=${textBlockAnalysis.blocks.length}, outputBlocks=${blocksToProcess.length}`);
     
-    groupedBlocks = convertTextBlocksToGroupedBlocks(blocksToProcess);
+    groupedBlocks = convertTextBlocksToGroupedBlocks(blocksToProcess, metrics.vocabulary);
     log(`[PDF v3] groupLinesIntoElements: Converted ${textBlockAnalysis.blocks.length} text blocks to ${groupedBlocks.length} grouped blocks`);
     
     // Validation: Check block sizes and count

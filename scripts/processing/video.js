@@ -11,8 +11,9 @@ import { normalizeError } from '../utils/error-handler.js';
 import { getUserFriendlyErrorDescriptor } from '../utils/error-messages.js';
 import { extractYouTubeSubtitles, extractVimeoSubtitles } from '../extraction/video-subtitles.js';
 import { processSubtitlesWithAI } from '../extraction/video-processor.js';
-import { detectSourceLanguage, detectContentLanguage } from '../translation/detection.js';
+import { detectContentLanguage, detectLocalContentLanguage } from '../translation/detection.js';
 import { checkVideoSource } from '../utils/video.js';
+import { getDocumentLanguageTag } from '../utils/config.js';
 
 /**
  * Process video page (YouTube/Vimeo) - extract subtitles, process with AI
@@ -159,20 +160,14 @@ export async function processVideoPage(data, videoInfo) {
   
   updateState({ progress: 40 });
   
-  // Detect language from subtitles content
-  let detectedLanguage = 'unknown';
+  // The chosen caption track names its language. Otherwise read a sample long enough to classify.
+  const trackLanguage = getDocumentLanguageTag(metadata.language);
+  let detectedLanguage = trackLanguage === 'und' ? 'unknown' : trackLanguage;
   try {
-    // Extract text from first few subtitles for language detection
-    const textSample = subtitles.slice(0, 10).map(s => s.text).join(' ');
-    if (textSample.trim()) {
-      detectedLanguage = detectSourceLanguage([{ type: 'text', text: textSample }]);
-      log('🌍 Video language detected', { 
-        detectedLanguage,
-        method: 'subtitle analysis',
-        sampleLength: textSample.length
-      });
-    }
+    if (detectedLanguage === 'unknown') detectedLanguage = await detectLocalContentLanguage(subtitles, requestOptions);
+    log('Video language resolved', { detectedLanguage, trackLanguage });
   } catch (error) {
+    requestOptions.signal?.throwIfAborted();
     logWarn('Could not detect the language of the subtitles', error);
   }
 

@@ -154,6 +154,7 @@ export async function textToSpeech(text, apiKey, options = {}) {
         return fetchResponse;
       },
       {
+        ...CONFIG.SPEECH_RETRY,
         signal: options.signal,
         checkCancelled: () => checkCancellation('Qwen TTS retry', options.processingRunId),
         onRetry: (attempt, delay) => {

@@ -14,7 +14,7 @@ import {
   getAudioSpeedFromSettings
 } from '../utils/storage/settings-helpers.js';
 import { CONFIG, STYLE_PRESETS } from '../utils/config.js';
-import { DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, resolveGoogleTtsModel, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { DEFAULT_ELEVENLABS_TTS_FORMAT, DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, resolveGoogleTtsModel, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
 import { readAudioProvider } from '../utils/storage/audio-preferences.js';
 import { DEFAULT_IMAGE_TRANSLATION_PROVIDER, isImageTranslationEnabled, readGeminiImageModel, readOpenRouterImageModel } from '../api/image-translation-catalog.js';
 import { requiresTextModel, supportsCustomNarration, supportsDocumentAbstract } from './export-requirements.js';
@@ -150,7 +150,7 @@ export async function prepareQuickSaveData(settings, outputFormat, tabId, html, 
     audioSpeed,
     audioFormat: CONFIG.DEFAULT_AUDIO_FORMAT,
     elevenlabsModel: settings.elevenlabs_model || DEFAULT_ELEVENLABS_TTS_MODEL,
-    elevenlabsFormat: settings.elevenlabs_format || 'mp3_44100_192',
+    elevenlabsFormat: settings.elevenlabs_format || DEFAULT_ELEVENLABS_TTS_FORMAT,
     elevenlabsStability: settings.elevenlabs_stability !== undefined ? settings.elevenlabs_stability : 0.5,
     elevenlabsSimilarity: settings.elevenlabs_similarity !== undefined ? settings.elevenlabs_similarity : 0.75,
     elevenlabsStyle: settings.elevenlabs_style !== undefined ? settings.elevenlabs_style : 0.0,

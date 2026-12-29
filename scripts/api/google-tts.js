@@ -32,6 +32,31 @@ function speechResponseError(message, translationKey = 'errorFailedToParseRespon
   return Object.assign(new Error(message, { cause }), { translationKey });
 }
 
+// The API reports these without a cause. The same text normally succeeds on the next attempt.
+const TRANSIENT_FINISH_REASONS = new Set(['OTHER', 'MALFORMED_RESPONSE']);
+
+/** Read the audio of a complete response. @param {Response} response @returns {Promise<{data: string, mimeType?: string}>} */
+async function readSpeechAudio(response) {
+  let payload;
+  try { payload = await response.json(); }
+  catch { throw speechResponseError('Invalid response from Google Gemini TTS API'); }
+  if (payload?.error) throw speechResponseError('Google Gemini TTS API error', 'errorAudioGenerationFailed');
+  const candidate = payload?.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+  if (finishReason && finishReason !== 'STOP') {
+    logError('Google Gemini TTS did not finish the audio', { finishReason });
+    throw Object.assign(speechResponseError('Incomplete audio from Google Gemini TTS', 'errorTtsIncomplete'),
+      { retryable: TRANSIENT_FINISH_REASONS.has(finishReason) });
+  }
+  const audio = candidate?.content?.parts?.find(part => part?.inlineData?.data)?.inlineData;
+  if (!audio) {
+    logError('No audio in Google Gemini TTS response', { blockReason: payload?.promptFeedback?.blockReason });
+    throw Object.assign(speechResponseError('No audio data in Google Gemini TTS API response', 'errorNoAudioDataReturned'),
+      { retryable: !payload?.promptFeedback?.blockReason });
+  }
+  return audio;
+}
+
 /**
  * Convert text to speech using Google Gemini TTS API
  * @param {string} text - Text to convert (max 24000 characters)
@@ -79,9 +104,9 @@ export async function textToSpeech(text, apiKey, options = {}) {
   const endpointUrl = `${GOOGLE_TTS_CONFIG.API_BASE}/models/${model}:generateContent`;
   logDebug('Google TTS request', { model, voice, textLength: text.length, hasStyle: !!style });
 
-  let response;
+  let speech;
   try {
-    response = await callWithRetry(async ({ signal }) => {
+    speech = await callWithRetry(async ({ signal }) => {
       await checkCancellation('Google TTS request', options.processingRunId);
       const fetchResponse = await fetchBufferedResponse(endpointUrl, {
         signal,
@@ -98,8 +123,9 @@ export async function textToSpeech(text, apiKey, options = {}) {
         }
         throw error;
       }
-      return fetchResponse;
+      return readSpeechAudio(fetchResponse);
     }, {
+      ...CONFIG.SPEECH_RETRY,
       signal: options.signal,
       checkCancelled: () => checkCancellation('Google TTS retry', options.processingRunId),
       onRetry: (attempt, delay) => log(`Google Gemini TTS API retry attempt ${attempt}, waiting ${delay}ms...`)
@@ -108,52 +134,13 @@ export async function textToSpeech(text, apiKey, options = {}) {
     options.signal?.throwIfAborted();
     await checkCancellation('Google TTS response', options.processingRunId);
     if (fetchError.name === 'AbortError') throw await handleTimeoutError('Google Gemini TTS');
-    if (fetchError.status) throw fetchError;
+    if (fetchError.status || fetchError.translationKey) throw fetchError;
     throw await handleNetworkError(fetchError, 'Google Gemini TTS');
-  }
-  
-  // Parse JSON response
-  let responseData;
-  try {
-    responseData = await response.json();
-  } catch {
-    logError('Failed to parse Google Gemini TTS response');
-    throw speechResponseError('Invalid response from Google Gemini TTS API');
-  }
-  
-  // Check for API errors
-  if (responseData?.error) {
-    logError('Google Gemini TTS API error');
-    throw speechResponseError('Google Gemini TTS API error', 'errorAudioGenerationFailed');
-  }
-  
-  // Extract audio data from response
-  // Generative Language API returns candidates[0].content.parts[0].inlineData.data (base64-encoded PCM audio)
-  let base64Data;
-  let audioMimeType;
-  if (responseData?.candidates?.[0]) {
-    const candidate = responseData.candidates[0];
-    if (candidate.finishReason && candidate.finishReason !== 'STOP') {
-      throw speechResponseError('Incomplete audio from Google Gemini TTS');
-    }
-    if (!candidate.content || !candidate.content.parts || !candidate.content.parts[0]) {
-      logError('Invalid candidate structure in Google Gemini TTS response');
-      throw speechResponseError('Invalid response structure from Google Gemini TTS API');
-    }
-    const part = candidate.content.parts[0];
-    if (!part.inlineData || !part.inlineData.data) {
-      logError('No inlineData in Google Gemini TTS response');
-      throw speechResponseError('No audio data in Google Gemini TTS API response', 'errorNoAudioDataReturned');
-    }
-    base64Data = part.inlineData.data;
-    audioMimeType = part.inlineData.mimeType;
-  } else {
-    logError('No candidates in Google Gemini TTS response');
-    throw speechResponseError('No audio data received from Google Gemini TTS API', 'errorNoAudioDataReturned');
   }
   
   // Decode base64 to ArrayBuffer
   // Google returns WAV by default and can return raw PCM.
+  const { data: base64Data, mimeType: audioMimeType } = speech;
   let pcmData;
   try {
     const binaryString = atob(base64Data);

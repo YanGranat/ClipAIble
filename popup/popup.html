@@ -147,6 +147,7 @@
           <button id="summaryToggle" class="summary-toggle" aria-expanded="false" aria-controls="summaryContent">
             <svg class="summary-toggle-icon" aria-hidden="true"><use href="#result-chevron"></use></svg>
             <span data-i18n="summary">Summary</span>
+            <span class="result-source"></span>
           </button>
           <div class="summary-actions">
             <button id="summaryCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="#result-copy"></use></svg></button>
@@ -166,6 +167,7 @@
           <button id="keyThesesToggle" class="summary-toggle" aria-expanded="false" aria-controls="keyThesesContent">
             <svg class="summary-toggle-icon" aria-hidden="true"><use href="#result-chevron"></use></svg>
             <span data-i18n="keyTheses">Key claims</span>
+            <span class="result-source"></span>
           </button>
           <div class="summary-actions">
             <button id="keyThesesCopyBtn" class="btn-icon btn-icon-small" data-i18n-title="copy" data-i18n-aria-label="copy" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="#result-copy"></use></svg></button>
@@ -338,8 +340,8 @@
             <input 
               type="password" 
               id="elevenlabsApiKey" 
-              data-i18n-placeholder="enterElevenlabsApiKey"
-              placeholder="Enter ElevenLabs API key"
+              data-i18n-placeholder="apiKeyPlaceholder"
+              placeholder="API key"
               autocomplete="off"
             >
             <button type="button" id="toggleElevenlabsApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
@@ -356,8 +358,8 @@
             <input 
               type="password" 
               id="qwenApiKey" 
-              data-i18n-placeholder="enterQwenApiKey"
-              placeholder="Enter Qwen API key"
+              data-i18n-placeholder="apiKeyPlaceholder"
+              placeholder="API key"
               autocomplete="off"
             >
             <button type="button" id="toggleQwenApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
@@ -392,8 +394,8 @@
             <input 
               type="password" 
               id="respeecherApiKey" 
-              data-i18n-placeholder="enterRespecherApiKey"
-              placeholder="Enter Respeecher API key"
+              data-i18n-placeholder="apiKeyPlaceholder"
+              placeholder="API key"
               autocomplete="off"
             >
             <button type="button" id="toggleRespeecherApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
@@ -441,8 +443,8 @@
             <input 
               type="password" 
               id="googleTtsApiKey" 
-              data-i18n-placeholder="enterGoogleTtsApiKey"
-              placeholder="Enter Google TTS API key"
+              data-i18n-placeholder="apiKeyPlaceholder"
+              placeholder="API key"
               autocomplete="off"
             >
             <button type="button" id="toggleGoogleTtsApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
@@ -460,8 +462,8 @@
         <div class="setting-item hidden" id="elevenlabsFormatGroup">
           <label for="elevenlabsFormat" data-i18n="audioFormat">Audio Format</label>
           <select id="elevenlabsFormat">
-            <option value="mp3_44100_192" selected>MP3 44.1kHz 192kbps</option>
-            <option value="mp3_44100_128">MP3 44.1kHz 128kbps</option>
+            <option value="mp3_44100_128" selected>MP3 44.1kHz 128kbps</option>
+            <option value="mp3_44100_192">MP3 44.1kHz 192kbps</option>
             <option value="mp3_22050_32">MP3 22.05kHz 32kbps</option>
             <option value="pcm_44100">PCM 44.1kHz</option>
             <option value="pcm_24000">PCM 24kHz</option>
@@ -686,6 +688,8 @@
             <input 
               type="password" 
               id="googleApiKey"
+              data-i18n-placeholder="apiKeyPlaceholder"
+              placeholder="API key"
               autocomplete="off"
             >
             <button id="toggleGoogleApiKey" class="btn-icon" data-i18n-title="toggleApiKeyVisibility" data-i18n-aria-label="toggleApiKeyVisibility" aria-label="Show or hide API key" aria-pressed="false" title="Show or hide API key">
@@ -730,7 +734,7 @@
           <p class="setting-hint" data-i18n="quickStylePresets">Quick style presets for PDF</p>
         </div>
         <div class="setting-item">
-          <label for="fontFamily" data-i18n="pdfFont">PDF Font</label>
+          <label id="fontFamilyLabel" for="fontFamily" data-i18n="pdfFont">PDF Font</label>
           <div class="input-with-reset">
             <div class="custom-select" id="fontFamilyContainer">
               <div class="custom-select-trigger" id="fontFamilyTrigger">
@@ -752,47 +756,47 @@
               </div>
             </div>
             <input type="hidden" id="fontFamily" value="">
-            <button class="btn-reset-inline" data-reset="fontFamily" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="fontFamily" aria-describedby="fontFamilyLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="setting-item">
-          <label for="fontSize" data-i18n="pdfFontSize">PDF Font Size</label>
+          <label id="fontSizeLabel" for="fontSize" data-i18n="pdfFontSize">PDF Font Size</label>
           <div class="input-with-reset">
             <input type="text" id="fontSize" placeholder="31" class="text-input text-input-short" value="31">
             <span class="input-suffix">px</span>
-            <button class="btn-reset-inline" data-reset="fontSize" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="fontSize" aria-describedby="fontSizeLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="setting-item">
-          <label for="bgColor" data-i18n="pdfBackgroundColor">PDF Background Color</label>
+          <label id="bgColorLabel" for="bgColor" data-i18n="pdfBackgroundColor">PDF Background Color</label>
           <div class="color-row">
             <input type="color" id="bgColor" value="#303030" title="Background color picker" data-i18n-title="pdfBackgroundColor" data-i18n-aria-label="pdfBackgroundColor">
             <input type="text" id="bgColorText" value="#303030" maxlength="7" class="color-hex-input" title="Background color hex code" data-i18n-title="pdfBackgroundColor" data-i18n-aria-label="pdfBackgroundColor">
-            <button class="btn-reset-inline" data-reset="bgColor" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="bgColor" aria-describedby="bgColorLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="setting-item">
-          <label for="textColor" data-i18n="pdfTextColor">PDF Text Color</label>
+          <label id="textColorLabel" for="textColor" data-i18n="pdfTextColor">PDF Text Color</label>
           <div class="color-row">
             <input type="color" id="textColor" value="#b9b9b9" title="Text color picker" data-i18n-title="pdfTextColor" data-i18n-aria-label="pdfTextColor">
             <input type="text" id="textColorText" value="#b9b9b9" maxlength="7" class="color-hex-input" title="Text color hex code" data-i18n-title="pdfTextColor" data-i18n-aria-label="pdfTextColor">
-            <button class="btn-reset-inline" data-reset="textColor" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="textColor" aria-describedby="textColorLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="setting-item">
-          <label for="headingColor" data-i18n="pdfHeadingColor">PDF Heading Color</label>
+          <label id="headingColorLabel" for="headingColor" data-i18n="pdfHeadingColor">PDF Heading Color</label>
           <div class="color-row">
             <input type="color" id="headingColor" value="#cfcfcf" title="Heading color picker" data-i18n-title="pdfHeadingColor" data-i18n-aria-label="pdfHeadingColor">
             <input type="text" id="headingColorText" value="#cfcfcf" maxlength="7" class="color-hex-input" title="Heading color hex code" data-i18n-title="pdfHeadingColor" data-i18n-aria-label="pdfHeadingColor">
-            <button class="btn-reset-inline" data-reset="headingColor" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="headingColor" aria-describedby="headingColorLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="setting-item">
-          <label for="linkColor" data-i18n="pdfLinkColor">PDF Link Color</label>
+          <label id="linkColorLabel" for="linkColor" data-i18n="pdfLinkColor">PDF Link Color</label>
           <div class="color-row">
             <input type="color" id="linkColor" value="#6cacff" title="Link color picker" data-i18n-title="pdfLinkColor" data-i18n-aria-label="pdfLinkColor">
             <input type="text" id="linkColorText" value="#6cacff" maxlength="7" class="color-hex-input" title="Link color hex code" data-i18n-title="pdfLinkColor" data-i18n-aria-label="pdfLinkColor">
-            <button class="btn-reset-inline" data-reset="linkColor" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
+            <button class="btn-reset-inline" data-reset="linkColor" aria-describedby="linkColorLabel" data-i18n-title="resetToDefaultTitle" data-i18n-aria-label="resetToDefaultTitle" aria-label="Reset to default" title="Reset to default">↺</button>
           </div>
         </div>
         <div class="settings-divider" id="pdfResetStylesDivider"></div>

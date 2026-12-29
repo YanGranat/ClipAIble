@@ -47,6 +47,8 @@ export const CONFIG = {
   RETRY_DELAYS: [2000, 5000],
   RETRY_MAX_DELAY_MS: 60 * 1000,
   RETRY_TIMEOUT_MS: 10 * 60 * 1000,
+  // A narration makes many paid requests in a row. A short limit window must not end the whole job.
+  SPEECH_RETRY: { maxRetries: 4, delays: [2000, 5000, 15000, 30000] },
   RETRYABLE_STATUS_CODES: [429, 500, 502, 503, 504], // HTTP status codes that trigger retry
   RETRY_NETWORK_ERRORS: true,     // Retry on network errors (timeout, connection failed, etc.)
   

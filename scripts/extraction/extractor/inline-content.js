@@ -6,7 +6,8 @@ import { materializeAnnotationReferences } from './annotations.js';
 
 const MATHML = 'http://www.w3.org/1998/Math/MathML';
 const MATH_TOKENS = ['mi', 'mn', 'mo', 'mtext'];
-const MATH_GROUPS = ['math', 'semantics', 'mrow', 'msup', 'msub'];
+const MATH_GROUPS = ['math', 'semantics', 'mrow', 'mstyle', 'msup', 'msub'];
+const MATH_BOOKKEEPING = /^(?:id|about|typeof|data-mw|data-mjx-[\w-]+)$/;
 const MATH_LAYOUT = ['mfrac', 'msqrt', 'msubsup', 'mspace', 'mtable', 'mtr', 'mtd'];
 
 /** MathML semantics has one presentation branch. Annotations are alternate forms. */
@@ -27,6 +28,8 @@ export function renderSimpleMathMl(math, outputDocument = math.ownerDocument, al
       for (const attribute of Array.from(element.attributes)) {
         if (attribute.name === 'class' || attribute.name.startsWith('data-semantic-') || attribute.name === 'data-speech-node') continue;
         if (tag === 'math' && (attribute.name === 'xmlns' || attribute.name === 'display' && /^(inline|block)$/.test(attribute.value))) continue;
+        if (MATH_BOOKKEEPING.test(attribute.name)) continue;
+        if (tag === 'mstyle' && ['displaystyle', 'scriptlevel'].includes(attribute.name)) continue;
         if (tag === 'mo' && attribute.name === 'stretchy' && /^(true|false)$/.test(attribute.value)) continue;
         if (allowLinearLayout && (
           tag === 'mspace' && ['width', 'height', 'depth'].includes(attribute.name) ||
@@ -73,7 +76,19 @@ export function renderSimpleMathMl(math, outputDocument = math.ownerDocument, al
 /** Use one expression even when its presentation cannot be projected as rich text. */
 function presentationMathText(element) {
   if (element.namespaceURI !== MATHML || ['annotation', 'annotation-xml'].includes(element.localName)) return '';
-  if (element.localName === 'semantics') return presentationChildren(element).map(presentationMathText).join('');
+  const group = text => Array.from(text).length > 1 ? `(${text})` : text;
+  const parts = presentationChildren(element).map(presentationMathText).map(text => text.trim());
+  // Plain letters side by side would turn a fraction or a root into a product.
+  if (element.localName === 'semantics' || element.localName === 'mtr') return parts.join(element.localName === 'mtr' ? ' ' : '');
+  if (element.localName === 'mtable') return parts.join('; ');
+  if (element.localName === 'msqrt') return '√' + group(parts.join(''));
+  if (parts.length === 2) {
+    if (element.localName === 'mfrac') return `${group(parts[0])}/${group(parts[1])}`;
+    if (element.localName === 'mroot') return `${group(parts[1])}√${group(parts[0])}`;
+    if (element.localName === 'msup') return `${parts[0]}^${group(parts[1])}`;
+    if (['msub', 'munder'].includes(element.localName)) return `${parts[0]}_${group(parts[1])}`;
+  }
+  if (parts.length === 3 && ['msubsup', 'munderover'].includes(element.localName)) return `${parts[0]}_${group(parts[1])}^${group(parts[2])}`;
   return Array.from(element.childNodes, child =>
     child.nodeType === 3 ? child.textContent : child.nodeType === 1 ? presentationMathText(child) : '').join('');
 }
@@ -161,6 +176,10 @@ export function processMathElements(container, runtimeInputs = new Map()) {
         latex = annotation.textContent || '';
       }
     }
+    // 4. Wikipedia's native MathML keeps the authored formula in its editing data
+    if (!latex && mathTag?.hasAttribute('data-mw')) {
+      try { latex = String(JSON.parse(mathTag.getAttribute('data-mw') || '').body?.extsrc || ''); } catch { /* The rendered form remains. */ }
+    }
     if (!latex) latex = runtimeInputs.get(mathEl) || '';
     const commonHtml = mathEl.matches(MATHJAX_COMMON_HTML) ? mathEl : mathEl.querySelector(MATHJAX_COMMON_HTML);
     const commonVisual = commonHtml?.querySelector('.mjx-math');
@@ -174,6 +193,11 @@ export function processMathElements(container, runtimeInputs = new Map()) {
         if (!parsed.querySelector('parsererror')) semanticMath = parsed.documentElement;
       }
     }
+    // A display formula stands on its own line. Inside a paragraph it would otherwise join the words around it.
+    if (mathTag === mathEl && mathTag.getAttribute('display') === 'block') {
+      if (mathEl.previousSibling?.textContent?.trim()) mathEl.before(container.ownerDocument.createElement('br'));
+      if (mathEl.nextSibling?.textContent?.trim()) mathEl.after(container.ownerDocument.createElement('br'));
+    }
     const rendered = semanticMath
       ? renderSimpleMathMl(semanticMath, container.ownerDocument, !latex)
       : commonVisual && renderCommonHtmlMath(commonVisual, container.ownerDocument);
@@ -183,12 +207,13 @@ export function processMathElements(container, runtimeInputs = new Map()) {
       wrapper.appendChild(rendered);
       mathEl.replaceWith(wrapper);
     } else if (latex || commonSource) {
-      // Clean and wrap in markdown math delimiters
-      const cleanedLatex = cleanLatexFormula(latex || commonSource);
-      const notation = container.ownerDocument.createElement('span');
-      notation.className = 'math-tex';
-      notation.textContent = `$${cleanedLatex}$`;
-      mathEl.replaceWith(notation);
+      // Mark the source notation, so that no exporter treats its backslashes and underscores as formatting.
+      const formula = container.ownerDocument.createElement('span');
+      formula.className = 'math-tex';
+      formula.textContent = `$${cleanLatexFormula(latex || commonSource)}$`;
+      const joinsBefore = /[\p{L}\p{N}]$/u.test(mathEl.previousSibling?.textContent || '');
+      const joinsAfter = /^[\p{L}\p{N}]/u.test(mathEl.nextSibling?.textContent || '');
+      mathEl.replaceWith(joinsBefore ? ' ' : '', formula, joinsAfter ? ' ' : '');
     } else {
       const presentation = semanticMath?.namespaceURI === MATHML
         ? presentationMathText(semanticMath)
@@ -418,6 +443,13 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
         } catch (_) { el.removeAttribute('href'); }
       }
     }
+  }
+
+  // Wikipedia draws the arrow of a single return link with a style sheet, which leaves an empty link in the text.
+  for (const link of clone.querySelectorAll('.mw-cite-backlink a[href]')) {
+    if (link.textContent?.trim() || link.children.length) continue;
+    link.textContent = '↑';
+    link.setAttribute('role', 'doc-backlink');
   }
 
   // Clean empty elements

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { getSafeHistoryUrl, initStats } from '../../popup/stats.js';
 import { loadStats, recordSave } from '../../scripts/stats/index.js';
-import { getUILanguage } from '../../scripts/locales.js';
+import { getUILanguage, UI_LOCALES } from '../../scripts/locales.js';
 import { handleDeleteHistoryItem } from '../../scripts/message-handlers/stats.js';
 
 vi.mock('../../scripts/locales.js', async importOriginal => ({ ...(await importOriginal()), getUILanguage: vi.fn(async () => 'en') }));
@@ -40,6 +40,13 @@ describe('statistics rendering', () => {
     expect(history.textContent).toContain('<img');
     expect(history.querySelector('a').getAttribute('href')).toBe('#');
     expect(history.querySelector('button').dataset.index).toBe('1');
+  });
+
+  it('explains that unreadable statistics must be cleared', async () => {
+    const sendMessage = vi.fn(async ({ action }) => action === 'getStats' ? { error: 'Failed' } : { stats: { validDomains: 0, domains: [] } });
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    await initStats({ showToast: vi.fn() }).loadAndDisplayStats();
+    expect(document.getElementById('statsHistory').textContent).toBe(UI_LOCALES.en.statisticsUnreadable);
   });
 
   it('localizes a missing title and format without rewriting user content', async () => {

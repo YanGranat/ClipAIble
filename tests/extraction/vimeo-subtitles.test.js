@@ -263,8 +263,20 @@ describe('Vimeo MAIN-world subtitle extraction', () => {
     expect(fetchTrack).not.toHaveBeenCalled();
   });
 
-  it('preserves the original failure when metadata access throws in MAIN world', async () => {
-    Object.defineProperty(dom.window.document, 'title', { get: () => { throw new Error('Metadata unavailable'); } });
-    await expect(extractVimeoSubtitles(7)).rejects.toThrow('Metadata unavailable');
+  it('reports a metadata access failure without exposing page details', async () => {
+    Object.defineProperty(dom.window.document, 'title', { get: () => { throw new Error('Private recording title'); } });
+    await expect(extractVimeoSubtitles(7)).rejects.toThrow(/^Subtitle extraction failed\.$/);
+    expect(dom.window.console.error).not.toHaveBeenCalled();
+    expect(fetchTrack).not.toHaveBeenCalled();
+  });
+
+  it('does not print errors from a failed track before trying available player cues', async () => {
+    fetchTrack.mockRejectedValue(new Error('Private caption URL'));
+    dom.window.player = { textTracks: [{ kind: 'captions', mode: 'showing', cues: [
+      { startTime: 1, endTime: 3, text: 'A visible cue.' }
+    ] }] };
+    expect((await extractVimeoSubtitles(7)).subtitles).toEqual([{ start: 1, duration: 2, text: 'A visible cue.' }]);
+    expect(fetchTrack).toHaveBeenCalledOnce();
+    expect(dom.window.console.error).not.toHaveBeenCalled();
   });
 });

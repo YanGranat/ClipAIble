@@ -3,11 +3,11 @@ import { isValidProcessingRunId, getProcessingPhase } from '../../scripts/state/
 // Processing module
 // Handles PDF saving, cancellation, and content extraction
 
-import { DEFAULT_ELEVENLABS_TTS_MODEL } from '../../scripts/api/tts-catalog.js';
+import { DEFAULT_ELEVENLABS_TTS_FORMAT, DEFAULT_ELEVENLABS_TTS_MODEL } from '../../scripts/api/tts-catalog.js';
 import { t, tSync } from '../../scripts/locales.js';
 import { getUserFriendlyError, getUserFriendlyErrorDescriptor, createUserFriendlyError } from '../../scripts/utils/error-messages.js';
-import { captureExportSource } from '../../scripts/extraction/export-source.js';
-import { getActiveExportTab, getExportPageIssue, getExportSelectionIssue, inspectExportRequirements, readExportCredentials, readExportOptions } from './export-readiness.js';
+import { getExportSelectionIssue } from '../../scripts/processing/export-credentials.js';
+import { getActiveExportTab, getExportPageIssue, readExportCredentials, readExportOptions } from './export-readiness.js';
 import { readOpenRouterSpeechControls } from '../settings/openrouter-speech.js';
 
 /**
@@ -22,7 +22,8 @@ import { readOpenRouterSpeechControls } from '../settings/openrouter-speech.js';
  * @param {import('../../scripts/types.js').UIModule['setStatus']} deps.setStatus - Set status function
  * @param {function(number, boolean?): void} deps.setProgress - Set progress function
  * @param {function(): void} deps.stopTimerDisplay - Stop timer display function
- * @param {function(string, string): Promise<string>} deps.decryptApiKey - Decrypt API key function
+ * @param {Promise<chrome.tabs.Tab|null>} [deps.sourceTab] - Source at popup initialization
+ * @param {Function} [deps.sendRequest] - Worker transport
  * @param {function(string): import('../../scripts/types.js').AIProvider} deps.getProviderFromModel - Get provider from model function
  * @param {function(): void} deps.startStatePolling - Start state polling function
  * @param {() => Promise<import('../../scripts/state/processing-messages.js').ProcessingSnapshot|void>} deps.checkProcessingState - Read the current worker state
@@ -45,7 +46,8 @@ export function initProcessing(deps) {
     setStatus,
     setProgress,
     stopTimerDisplay,
-    decryptApiKey,
+    sourceTab,
+    sendRequest = message => chrome.runtime.sendMessage(message),
     getProviderFromModel,
     startStatePolling,
     checkProcessingState,
@@ -225,7 +227,6 @@ export function initProcessing(deps) {
     const options = readExportOptions(elements, getProviderFromModel);
     const { provider, model, mode, outputFormat, language, generateAbstract, translateImages,
       imageTranslationProvider, geminiImageModel, audioProvider, audioVoice } = options;
-    const inputs = readExportCredentials(elements);
     const settings = /** @type {Record<string, HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement>} */ (elements);
     const documentOptions = {
       ...(mode === 'ocr' ? { ocrLanguage: settings.pdfOcrLanguage?.value } : {}),
@@ -245,9 +246,9 @@ export function initProcessing(deps) {
       audioVoice,
       audioSpeed: parseFloat(settings.audioSpeed?.value ?? '1.0'),
       audioFormat: 'mp3',
-      elevenlabsApiKey: options.elevenlabsApiKey,
+      elevenlabsApiKey: audioProvider === 'elevenlabs' ? options.elevenlabsApiKey : null,
       elevenlabsModel: settings.elevenlabsModel?.value ?? DEFAULT_ELEVENLABS_TTS_MODEL,
-      elevenlabsFormat: settings.elevenlabsFormat?.value ?? 'mp3_44100_192',
+      elevenlabsFormat: settings.elevenlabsFormat?.value || DEFAULT_ELEVENLABS_TTS_FORMAT,
       elevenlabsStability: parseFloat(settings.elevenlabsStability?.value ?? '0.5'),
       elevenlabsSimilarity: parseFloat(settings.elevenlabsSimilarity?.value ?? '0.75'),
       elevenlabsStyle: parseFloat(settings.elevenlabsStyle?.value ?? '0'),
@@ -259,16 +260,15 @@ export function initProcessing(deps) {
       respeecherTemperature: parseFloat(settings.respeecherTemperature?.value ?? '1.0'),
       respeecherRepetitionPenalty: parseFloat(settings.respeecherRepetitionPenalty?.value ?? '1.0'),
       respeecherTopP: parseFloat(settings.respeecherTopP?.value ?? '1.0'),
-      googleTtsApiKey: options.googleTtsApiKey,
-      qwenApiKey: options.qwenApiKey,
+      googleTtsApiKey: audioProvider === 'google' ? options.googleTtsApiKey : null,
+      qwenApiKey: audioProvider === 'qwen' ? options.qwenApiKey : null,
       qwenModel: options.qwenModel,
       qwenWorkspaceId: options.qwenWorkspaceId,
       qwenRegion: options.qwenRegion,
-      respeecherApiKey: options.respeecherApiKey
+      respeecherApiKey: audioProvider === 'respeecher' ? options.respeecherApiKey : null
     } : null;
     const openrouterTtsOptions = outputFormat === 'audio' && audioProvider === 'openrouter'
       ? readOpenRouterSpeechControls(elements, options.openrouterTtsModel, options.openrouterTtsVoice) : undefined;
-    let preparing = false;
     let admitted = false;
     let observingExistingRun = false;
     let failureShown = false;
@@ -285,53 +285,22 @@ export function initProcessing(deps) {
       };
       const selectionIssue = getExportSelectionIssue(options);
       if (selectionIssue) await failIf(selectionIssue);
-      const tab = await getActiveExportTab();
+      const tab = await (sourceTab ?? getActiveExportTab());
       if (!currentProvider()) return;
       const pageIssue = getExportPageIssue(tab);
       if (pageIssue) await failIf(pageIssue);
-      const { issue, apiKey, imageApiKey, openrouterTtsApiKey, audioPreparationPrompt } =
-        await inspectExportRequirements(options, inputs, decryptApiKey, t, tab.url);
-      if (!currentProvider()) return;
-      if (issue) await failIf(issue);
-
-      log('=== handleSavePdf: Tab found (at button click moment) ===', {
-        tabId: tab.id,
-        url: tab.url,
-        status: tab.status,
-        title: tab.title,
-        timestamp: Date.now()
-      });
-      
-      const extractingText = await t('extractingPageContent', undefined);
-      if (!currentProvider()) return;
-      preparing = true;
-      setStatus('processing', extractingText, undefined, { key: 'extractingPageContent' });
-      setProgress(0, false);
-      if (elements.savePdfBtn) {
-        /** @type {HTMLButtonElement} */ (elements.savePdfBtn).disabled = true;
-      }
-
-      // AI snapshots keep their existing settling window. Automatic waits in the live extractor.
-      if (mode === 'selector' || mode === 'extract') await new Promise(resolve => setTimeout(resolve, 500));
-      const source = await captureExportSource(tab, mode);
-
-      if (!currentProvider()) return;
-      const response = await chrome.runtime.sendMessage({
+      const response = await sendRequest({
         action: 'processArticle',
         data: {
-          // Automatic extraction reads the live tab; PDF processing acquires its own file bytes.
-          html: source.html ?? '',
-          ...(source.sourceHtmlLength === undefined ? {} : { sourceHtmlLength: source.sourceHtmlLength }),
-          sourceContentType: source.sourceContentType,
-          url: source.url,
-          title: source.title || tab.title,
-          apiKey,
+          url: tab.url,
+          title: tab.title,
+          html: '',
+          popupInputs: readExportCredentials(elements, options, tab.url),
+          apiKey: '',
           provider,
-          googleApiKey: imageTranslationProvider === 'gemini' ? imageApiKey : '',
           imageTranslationProvider,
           ...(translateImages && imageTranslationProvider === 'gemini' ? { geminiImageModel } : {}),
           ...(translateImages && imageTranslationProvider === 'openrouter' ? { openrouterImageModel: options.openrouterImageModel } : {}),
-          imageApiKey,
           model,
           mode,
           ...documentOptions,
@@ -341,9 +310,7 @@ export function initProcessing(deps) {
           translateImages,
           tabId: tab.id,
           ...audioOptions,
-          ...(audioOptions ? { audioPreparationPrompt } : {}),
           ...(audioOptions && audioProvider === 'openrouter' ? {
-            openrouterTtsApiKey,
             openrouterTtsModel: options.openrouterTtsModel,
             openrouterTtsVoice: options.openrouterTtsVoice,
             openrouterTtsOptions
@@ -351,19 +318,6 @@ export function initProcessing(deps) {
         }
       });
       
-      log('=== handleSavePdf: processArticle response received ===', {
-        hasResponse: !!response,
-        responseType: typeof response,
-        responseIsNull: response === null,
-        responseIsUndefined: response === undefined,
-        responseKeys: response && typeof response === 'object' ? Object.keys(response) : [],
-        hasError: !!response?.error,
-        error: response?.error,
-        errorType: typeof response?.error,
-        started: response?.started,
-        timestamp: Date.now()
-      });
-
       if (response?.started === false && response.busy === true && isValidProcessingRunId(response.activeRunId)) {
         if (attempt !== latestSaveAttempt) return;
         // The new request was not admitted. Follow the worker's current run, not this reply's snapshot.
@@ -381,12 +335,6 @@ export function initProcessing(deps) {
         if (response.translationKey) {
           throw Object.assign(new Error(response.error), { translationKey: response.translationKey, translationParams: response.translationParams || {} });
         }
-        // Only treat as error if error is a non-empty string
-        logError('=== handleSavePdf: Response contains error ===', {
-          error: response.error,
-          timestamp: Date.now()
-        });
-        
         // Try to determine error type from response error message
         const errorType = await determineErrorType(new Error(response.error), {
           responseError: true
@@ -432,20 +380,11 @@ export function initProcessing(deps) {
     } catch (error) {
       if (attempt !== latestSaveAttempt || (elements.apiProviderSelect && elements.apiProviderSelect.value !== provider)) return;
       if (observingExistingRun || admitted) {
-        logWarn('Failed to read an active processing operation', { error: error?.message });
+        logWarn('Failed to read an active processing operation');
         return;
       }
-      const errMsg = error?.message ?? String(error);
-      const errStack = error?.stack ?? '';
-      const errName = error?.name ?? 'Error';
-      logError('=== handleSavePdf: EXCEPTION CAUGHT ===', {
-        error: errMsg,
-        errorStack: errStack,
-        errorName: errName,
-        timestamp: Date.now()
-      });
-      logError(`handleSavePdf error: ${errName} - ${errMsg}`, { stack: errStack });
-      
+      logError('Failed to start saving the document');
+
       // Determine error type and get user-friendly message
       try {
         const errorType = await determineErrorType(error, {
@@ -476,7 +415,7 @@ export function initProcessing(deps) {
       if (attempt === latestSaveAttempt && !admitted) finishPreparation?.(failureShown);
       if (!admitted && !observingExistingRun && attempt === latestSaveAttempt) {
         if (elements.savePdfBtn) /** @type {HTMLButtonElement} */ (elements.savePdfBtn).disabled = false;
-        if (preparing && !failureShown && !finishPreparation) {
+        if (!failureShown && !finishPreparation) {
           const readyText = await t('ready');
           if (attempt === latestSaveAttempt) {
             setStatus('ready', readyText, undefined, { key: 'ready' });

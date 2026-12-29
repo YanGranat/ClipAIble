@@ -65,6 +65,16 @@ describe('Quick Save admission', () => {
     expect(mocks.error).not.toHaveBeenCalled();
     expect(mocks.notice).not.toHaveBeenCalled();
   });
+  it('tells the user why a save chosen during another export did nothing', async () => {
+    mocks.state.isProcessing = true;
+    const start = vi.fn();
+    await handleQuickSave('markdown', start, 8);
+    expect(start).not.toHaveBeenCalled();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ translationKey: 'errorProcessingNotStarted' }), expect.any(Function)
+    );
+  });
   it('reports an admission that lost to another task', async () => {
     await handleQuickSave('markdown', vi.fn(async () => false), 8);
     expect(mocks.error).toHaveBeenCalledWith(expect.objectContaining({ translationKey: 'errorProcessingNotStarted' }), expect.any(Function));

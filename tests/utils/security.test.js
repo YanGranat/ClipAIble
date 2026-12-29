@@ -160,7 +160,7 @@ describe('security', () => {
         url: 'https://api.example.com?api_key=secret123&other=value'
       };
       const sanitized = sanitizeErrorForLogging(error);
-      expect(sanitized.url).toContain('api_key=***');
+      expect(sanitized.url).toBe('[URL]');
       expect(sanitized.url).not.toContain('secret123');
     });
 
@@ -169,7 +169,7 @@ describe('security', () => {
         url: 'https://api.example.com?token=secret123'
       };
       const sanitized = sanitizeErrorForLogging(error);
-      expect(sanitized.url).toContain('token=***');
+      expect(sanitized.url).toBe('[URL]');
     });
 
     it('should limit response string size', () => {

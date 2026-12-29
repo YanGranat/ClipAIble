@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { patchPiperTtsSource } from '../../build-piper.js';
+import { PIPER_MODEL_BASE, PIPER_MODEL_REVISION, verifyPiperFile } from '../../src/piper-model-files.js';
 
 const voice = 'en_US-hfc_female-medium';
 const modelFile = `${voice}.onnx`, configFile = `${modelFile}.json`;
@@ -41,12 +42,32 @@ function runtime(options = {}) {
   const fetch = vi.fn(options.fetch || (async url => new Response(url.endsWith('.json') ? JSON.stringify(config) : 'model', { status: 200 })));
   const context = { Blob, Response, ArrayBuffer, Uint8Array, DataView, Float32Array, console, fetch,
     navigator: { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) } },
-    self: { location: { origin: 'chrome-extension://test-extension-id' }, ort: { env: { wasm: {} }, InferenceSession: { create } } } };
+    self: { location: { origin: 'chrome-extension://test-extension-id' }, ort: { env: { wasm: {} }, InferenceSession: { create } }, verifyPiperFile: options.verify ?? (async () => {}) } };
   runInNewContext(bundle, context);
   return { sdk: context.Piper, files, writes, removals, create, fetch };
 }
 
 describe('Piper model cache admission', () => {
+  it('requests one published revision and refuses bytes that differ from it', async () => {
+    const item = runtime({ verify: verifyPiperFile });
+    await expect(item.sdk.download(voice)).rejects.toThrow('does not match the published file');
+    expect(PIPER_MODEL_REVISION).toMatch(/^[0-9a-f]{40}$/);
+    expect(item.fetch.mock.calls.length).toBeGreaterThan(0);
+    for (const [url] of item.fetch.mock.calls) expect(url.startsWith(`${PIPER_MODEL_BASE}/en/en_US/hfc_female/medium/`)).toBe(true);
+    expect(item.create).not.toHaveBeenCalled(); expect(item.files.size).toBe(0);
+    await expect(item.sdk.TtsSession.create({ voiceId: voice })).rejects.toThrow('does not match the published file');
+    expect(item.files.size).toBe(0);
+  });
+  it('knows the published files of every voice in the SDK', async () => {
+    const item = runtime();
+    const paths = Object.values(item.sdk.PATH_MAP);
+    expect(paths.length).toBeGreaterThan(100);
+    // An unknown path and a known path with other bytes fail alike, so distinguish them by digest work.
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    for (const path of paths) await expect(verifyPiperFile(`${PIPER_MODEL_BASE}/${path}.json`, new Blob(['{}']))).rejects.toThrow('does not match');
+    expect(digest).toHaveBeenCalledTimes(paths.length);
+    digest.mockRestore();
+  });
   it('rejects an HTTP error without caching its response or creating a session', async () => {
     const item = runtime({ fetch: async () => new Response('Not a model', { status: 404 }) });
     await expect(item.sdk.download(voice)).rejects.toThrow('HTTP 404');

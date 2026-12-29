@@ -14,7 +14,7 @@ import { log, logError, logDebug } from '../utils/logging.js';
 import { TTSApiKeyManager } from '../utils/api-key-manager.js';
 import { VoiceValidator } from '../utils/voice-validator.js';
 import { CONFIG } from '../utils/config.js';
-import { DEFAULT_AUDIO_PROVIDER, DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
+import { DEFAULT_AUDIO_PROVIDER, DEFAULT_ELEVENLABS_TTS_FORMAT, DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_GOOGLE_TTS_MODEL, DEFAULT_QWEN_TTS_MODEL, getDefaultTtsVoice, resolveOpenRouterTtsSelection } from '../api/tts-catalog.js';
 
 /**
  * @typedef {import('../types.js').GenerationData} GenerationData
@@ -222,7 +222,7 @@ export class DocumentGeneratorFactory {
       language: data.effectiveLanguage || 'auto',
       tabId: data.tabId || null, // For offline TTS
       elevenlabsModel: data.elevenlabsModel || DEFAULT_ELEVENLABS_TTS_MODEL,
-      elevenlabsFormat: data.elevenlabsFormat || 'mp3_44100_192',
+      elevenlabsFormat: data.elevenlabsFormat || DEFAULT_ELEVENLABS_TTS_FORMAT,
       elevenlabsStability: data.elevenlabsStability !== undefined ? data.elevenlabsStability : 0.5,
       elevenlabsSimilarity: data.elevenlabsSimilarity !== undefined ? data.elevenlabsSimilarity : 0.75,
       elevenlabsStyle: data.elevenlabsStyle !== undefined ? data.elevenlabsStyle : 0.0,

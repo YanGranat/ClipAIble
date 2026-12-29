@@ -30,6 +30,17 @@ export function createGenerationTask({ prefix, label, generate, timeoutMs, notif
     return operation;
   };
 
+  /** The popup shows an outcome itself. Without it, a notification is the only thing the user can see. */
+  async function notify(job, message, title) {
+    if (isPopupOpen()) return;
+    try {
+      const text = tSync(message.key, await getUILanguage(), message.params);
+      if (owner === job && !isPopupOpen()) await createNotification(title ? text + '\n' + title : text);
+    } catch (error) {
+      logWarn(`Failed to show ${label} notification`, error);
+    }
+  }
+
   function cancel(expectedGenerationId) {
     const job = owner;
     if (!job || expectedGenerationId !== job.id || job.cancelled || job.finished) return { success: true, ignored: true };
@@ -66,6 +77,7 @@ export function createGenerationTask({ prefix, label, generate, timeoutMs, notif
     };
     let timer;
     let progressTimer;
+    let title = data.title;
     try {
       data.onAdmitted?.(checkCancelled);
       await save(job, { ...flags(true, job), [`${prefix}_cancel_requested`]: false, [`${prefix}_error`]: null, [`${prefix}_error_translation`]: null });
@@ -77,6 +89,7 @@ export function createGenerationTask({ prefix, label, generate, timeoutMs, notif
       const content = data.getContent ? await race(data.getContent(checkCancelled)) : {};
       checkCancelled();
       const effectiveData = { ...data, ...content, checkCancelled, promptOverrides };
+      title = effectiveData.title;
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => {
           job.cancelled = true;
@@ -94,15 +107,7 @@ export function createGenerationTask({ prefix, label, generate, timeoutMs, notif
       });
       checkCancelled();
       job.finished = true;
-      if (!isPopupOpen()) {
-        try {
-          const language = await getUILanguage();
-          checkCancelled();
-          await createNotification(tSync(notificationKey, language));
-        } catch (error) {
-          if (!error?.cancelledGeneration) logWarn(`Failed to show ${label} notification`, error);
-        }
-      }
+      await notify(job, { key: notificationKey }, effectiveData.title);
       return result;
     } catch (error) {
       if (isPdfSelectionCancelled(error)) {
@@ -120,7 +125,9 @@ export function createGenerationTask({ prefix, label, generate, timeoutMs, notif
         [`${prefix}_error`]: normalized.userMessage || normalized.message || error.message,
         [`${prefix}_error_translation`]: normalized.translationKey
           ? { key: normalized.translationKey, params: normalized.translationParams || {} } : null
-      });
+      }).catch(failure => logWarn(`Failed to save ${label} error`, failure));
+      await notify(job, normalized.translationKey ? { key: normalized.translationKey, params: normalized.translationParams || {} }
+        : { key: prefix === 'summary' ? 'summaryGenerationError' : 'keyThesesGenerationError' }, title);
       throw normalized;
     } finally {
       if (timer) clearTimeout(timer);
