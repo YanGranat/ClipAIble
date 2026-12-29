@@ -35,7 +35,8 @@ var clipaibleArticleExtractor = (() => {
   var INTERFACE_REGIONS = 'nav,footer,dialog,[role~="navigation"],[role~="dialog"],[role~="alertdialog"],[role~="slider"],[role~="scrollbar"],[aria-modal="true"],.catlinks:is([data-mw-interface],[data-mw="interface"])';
   var MATHJAX_COMMON_HTML = ".mjx-chtml";
   function readInlineEmoji(element) {
-    if (!element.matches("img.emoji[alt]")) return "";
+    if (!element.matches("img[alt]")) return "";
+    if (!element.classList.contains("emoji") && !(element.style?.height === "1em" && element.closest("p,li,blockquote,span") && !element.closest("figure"))) return "";
     const alt = element.getAttribute("alt").trim();
     return /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200d]+$/u.test(alt) && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(alt) ? alt : "";
   }
@@ -347,10 +348,14 @@ var clipaibleArticleExtractor = (() => {
           continue;
         }
       }
+      if (!literal && original.matches("div,p") && original.closest("figcaption") && (copy.previousElementSibling || copy.previousSibling?.textContent?.trim()) && style?.display === "block") {
+        copy.before(clone.ownerDocument.createElement("br"), "\n");
+      }
       if (!original.matches("span,a,button,b,i,em,strong,small,sup,sub") || literal) continue;
       const adjacentText = original.nextSibling?.textContent || "";
-      if (/^(?:left|right|inline-start|inline-end)$/.test(style?.float || "") && new RegExp("^\\p{L}\\p{M}*$", "u").test(original.textContent || "") && /^[\p{L}\p{N}]/u.test(adjacentText)) continue;
+      if ((/^(?:left|right|inline-start|inline-end)$/.test(style?.float || "") || original.matches(".dropcap,.drop-cap")) && new RegExp(`^[\\p{Pi}“‘„«"']?\\p{L}\\p{M}*$`, "u").test(original.textContent || "") && /^[\p{L}\p{N}]/u.test(adjacentText)) continue;
       const parentStyle = original.parentElement && original.ownerDocument.defaultView?.getComputedStyle(original.parentElement);
+      if (["inline-flex", "inline-grid"].includes(parentStyle?.display)) continue;
       if (["block", "flex", "grid", "table", "table-row"].includes(style?.display) || ["flex", "grid"].includes(parentStyle?.display)) {
         copy.before(clone.ownerDocument.createElement("br"), "\n");
         copy.after(clone.ownerDocument.createElement("br"), "\n");
@@ -444,6 +449,7 @@ var clipaibleArticleExtractor = (() => {
       if (style?.display === "none" || !style && node.hasAttribute("hidden")) return "";
     }
     const clone = cloneWithoutRepeatedNoteTooltips(element, null, exclusions);
+    for (const br of clone.querySelectorAll("br")) br.replaceWith(" ");
     for (const control of Array.from(clone.querySelectorAll(".mw-editsection"))) {
       if (!control.closest("pre,code,math,mjx-container,.MathJax,.katex")) control.remove();
     }
@@ -1450,7 +1456,25 @@ var clipaibleArticleExtractor = (() => {
     const caption = next.matches("figcaption") || labels.some((label) => /(?:^|[-_])caption(?:$|[-_])/i.test(label));
     return text && (caption || title && text.startsWith(title)) ? next : null;
   }
+  function ownsZoomImage(control, image) {
+    if (!image?.matches("img") || image.closest("figcaption,form,aside," + INTERFACE_REGIONS) || !control?.matches('button,[role~="button"]') || control.querySelectorAll("img").length !== 1 || control.querySelector('input,select,textarea,button,[role~="button"]')) return false;
+    const figure = image.closest("figure");
+    if (!figure || !(figure.contains(control) || control.contains(figure))) return false;
+    const hints = [
+      control.className,
+      control.getAttribute("aria-label"),
+      control.getAttribute("title"),
+      ...control.getAttributeNames().filter((name) => name.startsWith("data-"))
+    ].join(" ");
+    return /(?:^|[\s_-])(?:lightbox|zoom|enlarge|magnify|fullscreen|full[- ]size|open[- ]modal|modal[- ]trigger)(?:$|[\s_-])/i.test(hints);
+  }
   function isEditorialLayoutLabel(region, source, role) {
+    if (role === "toc" && region.matches(".toc-exclude,.exclude-from-toc,.no-toc") && !region.matches(DOCUMENT_CONTENTS) && !region.closest(INTERFACE_REGIONS) && region.querySelector("p,blockquote,pre,table")) return true;
+    if (role === "lightbox" && region.matches("figure") && source.closest("figure") === region && !region.closest(INTERFACE_REGIONS + ',form,[inert],[hidden],[aria-hidden="true"]') && region.querySelector(":scope > img,:scope > picture > img") && region.querySelector(':scope > button[class*="lightbox" i],:scope > button[aria-haspopup="dialog"]')) return true;
+    if ((role === "modal" || role === "lightbox" || role === "button") && source.matches("img,figure")) {
+      const image = source.matches("img") ? source : source.querySelector("img");
+      if (ownsZoomImage(image?.closest('button,[role~="button"]'), image)) return true;
+    }
     if (role === "newsletter" && isNewsletterEdition(region)) return true;
     if (role === "header" && region.matches("table") && !region.closest(INTERFACE_REGIONS + ",header") && Array.from(region.querySelectorAll("th")).some((cell) => cell.closest("table") === region)) {
       const labels = [region.id, ...region.classList].filter((name) => /(?:^|[-_])header(?:$|[-_])/i.test(name));
@@ -1464,6 +1488,11 @@ var clipaibleArticleExtractor = (() => {
       if (figure && labels.length && labels.every((name) => /^(?:lightbox[-_](?:image|photo|trigger)|(?:image|photo)[-_]lightbox)$/i.test(name)) && (region.getAttribute("alt")?.trim() || figure.querySelector("figcaption")?.textContent?.trim())) return true;
     }
     if ((role === "popup" || role === "lightbox") && !region.closest(INTERFACE_REGIONS + ",[hidden],[inert],form")) {
+      if (source.matches("img") && region.contains(source) && !region.querySelector("button,input") && source.closest('article,main,[role~="article"]')) {
+        const link = source.closest("a[href]");
+        const original = link && imageAssetDestination(link);
+        if (original && source.getAttribute("alt")?.trim() && isImageRendition(source, original) && Array.from(region.querySelectorAll("img")).every((img) => link.contains(img) && isImageRendition(img, original))) return true;
+      }
       const preview = findImagePreviewLink(source);
       const caption = preview && findImagePreviewCaption(preview);
       if (preview && (region === source || region === preview || region.contains(preview) && region.querySelectorAll("img").length === 1 && !region.querySelector('button,input,form,[role~="button"]') && (caption && region.contains(caption) || !!preview.closest("figure")))) return true;
@@ -1512,16 +1541,17 @@ var clipaibleArticleExtractor = (() => {
   function isReadingOwned(element, roots = []) {
     return (roots || []).some((root) => root.contains(element));
   }
-  function readDeclaredContents(root) {
-    const candidates = DOCUMENT_CONTENTS + ",div.contents,section.contents";
+  function readDeclaredContents(root, sections = [root]) {
+    const candidates = DOCUMENT_CONTENTS + ",div.contents,section.contents,.table-of-content,.table-of-contents";
     const groups = [];
     for (const contents of root.querySelectorAll(candidates)) {
-      if (!contents.matches(DOCUMENT_CONTENTS) && !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || "")) continue;
+      if (!contents.matches(DOCUMENT_CONTENTS + ",.table-of-content,.table-of-contents") && !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || "")) continue;
       const links = Array.from(contents.querySelectorAll("a[href]"));
       const headings = links.map((link) => {
         const target = getDocumentFragmentTarget(link);
         const heading = target?.closest(HEADINGS) || target?.firstElementChild;
-        return heading?.matches(HEADINGS) && root.contains(heading) && !contents.contains(heading) && normalizedLabel(link.textContent) === normalizedLabel(heading.textContent) ? heading : null;
+        const title = (text) => normalizedLabel(text).replace(/[?!.:]+$/, "");
+        return heading?.matches(HEADINGS) && sections.some((section) => section.contains(heading)) && !contents.contains(heading) && title(link.textContent) === title(heading.textContent) ? heading : null;
       });
       if (new Set(headings.filter(Boolean)).size >= 2) groups.push({ contents, headings });
     }
@@ -1530,10 +1560,10 @@ var clipaibleArticleExtractor = (() => {
   function findContentsHeadings(root) {
     return [...new Set(readDeclaredContents(root).flatMap((group) => group.headings).filter(Boolean))];
   }
-  function findSourceContents(root) {
-    const groups = readDeclaredContents(root);
+  function findSourceContents(root, sections = [root]) {
+    const groups = readDeclaredContents(root, sections);
     if (!groups.length) return [];
-    const narrativeTargets = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget);
+    const narrativeTargets = sections.flatMap((section) => Array.from(section.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget));
     const regions = [];
     for (const { contents, headings } of groups) {
       if (headings.includes(null) || contents.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') || contents.querySelector("p,figure,table,pre,blockquote,math,form,video,audio") || narrativeTargets.some((target) => target && contents.contains(target))) continue;
@@ -1541,7 +1571,8 @@ var clipaibleArticleExtractor = (() => {
       let navigationOnly = true;
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         if (!/[\p{L}\p{N}]/u.test(node.textContent || "")) continue;
-        if (node.parentElement?.closest("a[href]," + HEADINGS + ",script,style,template")) continue;
+        if (node.parentElement?.closest("a[href]," + HEADINGS + ",script,style,template,button")) continue;
+        if (contents.matches(".table-of-content,.table-of-contents") && /^(?:table of )?contents$/i.test(node.textContent.trim())) continue;
         navigationOnly = false;
         break;
       }
@@ -1897,6 +1928,66 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     return panels;
+  }
+  function findEditorialRepetitions(roots, excluded2 = [], publishDate = "") {
+    const elements = (selector) => [...new Set(roots.flatMap((root) => [
+      ...root.matches(selector) ? [root] : [],
+      ...root.querySelectorAll(selector)
+    ]))];
+    const omitted = [];
+    for (const player of elements('[role="application"]')) {
+      if (player.querySelector("video,audio") && player.querySelector('[role="slider"]') && !player.querySelector('article,main,figure,figcaption,table,pre,[role="article"]') && /\bplayer\b/i.test(player.getAttribute("aria-label") || "")) omitted.push(player);
+    }
+    for (const suggestion of elements('[role="link"][aria-label][data-google-interstitial].google-anno-sc')) {
+      if (suggestion.querySelector("svg") && !suggestion.querySelector("a[href],p,figure,blockquote,math,pre") && suggestion.textContent.trim() === suggestion.getAttribute("aria-label").trim()) omitted.push(suggestion);
+    }
+    for (const figure of elements('figure.branding,figure.sponsored,figure[role="banner"],figure.promo,figure.advertisement')) {
+      if (figure.querySelector("a[href] img") && !figure.querySelector("figcaption,blockquote,pre,table") && !figure.textContent.trim()) omitted.push(figure);
+    }
+    if (/^\d{4}-\d\d-\d\d$/.test(publishDate)) {
+      for (const stamp of elements('header time[itemprop~="datePublished"][datetime]')) {
+        const label = stamp.parentElement;
+        if (stamp.dateTime.slice(0, 10) === publishDate && label.childElementCount === 1 && label.matches("div,p,span") && !label.id && label.textContent.trim().length < 90 && /^Published(?:\s+on)?\s*:/i.test(label.textContent.trim())) omitted.push(label);
+      }
+      for (const label of elements("p").filter((p) => p.textContent.trim()).slice(0, 4)) {
+        const match = label.textContent.trim().match(/^Published(?:\s+on)?\s*:\s*(.{6,35})$/i);
+        if (match && !label.querySelector("a,img,button") && !label.id && Date.parse(match[1] + " UTC") === Date.parse(publishDate)) omitted.push(label);
+      }
+    }
+    for (const note of elements('[aria-hidden="true"]:is(.sr-only,.screen-reader-text,.visually-hidden)')) {
+      if (!note.querySelector("img,math,table,pre") && !note.closest("code,pre,math")) omitted.push(note);
+    }
+    const pull = /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i;
+    const quotes = elements('[class*="pull" i]').filter((node) => pull.test(node.className) && !node.querySelector("img,picture,table,pre,video,math,form") && !node.closest("nav,footer,dialog"));
+    if (quotes.length) {
+      const words = (text) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      const prose = elements("p,blockquote").filter((p) => !quotes.some((box) => box.contains(p) || p.contains(box)) && !p.closest('aside,nav,footer,dialog,[hidden],[aria-hidden="true"]') && !excluded2.some((region) => region.contains(p))).map((p) => words(p.textContent));
+      for (const box of quotes) {
+        const text = words(readArticleMetadataText(box, ["cite,.attribution,figcaption"]));
+        if (text.length >= 30 && prose.some((paragraph) => paragraph.includes(text))) omitted.push(box);
+      }
+    }
+    for (const owner of elements('[class*="file-list" i],[class*="download-list" i]')) {
+      const links = [...owner.querySelectorAll("a[href]")];
+      if (!links.length || owner.querySelector("article,table,blockquote,pre") || [...owner.querySelectorAll("p")].some((p) => p.textContent.trim().length > 80)) continue;
+      if (links.every((link) => link.hasAttribute("download") || /^(?:download|save)\b/i.test(link.getAttribute("aria-label") || "") && /\.(?:png|jpe?g|webp|tiff?|gif)(?:[?#]|$)/i.test(link.href))) omitted.push(owner);
+    }
+    for (const marker of elements("p")) {
+      if (marker.childElementCount >= 2 && marker.textContent.length <= 350 && /^(?:as always,\s*)?(?:for more of (?:my|our) work,\s*)?(?:check out|buy|order|read) (?:my|our) (?:new )?(?:book|course|guide)\b/i.test(marker.textContent.trim()) && /\bsubscribe to (?:my|our) (?:personal )?(?:newsletter|channel|podcast)\b/i.test(marker.textContent) && marker.querySelectorAll("a[href]").length >= 2 && !marker.querySelector("img,video,math,code") && !marker.closest("blockquote,figcaption,aside")) {
+        omitted.push(marker);
+        continue;
+      }
+      if (!/^[-–—]+\s*end\s*[-–—]+$/i.test(marker.textContent.trim())) continue;
+      const heading = marker.nextElementSibling;
+      if (!/^((?:news|press|media)\s+contacts?|for media inquiries):?$/i.test(heading?.textContent.trim() || "")) continue;
+      const tail = [];
+      for (let node = heading; node && tail.length < 12; node = node.nextElementSibling) {
+        if (!node.matches("p,h2,h3,h4,h5,h6,address") || node.querySelector("img,figure,table,math") || node.textContent.length > 500) break;
+        tail.push(node);
+      }
+      if (tail.some((node) => node.querySelector('a[href^="mailto:"],a[href^="tel:"]') || /[\w.-]+@[\w.-]+\.\w+/.test(node.textContent))) omitted.push(marker, ...tail);
+    }
+    return omitted;
   }
   function findRepeatedAlphabeticalNavigation(body) {
     const children = Array.from(body.children);
@@ -4128,6 +4219,16 @@ var clipaibleArticleExtractor = (() => {
       }
     }
   }
+  function imageFormula(element) {
+    if (!element.matches("img.formula[source],img[data-latex],img[data-tex]") || element.closest('pre,code,[aria-hidden="true"]')) return null;
+    const tex = (element.getAttribute("data-latex") || element.getAttribute("data-tex") || element.getAttribute("source") || "").trim();
+    if (!tex || tex.length > 4096 || tex.includes("$") || tex !== element.getAttribute("alt")?.trim()) return null;
+    const notation = element.ownerDocument.createElement("span");
+    notation.className = "math-tex";
+    notation.textContent = "$" + tex + "$";
+    if (element.id) notation.id = element.id;
+    return notation;
+  }
   var clonedMathInputs = /* @__PURE__ */ new WeakMap();
   function getRenderedMathInputs(root) {
     const wrappers = Array.from(root.querySelectorAll("mjx-container"));
@@ -4197,6 +4298,38 @@ var clipaibleArticleExtractor = (() => {
       /** @type {Element} */
       cloneWithoutRepeatedNoteTooltips(p, referenceRoots, excludedSelectors, copies)
     );
+    for (const link of clone.querySelectorAll('a.google-anno[href="#"][data-google-interstitial]')) {
+      if (!link.id && !link.querySelector("img,math,svg")) link.replaceWith(...link.childNodes);
+    }
+    if (p.matches("blockquote") && /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i.test(p.className)) {
+      for (const link of clone.querySelectorAll("a[href][aria-label]")) {
+        if (/^share (?:on|via|to) /i.test(link.getAttribute("aria-label")) && link.textContent.trim()) {
+          link.replaceWith(...link.childNodes);
+        }
+      }
+      for (const mark of clone.querySelectorAll("div,span")) {
+        if (/^[“”„«»]$/.test(mark.textContent.trim()) && !mark.querySelector("img,a,svg")) mark.remove();
+      }
+    }
+    if (p.matches("p") && !p.closest("blockquote,figcaption") && !p.querySelector("code,math,video,img")) {
+      const lastLink = clone.lastElementChild;
+      if (lastLink?.matches("a[href]") && /(?:coupon|promo|discount) codes?$/i.test(lastLink.textContent.trim()) && lastLink.previousSibling?.nodeType === 3 && lastLink.nextSibling === clone.lastChild && /[.!?]\s+\((?:use|try|check out) (?:our|these)\s+$/i.test(lastLink.previousSibling.textContent) && /^\s+to (?:save|get)\b[^()]{1,90}\.\)\s*$/i.test(lastLink.nextSibling?.textContent || "")) {
+        lastLink.previousSibling.textContent = lastLink.previousSibling.textContent.replace(/\s+\([^()]+$/, "");
+        lastLink.nextSibling.remove();
+        lastLink.remove();
+      }
+      const offer = clone.lastElementChild;
+      if (offer?.matches("strong,b") && !offer.nextSibling?.textContent?.trim() && /^for a limited time\b/i.test(offer.textContent.trim()) && offer.textContent.length < 180 && offer.querySelector('a[href*="promo" i],a[href*="/offers/" i],a[rel~="sponsored"]')) offer.remove();
+      const breaks = clone.querySelectorAll("br + br");
+      const divider = breaks[breaks.length - 1];
+      if (divider) {
+        const range = clone.ownerDocument.createRange();
+        range.selectNodeContents(clone);
+        range.setStartBefore(divider.previousElementSibling);
+        const tail = range.cloneContents();
+        if (/^want more [^?]{1,60}\?\s*(?:check out|visit|see|browse)\b/i.test(tail.textContent.trim()) && tail.textContent.length < 250 && tail.querySelectorAll("a[href]").length >= 2 && tail.querySelector('a[href*="/tag/"],a[href*="/archive"],a[href*="/playlist"]')) range.deleteContents();
+      }
+    }
     for (const source of [p, ...Array.from(p.querySelectorAll("form"))]) {
       if (!isSubscriptionFormContent(source)) continue;
       const copy = copies.get(source);
@@ -4217,6 +4350,10 @@ var clipaibleArticleExtractor = (() => {
       clone = wrapper;
     }
     materializeAnnotationReferences(clone);
+    for (const image of clone.querySelectorAll("img")) {
+      const formula = imageFormula(image);
+      if (formula) image.replaceWith(formula);
+    }
     for (const source of p.querySelectorAll('script[type^="math/tex"]')) {
       const equation = readDeferredEquation(source);
       const owner = copies.get(source.parentElement);
@@ -4487,6 +4624,10 @@ var clipaibleArticleExtractor = (() => {
     const naturalSize = getSelectedImageNaturalSize(img);
     const naturalWidth = naturalSize.width || (naturalSize.matchesSource ? img.width : Number(img.getAttribute("width"))) || 0;
     const naturalHeight = naturalSize.height || (naturalSize.matchesSource ? img.height : Number(img.getAttribute("height"))) || 0;
+    if (img.closest('figure.branding,figure[class~="sponsored"],figure[role="banner"]') && img.closest("a[href]") && !img.closest("figure")?.querySelector("figcaption")) return true;
+    const linkedPanel = img.closest("a[href]")?.closest("figure")?.parentElement;
+    if (linkedPanel && /^(?:advertisement|sponsored|paid promotion)$/i.test(linkedPanel.firstElementChild?.textContent.trim()) && !linkedPanel.querySelector("figcaption") && linkedPanel.querySelectorAll("figure").length === 1) return true;
+    if (img.closest('[class*="signature" i]') && naturalWidth === naturalHeight && naturalWidth > 0 && naturalWidth <= 256 && (img.width || naturalWidth) <= 96 && !img.closest("figure")?.querySelector("figcaption")) return true;
     if (img.getAttribute("role") === "separator") return true;
     if (isHeaderBrandImage(img)) return true;
     if (isCoveredImagePreview(win, img, src, naturalSize.width, naturalSize.height)) return true;
@@ -4500,8 +4641,9 @@ var clipaibleArticleExtractor = (() => {
     for (let i = 0; i < 5 && checkParent; i++) {
       const parentClass = String(checkParent.className || "").toLowerCase();
       const parentId = (checkParent.id || "").toLowerCase();
-      if (parentClass.includes("contributor") || parentClass.includes("byline") || parentClass.includes("author-info") || parentClass.includes("author-bio")) {
-        if (naturalWidth > 0 && naturalHeight > 0 && naturalWidth <= 150 && naturalHeight <= 150) {
+      if (parentClass.includes("contributor") || parentClass.includes("byline") || /(?:^|\/)avatars?\//.test(src) && img.closest('header,[class*="author" i],[class*="user-info" i]') || parentClass.includes("author-info") || parentClass.includes("author-bio") || /(?:^|[\s_-])author[-_](?:row|avatar|profile)(?:$|[\s_-])/.test(parentClass)) {
+        const portrait = naturalWidth === naturalHeight && naturalWidth <= 256 && !img.closest("figure");
+        if (naturalWidth > 0 && naturalHeight > 0 && (portrait || naturalWidth <= 150 && naturalHeight <= 150)) {
           return true;
         }
       }
@@ -4513,7 +4655,8 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     if (isDecorativeImageUrl(src, logoPatterns)) {
-      return true;
+      const editorial = img.closest("figure") && !img.closest("a,nav,footer,aside,button") && naturalWidth >= 480 && naturalHeight >= 250 && alt && /[-_]logo[-_]/i.test(src) && img.closest("figure").querySelector('figcaption,[class*="caption" i]');
+      if (!editorial) return true;
     }
     if (/^(?:(?:site|company|brand|social)\s+)?(?:logo|icon)$/i.test(alt)) {
       return true;
@@ -4546,21 +4689,29 @@ var clipaibleArticleExtractor = (() => {
     for (let branch = image; branch.parentElement; branch = branch.parentElement) {
       const group = branch.parentElement;
       if (group.matches("picture")) continue;
+      if (group.matches("div") && group.nextElementSibling?.matches("figcaption") && group.children.length >= 2 && Array.from(group.children).every((child) => child.matches("img,picture")) && !group.textContent.trim()) continue;
       if (!group.matches("div,section,p") || group.firstElementChild !== branch) return null;
       if (group.childElementCount === 1 && !group.textContent.trim()) continue;
       const caption = branch.nextElementSibling;
-      if (group.childElementCount !== 2 || !caption || group.querySelectorAll("img").length !== 1) return null;
+      if (group.childElementCount !== 2 || !caption) return null;
+      const images = Array.from(group.querySelectorAll("img"));
+      if (images.length !== 1 && !(caption.matches("figcaption") && images.filter((item) => !item.closest('noscript,[hidden],[aria-hidden="true"]') && safeGetComputedStyle(item.ownerDocument.defaultView, item)?.display !== "none").length === 1)) return null;
       const label = (caption.id || "") + " " + (caption.getAttribute("class") || "");
+      const nested = Array.from(caption.querySelectorAll('[class*="caption" i], [class*="credit" i]')).filter((node) => /(?:^|[-_\s])(?:caption|credits?)(?:$|[-_\s])/i.test(node.className));
+      const captionGroup = nested.length && nested.map((part) => part.textContent).join("").replace(/\s+/g, "") === caption.textContent.replace(/\s+/g, "") && !caption.querySelector("button,input,form,iframe,article,aside");
       const captionParts = group === imageObject ? Array.from(caption.querySelectorAll('[itemprop~="caption"],[itemprop~="author"],[itemprop~="creditText"]')) : [];
       const declaredCaption = captionParts.some((node) => node.matches('[itemprop~="caption"]')) && captionParts.map((node) => node.textContent).join("").replace(/\s+/g, "") === caption.textContent.replace(/\s+/g, "");
-      if (!declaredCaption && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
+      if (!declaredCaption && !captionGroup && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') && !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
       const text = caption.textContent.trim();
       return text && group.textContent.trim() === text && !caption.querySelector("img,video,iframe,button,input,form") ? caption : null;
     }
     return null;
   }
   function getImageCaption(img, captionOwners = null, excludedElements = [], selectedIllustration = null) {
-    const captionText = (element) => serializeReadingHtml(element, excludedElements).replace(/<!--[\s\S]*?-->/g, "").trim();
+    const captionText = (element) => serializeReadingHtml(element, [
+      ...excludedElements,
+      ".visually-hidden,.sr-only,.screen-reader-text"
+    ]).replace(/<!--[\s\S]*?-->/g, "").trim();
     const excluded2 = (element) => excludedElements.some((rule) => {
       try {
         return typeof rule === "string" ? !!element.closest(rule) : rule.contains(element);
@@ -4588,6 +4739,14 @@ var clipaibleArticleExtractor = (() => {
         captionOwners?.add(figcaption);
         return text;
       }
+      const adjacent = figure.nextElementSibling;
+      if (adjacent?.matches("figcaption") && readable(adjacent) && !adjacent.closest("figure") && figure.parentElement.querySelectorAll(":scope > figure").length === 1) {
+        const text = captionText(adjacent);
+        if (text) {
+          captionOwners?.add(adjacent);
+          return text;
+        }
+      }
     }
     for (const id of (img.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean)) {
       const description = img.ownerDocument.getElementById(id);
@@ -4611,7 +4770,7 @@ var clipaibleArticleExtractor = (() => {
       const captionEl = parent.querySelector(".caption, .image-caption, .photo-caption");
       if (captionEl && readable(captionEl)) {
         const text = captionText(captionEl);
-        if (text && text !== img.alt && captionEl.closest("figure") === figure) {
+        if (text && captionEl.closest("figure") === figure) {
           captionOwners?.add(captionEl);
           return text;
         }
@@ -4626,6 +4785,24 @@ var clipaibleArticleExtractor = (() => {
           for (const child of wrappedCaption.querySelectorAll("*")) captionOwners.add(child);
         }
         return text;
+      }
+    }
+    if (!figure) {
+      const link = img.closest("a[href]");
+      const target = link && imageAssetDestination(link);
+      if (target && isImageRendition(img, target)) {
+        for (let branch = link, depth = 0; branch && depth < 5; branch = branch.parentElement, depth++) {
+          const mirror = branch.nextElementSibling;
+          if (!mirror || mirror.querySelector("img,form,input,video,article,section") || !Array.from(branch.querySelectorAll("img")).every((other) => link.contains(other))) continue;
+          const label = mirror.matches('figcaption,[role="caption"],.caption') ? mirror : mirror.querySelector('figcaption,[role="caption"],.caption-content');
+          if (!label || !readable(label) || label.textContent.trim() !== mirror.textContent.trim()) continue;
+          const text = captionText(label);
+          if (text) {
+            captionOwners?.add(mirror);
+            captionOwners?.add(label);
+            return text;
+          }
+        }
       }
     }
     const preview = findImagePreviewLink(img);
@@ -4729,6 +4906,15 @@ var clipaibleArticleExtractor = (() => {
   }
   function isDecorativeInlineGraphic(element) {
     if (!element.matches("svg") || element.matches('[role~="img"],[role~="graphics-document"],[aria-label],[aria-labelledby]') || element.querySelector("title,desc,text,image,foreignObject")) return false;
+    if (element.matches('[aria-hidden="true"]') && !element.closest("figure,table,pre,code,math")) {
+      const { width, height } = element.getBoundingClientRect();
+      if (width > 0 && height > 0 && width <= 32 && height <= 32) return true;
+    }
+    if (element.closest('[class*="video" i],[class*="player" i]') && /(?:^|[\s_-])(?:play-button|logo)(?:$|[\s_-])/i.test(element.getAttribute("class") || "")) return true;
+    if (element.closest('[class*="-meta-"],[class*="__meta"],[class*="byline"]')) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.width <= 32 && rect.height <= 32) return true;
+    }
     const wrapper = element.parentElement;
     const link = element.closest("a[href]");
     const ornament = wrapper?.matches("p") && wrapper.childElementCount === 1 && !wrapper.textContent?.trim() && element.getAttribute("aria-hidden") === "true";
@@ -4950,6 +5136,20 @@ var clipaibleArticleExtractor = (() => {
         if (!insideBody(media) && !bodyRoots.some((root) => media.contains(root))) featuredRoots.add(media);
       }
     }
+    const backgrounds = /* @__PURE__ */ new Set();
+    for (const element of featuredRoots) {
+      const parent = element.parentElement;
+      if (parent && /(?:^|[\s_-])(?:fixed|sticky)[-_]background(?:$|[\s_-])/i.test(parent.className)) backgrounds.add(parent);
+    }
+    for (const group of backgrounds) {
+      const frames = Array.from(group.children);
+      if (frames.length < 3 || !frames.every((frame) => frame.matches("img") && !frame.id && !insideBody(frame)) || new Set(frames.map((frame) => frame.getAttribute("alt"))).size !== 1) continue;
+      const first = frames.find((frame) => selectedHeroes.includes(frame)) || frames[0];
+      for (const frame of frames) if (frame !== first) {
+        featuredRoots.delete(frame);
+        mediaRoots.delete(frame);
+      }
+    }
     return { roots: [...mediaRoots], featuredRoots: [...featuredRoots], selectedIllustrations };
   }
   function hasSourceReadingMedia(roots, logoPatterns = []) {
@@ -4978,6 +5178,10 @@ var clipaibleArticleExtractor = (() => {
       }
     };
     const source = safeUrl(fallbackSource || element.getAttribute("src") || element.querySelector("source[src]")?.getAttribute("src"));
+    if (!source && element.matches('video[src^="blob:"][poster]') && !fallbackSource) {
+      const frame = safeUrl(element.getAttribute("poster"));
+      if (frame) return [{ type: "image", src: frame.href, alt: element.getAttribute("title") || "", caption: "" }];
+    }
     if (!source) return [];
     if (fallbackSource && (!/^https?:\/\/[^\s<>]+$/i.test(fallbackSource) || !/\.(?:mp4|m4v|webm|mov|ogv|mp3|m4a|aac|wav|ogg|flac)$/i.test(source.pathname))) return [];
     const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -5082,7 +5286,7 @@ var clipaibleArticleExtractor = (() => {
     });
   }
   function isDecorativeLinkGraphic(graphic) {
-    if (graphic && isExternalLinkAdornment(graphic)) return true;
+    if (graphic && (isExternalLinkAdornment(graphic) || isDecorativeInlineGraphic(graphic))) return true;
     if (graphic?.tagName.toLowerCase() !== "svg" || graphic.getAttribute("aria-hidden") !== "true" || graphic.textContent?.trim() || graphic.hasAttribute("aria-label") || graphic.hasAttribute("aria-labelledby")) return false;
     const link = graphic.closest("a[href]");
     const figure = graphic.closest("figure");
@@ -5628,7 +5832,7 @@ var clipaibleArticleExtractor = (() => {
   var LABELLED_CONTROLS = ':is(input,select,button,[role="radiogroup"],[role="listbox"],[role="tablist"],[role="menu"])[aria-labelledby]';
   function semanticClassNames(element) {
     const hasTaxonomy = element.matches('article:is(.hentry,.type-post),[role~="article"]:is(.hentry,.type-post)');
-    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name) && !(hasTaxonomy && /^(?:category|tag)-/.test(name))).join(" ").toLowerCase();
+    return Array.from(element.classList).filter((name) => !name.includes("[") && !/^(?:group|peer)\//.test(name) && !(element.matches("img") && /^(?:block|disable|no)[-_](?:image[-_])?ads$/i.test(name)) && !(hasTaxonomy && /^(?:category|tag|topic|location|byline)-/.test(name))).join(" ").toLowerCase();
   }
   var PROSE_LAYOUT_ROLES = /* @__PURE__ */ new Set(["share", "social", "related", "toolbar", "toc", "byline", "sidebar", "subscribe"]);
   var PROSE_PANEL_LABEL = /(?:^|[-_])(?:ad|advert|advertisement|sponsored|promo|promotion|widget|banner|rail|box|cta|panel|prompt|signup)(?:$|[-_])/;
@@ -5666,7 +5870,7 @@ var clipaibleArticleExtractor = (() => {
     return true;
   }
   function isVisibleArticleProse(win, element, readingRoots, batch) {
-    return element.matches("p.paywall") && readingRoots.some((root) => root.contains(element)) && !!element.closest('article,[itemprop~="articleBody"],[role~="article"]') && !element.querySelector('button,input,[role~="button"]') && isReadingBoxVisible(win, element) && !hasVisibleReadingBarrier(win, batch);
+    return element.matches(":is(p,h2,h3,h4,h5,h6).paywall") && readingRoots.some((root) => root.contains(element)) && !!element.closest('article,[itemprop~="articleBody"],[role~="article"]') && !element.querySelector('button,input,[role~="button"]') && isReadingBoxVisible(win, element) && !hasVisibleReadingBarrier(win, batch);
   }
   function substantialProse(scope) {
     return Array.from(scope.querySelectorAll("p")).filter((paragraph) => {
@@ -6370,7 +6574,9 @@ var clipaibleArticleExtractor = (() => {
     if (control && !getAnnotationTarget(control)) {
       const figure = element.closest("figure");
       const authoredImage = tagName === "img" && readingOwned && control.matches('button,[role="button"]') && element.getAttribute("alt")?.trim() && figure?.contains(control) && !element.closest("figcaption") && Array.from(figure.querySelectorAll("figcaption")).some((caption) => caption.closest("figure") === figure && caption.textContent?.trim());
-      if (!authoredImage) return true;
+      const zoom = readingOwned && isImageOrFigure && ownsZoomImage(control, tagName === "img" ? element : element.querySelector("img"));
+      const disclosure = authoredHeading && control === element && element.hasAttribute("aria-expanded") && element.nextElementSibling?.matches(":is(p,ul,ol,pre,blockquote),:has(p,ul,ol,pre,blockquote)");
+      if (!authoredImage && !zoom && !disclosure) return true;
     }
     const selectedMedia = readingRoots.some((root) => root.matches("figure,img,picture,svg,canvas") && (root === element || root.contains(element)));
     const illustrationAside = selectedIllustration ? element.closest('aside,[role~="complementary"]') : null;
@@ -6505,6 +6711,10 @@ var clipaibleArticleExtractor = (() => {
           const matchingRole = role2.test(parentClass) || parentId === excluded2 || role2.test(parentId) && !hasAuthoredAnchor(parent);
           if (!matchingRole || isEditorialLayoutLabel(parent, element, excluded2) || excluded2 === "toc" && ownsContentsDestination(parent) || excluded2.startsWith("related") && ownsContentsHeading(parent) || excluded2 === "sidebar" && isReferencedReadingAside(parent, readingRoots, tocRoots)) return false;
           if (excluded2 === "widget" && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+          if (excluded2 === "widget" && isImageOrFigure) {
+            const figure = element.closest("figure");
+            if (figure && readingRoots.includes(figure) && figure.querySelector("figcaption") && figure.querySelectorAll("img").length === 1 && !figure.closest(PROSE_BOUNDARY + ",a[href]") && figure.closest('article,[role~="article"]') === parent.closest('article,[role~="article"]') && figure.closest('article,[role~="article"]') && !hasVisibleReadingBarrier(win, batch)) return false;
+          }
           if (excluded2 === "widget" && declaredBody && parent !== declaredBody && parent.contains(declaredBody) && !parent.matches('aside,[role~="complementary"],form,[inert]')) {
             const bodies = batch ? batch.declaredWidgetBodies ??= /* @__PURE__ */ new WeakMap() : null;
             if (!bodies?.has(parent)) bodies?.set(parent, parent.querySelectorAll(DECLARED_BODY).length);
@@ -6994,8 +7204,16 @@ var clipaibleArticleExtractor = (() => {
     if (!element.closest('aside,[role~="complementary"]')) return true;
     return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
   }
+  var CATEGORY_LINKS = '[rel~="category"],[rel~="tag"],.postcategory,a[href*="/category/"],a[href*="/tag/"]';
+  var BYLINE_EXTRAS = 'time,[itemprop~="datePublished"],' + CATEGORY_LINKS;
   function readAuthorProfileName(element, baseUrl) {
-    const readLabel = (node) => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, "").trim();
+    const readLabel = (node) => {
+      if (node.closest(BYLINE_EXTRAS)) return "";
+      const text = readArticleMetadataText(node, [BYLINE_EXTRAS]).replace(/^by\s+/i, "").trim();
+      if (!node.querySelector("br")) return text;
+      const date = text.match(new RegExp("\\s+(\\d{1,2}\\s+\\p{L}{3,12}\\s+\\d{4}|\\p{L}{3,12}\\s+\\d{1,2},?\\s+\\d{4}|\\d{4}-\\d\\d-\\d\\d)$", "u"));
+      return date && Number.isFinite(Date.parse(date[1])) ? text.slice(0, date.index).trim() : text;
+    };
     const label = readLabel(element);
     const anchor = element.closest("a[href]");
     const initials = label.replace(/[\s.\u00b7-]/g, "");
@@ -7059,7 +7277,7 @@ var clipaibleArticleExtractor = (() => {
       const groups = visible.length ? visible : candidates;
       const [group] = groups;
       if (!group || !groups.every((candidate) => group.contains(candidate))) continue;
-      const names = Array.from(group.querySelectorAll("a[href]")).filter((link) => !link.closest('time,[itemprop~="datePublished"]')).map((link) => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
+      const names = Array.from(group.querySelectorAll("a[href]")).filter((link) => !link.closest(BYLINE_EXTRAS)).map((link) => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link)).filter((name) => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
       if (names.length) return [...new Set(names)].join(", ");
     }
     return "";
@@ -7101,6 +7319,7 @@ var clipaibleArticleExtractor = (() => {
         }
         for (const element of elements) {
           if (element.tagName !== "META" && !ownsArticleByline(element, titleElement)) continue;
+          if (element.matches(".byline") && element.querySelector(CATEGORY_LINKS) && element.querySelector("a[href]") && !element.querySelector('[rel~="author"],[itemprop~="author"],.author') && Array.from(element.querySelectorAll("a[href]")).every((link) => link.closest(BYLINE_EXTRAS + ',[href*="#comment"]'))) continue;
           const author = readAuthorLabel(element, baseUrl);
           if (author) {
             metadata.author = author;
@@ -7154,6 +7373,26 @@ var clipaibleArticleExtractor = (() => {
       if (heading) return heading;
     }
     return null;
+  }
+  function resolveVisibleByline(doc, headline, candidate, current) {
+    if (!headline || typeof candidate !== "string" || !candidate.trim() || candidate.length > 450) return current;
+    const compact = (value) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const names = candidate.split(/\s*(?:,|;| & | and )\s*/i).map(compact).filter(Boolean);
+    if (!names.length || names.some((name) => name.length < 2) || compact(candidate) === compact(current)) return current;
+    const scope = headline.closest('article,[role~="article"],main,[role~="main"]') || doc;
+    const labels = [];
+    for (const element of scope.querySelectorAll('[rel~="author"],[itemprop~="author"],[class*="author" i],[class*="byline" i]')) {
+      if (element.matches("article,main,img,svg") || element.closest('footer,nav,aside,form,[hidden],[aria-hidden="true"]') || element.querySelector("article,h1,figure,table") || element.textContent.length > 1200 || !ownsArticleByline(element, headline) || element.closest("article") !== headline.closest("article")) continue;
+      const text = readArticleMetadataText(element, [BYLINE_EXTRAS]);
+      if (text) labels.push(text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+    }
+    const matches = (name) => labels.some((words) => words.some((word, index) => {
+      let part = word;
+      while (part.length < name.length && index + 1 < words.length) part += words[++index];
+      return part === name;
+    }));
+    if (names.length === 1 && current && matches(compact(current)) && !compact(current).startsWith(names[0])) return current;
+    return names.every(matches) ? candidate.trim() : current;
   }
   function findRepeatedMastheadMetadata(headline, { author, publishDate }) {
     if (!headline || !isDocumentHeadline(headline)) return { elements: [], authorUrl: "" };
@@ -7540,6 +7779,21 @@ var clipaibleArticleExtractor = (() => {
     const sourceLinks = /* @__PURE__ */ new Map();
     for (const owner of owners) {
       let copy = copies.get(owner), insertion = null;
+      if (readInlineEmoji(owner) || imageFormula(owner)) continue;
+      const icon = (
+        /** @type {HTMLImageElement} */
+        owner
+      );
+      if (copy && icon.matches("img[alt]") && icon.closest("li") && !icon.closest("figure,a") && icon.width > 0 && icon.width <= 36 && icon.height > 0 && icon.height <= 36) {
+        const label = owner.getAttribute("alt").trim();
+        const sibling = owner.nextElementSibling;
+        const value = sibling?.textContent.trim();
+        if (sibling?.matches('[aria-hidden="true"]') && (value && label.endsWith(value + ".") || imageSupportLabel(owner, label) && (/^[x×✗✘✓✔–-]$/i.test(value) || !value && sibling.querySelector('img[alt=""]')))) {
+          copy.replaceWith(originalElement.ownerDocument.createTextNode(label));
+          copies.get(sibling)?.remove();
+          continue;
+        }
+      }
       if (!copy || !clone.contains(copy)) {
         if (isSourceExcluded(owner, state.selectionExclusions || [])) continue;
         const win = owner.ownerDocument.defaultView;
@@ -7624,6 +7878,27 @@ var clipaibleArticleExtractor = (() => {
     }
     return { clone, copies, media };
   }
+  function attachGalleryCredits(unit, media) {
+    if (!unit.matches("ul") || !media || media.length < 2 || media.length !== unit.children.length || unit.querySelector("[id],ol,ul,li li,figure,blockquote,pre,button,video,svg")) return false;
+    const captions = [];
+    for (const [index, child] of Array.from(unit.children).entries()) {
+      const item = media[index].item;
+      if (item.type !== "image" || item.caption || !child.matches("li")) return false;
+      const links = child.querySelectorAll("a[href]");
+      if (links.length !== 1 || links[0].getAttribute("href") !== "#" + item.id) return false;
+      const credit = child.querySelector('[class*="credit" i],[itemprop~="creditText"]');
+      if (!credit || credit.contains(links[0]) || credit.querySelector("a,button,img") || !credit.textContent.trim() || child.textContent.replace(/\s/g, "") !== (links[0].textContent + credit.textContent).replace(/\s/g, "")) return false;
+      captions.push(credit.textContent.trim());
+    }
+    for (const [index, { item }] of media.entries()) {
+      item.caption = captions[index];
+      item.captionFormat = "text";
+    }
+    return true;
+  }
+  function imageSupportLabel(image, label) {
+    return image.closest("li[data-support]") && /^[^:]{1,45}:\s*\S/.test(label);
+  }
 
   // scripts/extraction/extractor/parse.js
   var CODE_NON_TEXT_NODES = "svg,canvas,script,style,template,noscript";
@@ -7682,7 +7957,7 @@ var clipaibleArticleExtractor = (() => {
     const filteredElements = allElements.filter((el) => {
       const tagName = el.tagName.toLowerCase();
       const isImageOrFigure = tagName === "img" || tagName === "figure";
-      if (!isComposedLightElement(el) || isExcluded(win, el, constants, readingRoots, tocRoots, selectedIllustrations.has(el), batch)) {
+      if (!isComposedLightElement(el) || isDecorativeInlineGraphic(el) || isExcluded(win, el, constants, readingRoots, tocRoots, selectedIllustrations.has(el), batch)) {
         if (isImageOrFigure) {
           excludedImageCount++;
         } else excludedByType[tagName] = (excludedByType[tagName] || 0) + 1;
@@ -7775,7 +8050,7 @@ var clipaibleArticleExtractor = (() => {
         for (const child of Array.from(element.querySelectorAll("*"))) visited.add(child);
         return;
       }
-      const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter((child) => !readInlineEmoji(child) && (!child.matches("svg,canvas") || graphics.has(child)) && !(child.matches('img[role~="math"]') && readDeferredEquation(child)?.display === false));
+      const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter((child) => !readInlineEmoji(child) && !(child.closest("p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote") && imageFormula(child)) && (!child.matches("svg,canvas") || graphics.has(child)) && !(child.matches('img[role~="math"]') && readDeferredEquation(child)?.display === false));
       const descendants = [.../* @__PURE__ */ new Set([
         ...blockDescendants,
         ...shadowHosts.filter((host) => host !== element && element.contains(host)),
@@ -7784,7 +8059,7 @@ var clipaibleArticleExtractor = (() => {
       const originalText = element.getAttribute("data-original-text");
       const inlineMedia = element.tagName === "P" && descendants.some((child) => child.matches("img,iframe,video,audio,svg,canvas"));
       const inlineShadowCode = element.tagName === "P" && shadowHosts.some((host) => element.contains(host) && host !== element);
-      const inlineBoundary = !/^H[1-6]$/.test(element.tagName) && element.tagName !== "FIGURE" && descendants.some((child) => readingBoundaries.includes(child));
+      const inlineBoundary = !element.matches("h1,h2,h3,h4,h5,h6,figure,blockquote,ul,ol,table") && descendants.some((child) => readingBoundaries.includes(child) && !child.matches("span,em,i,b,strong,small,sup,sub,abbr,mark,a,svg"));
       const richFigure = element.tagName === "FIGURE" && hasFigureBodyText(element);
       const flowContainer = isFlowContainer(element) || explicitFlowRoots.has(element);
       if (!flowContainer && !inlineMedia && !inlineShadowCode && !inlineBoundary && !richFigure || descendants.length === 0 || originalText?.trim()) {
@@ -7866,12 +8141,19 @@ var clipaibleArticleExtractor = (() => {
       }
     }
     const readingBoundaries = (state.selectionExclusions || []).filter((rule) => typeof rule !== "string");
+    for (const element of elements) {
+      if (!element.matches("p") || !element.querySelector("img")) continue;
+      for (const label of element.querySelectorAll('[class*="caption" i],[role="caption"]')) {
+        if (state.captionOwners.has(label)) readingBoundaries.push(label);
+      }
+    }
     if (state.standfirstElement) readingBoundaries.push(state.standfirstElement);
     const graphicOwners = state.originalImageLayers?.size ? /* @__PURE__ */ new Set([...state.readingGraphics?.keys() || [], ...state.originalImageLayers.keys()]) : state.readingGraphics;
     const sourceTitle = state.originalImageLayers?.size && state.mainTitleText ? elements.find((element) => element.tagName === "H1" && normalizeHeadingForDedup(readArticleMetadataText(element)) === state.mainTitleText) : null;
     for (const { element, container, owned } of partitionCandidateElements(elements, graphicOwners, readingBoundaries, state.explicitFlowRoots)) {
       if (consumed.has(element) || container && consumed.has(container)) continue;
-      if (state.captionOwners.has(container || element)) continue;
+      const source = container || element;
+      if (state.captionOwners.has(source) || state.captionOwners.has(source.closest("figcaption"))) continue;
       const tagName = element.tagName.toLowerCase();
       const selectedTitle = element === state.selectedTitleElement && (/^h[1-6]$/.test(tagName) || isFlowContainer(element) && !element.querySelector(CANDIDATE_SELECTOR));
       const isTitleCandidate = element === state.titleElement && /^h[1-6]$/.test(tagName);
@@ -7881,7 +8163,9 @@ var clipaibleArticleExtractor = (() => {
       const declaredArticleTitle = identifiesHeadline && tagName === "h1" && win.document.querySelector('meta[property="og:type"][content="article" i]') && normalizeHeadingForDedup(win.document.querySelector('meta[property="og:title"]')?.getAttribute("content") || "") === state.mainTitleText;
       const hasHeadlineRole = identifiesHeadline && (element.matches('[itemprop~="headline"],[data-type="document-title"]') || Array.from(element.classList).some((name) => /(?:^|[_-])(?:title|headline|hed)(?:$|[_-])/i.test(name.replace(/([a-z])([A-Z])/g, "$1-$2"))) || element.closest('header,[class$="__header"]'));
       if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || atStart && (tagName === "h1" || identifiesHeadline)) {
-        for (const child of Array.from(element.querySelectorAll("*"))) consumed.add(child);
+        for (const child of Array.from(element.querySelectorAll("*"))) {
+          if (child !== state.standfirstElement) consumed.add(child);
+        }
         continue;
       }
       if (shouldSkipStronglyExcluded(container || element, state.referenceRoots)) {
@@ -7889,8 +8173,8 @@ var clipaibleArticleExtractor = (() => {
         continue;
       }
       let emittedShadowCode = false;
-      for (const source of visibleShadowCode(element)) {
-        const { item, slotted } = readShadowCode(source, state.selectionExclusions);
+      for (const source2 of visibleShadowCode(element)) {
+        const { item, slotted } = readShadowCode(source2, state.selectionExclusions);
         if (!item) continue;
         content.push({ ...item, ...!emittedShadowCode && element.id ? { id: element.id } : {} });
         emittedShadowCode = true;
@@ -7969,17 +8253,32 @@ var clipaibleArticleExtractor = (() => {
         continue;
       }
       const previousCount = content.length;
-      const atomic = ["blockquote", "ul", "ol"].includes(tagName) || tagName === "table" && !isLayoutTable(element) ? projectAtomicMedia(element, elements, state, (source) => {
-        const item = createImageItem(win, source, state, constants, baseUrl);
+      const atomic = ["blockquote", "ul", "ol"].includes(tagName) || tagName === "table" && !isLayoutTable(element) ? projectAtomicMedia(element, elements, state, (source2) => {
+        const item = createImageItem(win, source2, state, constants, baseUrl);
         if (item) item.caption = getImageCaption(
           /** @type {HTMLImageElement} */
-          source,
+          source2,
           state.captionOwners,
           state.selectionExclusions
         );
         return item;
       }) : null;
       const unit = atomic?.clone || element;
+      if (atomic) {
+        for (const [host, copy] of atomic.copies) {
+          if (!host.shadowRoot || !unit.contains(copy)) continue;
+          const examples = visibleShadowCode(host).flatMap((pre) => {
+            const { item } = readShadowCode(pre, state.selectionExclusions);
+            if (!item) return [];
+            const block = element.ownerDocument.createElement("pre");
+            const code = element.ownerDocument.createElement("code");
+            code.textContent = item.text;
+            block.appendChild(code);
+            return [block];
+          });
+          if (examples.length) copy.replaceWith(...examples);
+        }
+      }
       if (tagName === "hr") {
         content.push({ type: "separator" });
         processedCount++;
@@ -8047,8 +8346,8 @@ var clipaibleArticleExtractor = (() => {
           }
         }
         if (images.length) {
-          const source = Array.from(element.querySelectorAll("img")).find((image) => image.closest("figure") === element && elements.includes(image));
-          images[images.length - 1].caption = getImageCaption(source, state.captionOwners, state.selectionExclusions);
+          const source2 = Array.from(element.querySelectorAll("img")).find((image) => image.closest("figure") === element && elements.includes(image));
+          images[images.length - 1].caption = getImageCaption(source2, state.captionOwners, state.selectionExclusions);
           for (const caption of captions.filter((caption2) => state.captionOwners.has(caption2))) {
             consumed.add(caption);
             for (const child of Array.from(caption.querySelectorAll("*"))) consumed.add(child);
@@ -8060,6 +8359,7 @@ var clipaibleArticleExtractor = (() => {
       } else if (tagName === "img") {
         const item = handleImg(win, element, state, constants, baseUrl);
         if (item) {
+          linkVideoTitle(element, item, content[content.length - 1]);
           content.push(item);
           processedCount++;
         } else {
@@ -8082,12 +8382,19 @@ var clipaibleArticleExtractor = (() => {
           processedCount++;
         }
       } else if (tagName === "ul" || tagName === "ol") {
-        const item = handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
+        const item = attachGalleryCredits(unit, atomic?.media) ? null : handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
         if (item) {
           content.push(item);
           processedCount++;
         }
       } else if (tagName === "table") {
+        const listing = readCodeTable(unit);
+        if (listing) {
+          content.push(listing);
+          for (const child of element.querySelectorAll("*")) consumed.add(child);
+          processedCount++;
+          continue;
+        }
         if (isLayoutTable(element)) continue;
         const caption = Array.from(element.children).find((child) => child.tagName === "CAPTION");
         const captionHtml = caption && serializeReadingHtml(caption, state.selectionExclusions, state.referenceRoots);
@@ -8097,7 +8404,7 @@ var clipaibleArticleExtractor = (() => {
           html: captionHtml,
           ...caption.id ? { id: caption.id } : {}
         });
-        const sourceCells = new Map(Array.from(atomic?.copies || [], ([source, copy]) => [copy, source]));
+        const sourceCells = new Map(Array.from(atomic?.copies || [], ([source2, copy]) => [copy, source2]));
         const item = handleTable(unit, state.selectionExclusions, state.referenceRoots, sourceCells);
         if (item) {
           content.push(item);
@@ -8112,9 +8419,9 @@ var clipaibleArticleExtractor = (() => {
           skippedCount++;
         }
       }
-      for (const { source, item } of atomic?.media || []) {
+      for (const { source: source2, item } of atomic?.media || []) {
         content.push(item);
-        if (item.isGraphic) content.push(...graphicReferences(source, state, constants, win, baseUrl));
+        if (item.isGraphic) content.push(...graphicReferences(source2, state, constants, win, baseUrl));
       }
       if (content.length > previousCount && !["iframe", "video", "audio"].includes(tagName)) {
         const originalMedia = ["p", "div"].includes(tagName) && element.getAttribute("data-original-text")?.trim();
@@ -8237,6 +8544,8 @@ var clipaibleArticleExtractor = (() => {
     };
   }
   function handleImg(win, element, state, constants, baseUrl) {
+    const notation = imageFormula(element);
+    if (notation) return { type: "paragraph", text: notation.outerHTML, html: notation.outerHTML };
     const emoji = readInlineEmoji(element);
     if (emoji) return { type: "paragraph", text: emoji, format: "text", ...element.id ? { id: element.id } : {} };
     const item = createImageItem(win, element, state, constants, baseUrl);
@@ -8304,6 +8613,36 @@ var clipaibleArticleExtractor = (() => {
       text,
       format: "text"
     };
+  }
+  function linkVideoTitle(image, item, previous) {
+    if (!item.alt || previous?.type !== "paragraph" || !previous.html || !/^<span\b[^<>]*>[^<>]+<\/span>$/i.test(previous.html.trim())) return;
+    const container = image.closest("[title]");
+    if (!container || container.title.trim() !== item.alt.trim() || !container.parentElement) return;
+    const title = container.querySelector("span");
+    if (!title || title.textContent.trim() !== item.alt.trim() || title.outerHTML !== previous.html.trim()) return;
+    let player = container.parentElement;
+    if (!player.querySelector("a[href]") && player.parentElement && player.childElementCount === 1) {
+      player = player.parentElement;
+    }
+    if (player.querySelectorAll("img").length !== 1 || player.closest("aside,nav,form,footer")) return;
+    const links = player.querySelectorAll("a[href]");
+    if (links.length !== 1 || !/^https?:$/.test(links[0].protocol) || links[0].username || links[0].password || links[0].matches('[rel~="sponsored"]')) return;
+    const id = links[0].pathname.split("/").pop();
+    if (!/^[\w-]{8,}$/.test(id) || !item.src.includes("/" + id + "/")) return;
+    const anchor = image.ownerDocument.createElement("a");
+    anchor.href = links[0].href;
+    anchor.textContent = item.alt;
+    previous.html = previous.text = anchor.outerHTML;
+  }
+  function readCodeTable(table) {
+    if (table.rows.length !== 1 || table.querySelector("th,caption,img,table,form,a[href]")) return null;
+    const cells = Array.from(table.rows[0].cells);
+    const code = cells.filter((cell) => cell.classList.contains("code"));
+    if (code.length !== 1 || cells.some((cell) => cell !== code[0] && !cell.matches(".gutter,.line-numbers"))) return null;
+    const lines = Array.from(code[0].querySelectorAll(".line"));
+    if (!lines.length || !code[0].querySelector(".line > code") || lines.some((line) => line.parentElement !== lines[0].parentElement) || lines.map((line) => line.textContent).join("").replace(/\s/g, "") !== code[0].textContent.replace(/\s/g, "")) return null;
+    const text = lines.map((line) => line.textContent.replace(/\u00a0/g, " ")).join("\n");
+    return handleCode(code[0], text);
   }
   function handleList(element, excludedSelectors = [], referenceRoots = null, tocRoots = []) {
     if (element.closest("blockquote")) return null;
@@ -8609,6 +8948,7 @@ var clipaibleArticleExtractor = (() => {
     const hasBodyWrapper = rootsList.some((root) => root.matches("div,section,article") && root.querySelector("p,blockquote,pre,table,ul,ol"));
     const exclusions = [...new Set(selectorValues(selectors.exclude).flatMap((selector) => Array.from(doc.querySelectorAll(selector))))].filter((node) => {
       if (containers.some((container) => node.contains(container))) return false;
+      if (node.matches("blockquote") && /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i.test(node.className) && rootsList.some((root) => root.contains(node)) && !node.closest(INTERFACE_REGIONS + ",aside,form,[inert],[hidden]") && !node.querySelector("iframe,button,input,form") && node.textContent.trim().length >= 36) return false;
       return !(hasBodyWrapper && !node.closest(INTERFACE_REGIONS) && editorialContainers.some((container) => container.contains(node)) && rootsList.every((root) => node !== root && node.contains(root)));
     });
     const elements = /* @__PURE__ */ new Set();
@@ -8728,13 +9068,16 @@ var clipaibleArticleExtractor = (() => {
         selectorRecovered = !selection.matched && !!selectedTitle && editorialScope?.contains(selectedTitle) === true;
         if (!selection.matched && !selectorRecovered) return { ...metadata, content: [], selectorMatched: false, debugInfo };
         if (selectedTitle) {
-          metadata.title = readArticleMetadataText(selectedTitle, selection.exclusions);
+          const subtitle = findSelectedTextElement(doc, selectors.subtitle, selection.exclusions);
+          const titleExclusions = subtitle && subtitle !== selectedTitle && selectedTitle.contains(subtitle) ? [...selection.exclusions, subtitle] : selection.exclusions;
+          metadata.title = readArticleMetadataText(selectedTitle, titleExclusions) || readArticleMetadataText(selectedTitle, selection.exclusions);
           const heading = selectedTitle.closest("h1,h2,h3,h4,h5,h6");
           const headingTitle = heading ? readArticleMetadataText(heading, selection.exclusions) : "";
           titleElement = heading && normalizeHeadingForDedup(headingTitle) === normalizeHeadingForDedup(metadata.title) ? heading : selectedTitle;
           selectedTitleElement = titleElement;
         }
       }
+      if (selectors?.author) metadata.author = resolveVisibleByline(doc, titleElement, selectors.author, metadata.author);
       const mainTitleText = normalizeHeadingForDedup(metadata.title);
       const masthead = findRepeatedMastheadMetadata(titleElement, metadata);
       const socialRoot = selectors ? null : findSocialReadingRoot(baseUrl, doc);
@@ -8746,16 +9089,22 @@ var clipaibleArticleExtractor = (() => {
         const bodyTitle = readLeadingDeclaredTitle(mainContent, titleElement, mainTitleText, selection?.exclusions);
         const selectedHeroes = selectorValues(selectors?.heroImage).flatMap((selector) => Array.from(doc.querySelectorAll(selector)));
         const media = discoverReadingMedia(bodyRoots, selectedHeroes);
-        const selectedSubtitle = selectorValues(selectors?.subtitle).flatMap((selector) => Array.from(doc.querySelectorAll(selector))).find((element) => !isSelectedContentExcluded(element, selection.exclusions));
+        let selectedSubtitle = selectorValues(selectors?.subtitle).flatMap((selector) => Array.from(doc.querySelectorAll(selector))).find((element) => element !== selectedTitleElement && !isSelectedContentExcluded(element, selection.exclusions));
+        if (!selectedSubtitle && selectorValues(selectors?.subtitle).length) {
+          const header = titleElement?.closest("header");
+          const leads = header?.querySelectorAll('p:is(.strapline,.subtitle,.standfirst,.dek,[itemprop~="alternativeHeadline"])');
+          if (leads?.length === 1 && !leads[0].closest('aside,nav,form,[hidden],[aria-hidden="true"]') && !isSelectedContentExcluded(leads[0], selection.exclusions)) selectedSubtitle = leads[0];
+        }
         const standfirst = selection ? { element: selectedSubtitle || null, text: selectedSubtitle ? readArticleMetadataText(selectedSubtitle) : null } : extractStandfirst(mainContent, titleElement);
         const readingRoots = [.../* @__PURE__ */ new Set([...bodyRoots, ...media.roots, ...standfirst.element ? [standfirst.element] : []])];
         const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
-        const sourceContents = bodyRoots.flatMap(findSourceContents);
+        const sourceContents = bodyRoots.flatMap((root) => findSourceContents(root, bodyRoots));
         const publisherIgnores = bodyRoots.flatMap((root) => Array.from(root.querySelectorAll(".instapaper_body .instapaper_ignore")));
         const fragmentControls = bodyRoots.flatMap((root) => Array.from(root.querySelectorAll('a[href*="#"]')).filter(isPublisherLinkAction));
         const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions).concat(
           bodyRoots.flatMap(findPublisherAccessoryRegions),
           bodyRoots.flatMap(findReplicatedCarouselSlides),
+          findEditorialRepetitions(readingRoots, selection?.exclusions, selectors?.publishDate || metadata.publishDate),
           recommendationRegions,
           sourceContents,
           publisherIgnores,
@@ -8787,6 +9136,7 @@ var clipaibleArticleExtractor = (() => {
           ...standfirst.element ? [standfirst.element] : []
         ])].filter((element) => (!selection || !isSelectedContentExcluded(element, selection.exclusions)) && !isSourceExcluded(element, interfaceRegions));
         const filteredElements = filterCandidateElements(win, allElements, constants, debugInfo, readingRoots, state.tocRoots, media.selectedIllustrations);
+        if (selectedSubtitle && selectedSubtitle.matches("p,div,span") && !filteredElements.includes(selectedSubtitle) && !selectedSubtitle.closest('nav,footer,aside,form,dialog,button,[hidden],[aria-hidden="true"]') && (selectedSubtitle.closest("header")?.contains(titleElement) || titleElement?.nextElementSibling === selectedSubtitle) && !selectedSubtitle.querySelector("a,button,form,img,video") && readArticleMetadataText(selectedSubtitle, state.selectionExclusions)) filteredElements.push(selectedSubtitle);
         const sortedElements = sortElementsInDomOrder(filteredElements);
         if (debugInfo) {
           debugInfo.foundElements = allElements.length;
@@ -8800,7 +9150,11 @@ var clipaibleArticleExtractor = (() => {
         const overlayRegions = [...loadingOverlays];
         state.selectionExclusions.push(...overlayRegions);
         const readingElements = overlayRegions.length ? sortedElements.filter((element) => !isSourceExcluded(element, overlayRegions)) : sortedElements;
-        const content2 = parseElements(win, readingElements, state, constants, baseUrl);
+        const content2 = omitRepeatedCover(parseElements(win, readingElements, state, constants, baseUrl), baseUrl);
+        const background = readSelectedBackground(win, selectedHeroes, state.selectionExclusions);
+        if (background && !content2.some((item) => item.type === "image" && matchesMetadataImage(item.src, background.src, baseUrl))) {
+          content2.unshift(background);
+        }
         const hasReadingContent2 = content2.some((item) => !["heading", "separator"].includes(item.type));
         if (hasReadingContent2 && !selection) {
           const metadataImage = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
@@ -8911,6 +9265,38 @@ var clipaibleArticleExtractor = (() => {
     const heading = element.closest("h1");
     if (heading && heading !== element && normalizeHeadingForDedup(readArticleMetadataText(heading)) === titleText) element = heading;
     return readSourceFragmentIds(element, exclusions);
+  }
+  function readSelectedBackground(win, heroes, exclusions) {
+    if (heroes.length !== 1) return null;
+    const owner = heroes[0];
+    if (!owner.matches('[role="img"][aria-label]') || owner.querySelector("img,video,canvas,svg,p,button") || owner.closest('nav,aside,form,footer,dialog,[hidden],[aria-hidden="true"]') || isSourceExcluded(owner, exclusions)) return null;
+    for (const node of [owner, ...owner.children]) {
+      const style = win.getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 160 || rect.height < 80 || style.visibility !== "visible" || isSourceExcluded(node, exclusions)) continue;
+      const url = /^url\(["']?(https?:\/\/[^"']+?)["']?\)$/.exec(style.backgroundImage)?.[1];
+      if (url) return { type: "image", isFeatured: true, src: url, alt: owner.getAttribute("aria-label"), caption: "" };
+    }
+    return null;
+  }
+  function omitRepeatedCover(content, baseUrl) {
+    const coverIndex = content.findIndex((item) => item.type === "image" && item.isFeatured);
+    if (coverIndex < 0) return content;
+    const cover = content[coverIndex];
+    if (!cover.src || cover.id || cover.isGraphic || cover.sourceFragmentIds?.length) return content;
+    if (content.some((item) => item !== cover && item.type === "image" && item.isFeatured)) return content;
+    const original = (url) => url.replace(/-\d{2,5}x\d{2,5}(?=\.(?:png|jpe?g|webp|avif)(?:[?#]|$))/i, "");
+    const crop = original(cover.src);
+    const full = crop.replace(/[-_]featured(?=\.(?:png|jpe?g|webp|avif)(?:[?#]|$))/i, "");
+    const label = (value) => (value || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+    const next = content[coverIndex + 1];
+    const credit = next?.type === "paragraph" && !next.id && !next.sourceFragmentIds?.length && !/<(a|img)\b/i.test(next.html || next.text) ? label(next.html || next.text) : "";
+    const repeatsCredit = (item) => credit && item.caption && item.caption.split(/<br\s*\/?>/i).some((line) => label(line) === credit);
+    const body = content.find((item, index) => index > coverIndex && item.type === "image" && !item.isFeatured && !item.isGraphic && item.src && (matchesMetadataImage(item.src, cover.src, baseUrl) || cover.alt && item.alt === cover.alt && matchesMetadataImage(original(item.src), crop, baseUrl) || full !== crop && repeatsCredit(item) && matchesMetadataImage(original(item.src), full, baseUrl)));
+    if (!body) return content;
+    if (cover.caption && (label(cover.caption) !== label(body.caption) || /<(a|img)\b/i.test(cover.caption))) return content;
+    const repeatedCaption = repeatsCredit(body);
+    return content.filter((item) => item !== cover && !(repeatedCaption && item === next));
   }
   return __toCommonJS(extractor_entry_exports);
 })();

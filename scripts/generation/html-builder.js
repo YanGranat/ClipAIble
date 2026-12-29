@@ -72,7 +72,18 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   
   // Clean title from soft hyphens and special characters
   const cleanedTitle = cleanTitle(title || '');
-  const normalizedTitle = cleanedTitle.trim().replace(/\s+/g, ' ').toLowerCase();
+  let titleMarkup = escapeHtml(cleanedTitle);
+  const firstBody = content.find(item => !item.isFeatured && item.type !== 'subtitle');
+  // A short post can start with a linked headline in the same paragraph as the article.
+  let leadText;
+  if (firstBody?.type === 'paragraph' && cleanedTitle && !syntheticTitle) {
+    const paragraph = documentText(firstBody, sourceUrl);
+    const linked = /^\s*<strong>(<a\b[^>]*>([^<>]+)<\/a>)<\/strong>\s*[.:—–]\s+(?=\S)/i.exec(paragraph);
+    if (linked && linked[2] === titleMarkup && /\bhref="/i.test(linked[1])) {
+      titleMarkup = linked[1];
+      leadText = paragraph.slice(linked[0].length);
+    }
+  }
   
   // Extract subtitle from content to place it in header (after title, before meta)
   let subtitleHtml = '';
@@ -105,7 +116,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
           return `${anchorTag}<h${level}${idAttr}>${sanitizedHeadingHtml}</h${level}>`;
         
         case 'paragraph':
-          const sanitizedParagraphHtml = documentText(item, sourceUrl);
+          const sanitizedParagraphHtml = item === firstBody && leadText ? leadText : documentText(item, sourceUrl);
           return `${anchorTag}<p${idAttr} translate="no" class="notranslate" data-translate="no">${sanitizedParagraphHtml}</p>`;
         
         case 'image':
@@ -117,90 +128,13 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
           if (isSeparator) {
             return `<hr class="decorative-separator"${idAttr}>`;
           }
-          // Don't use generic alt text as caption fallback (e.g., "Image", "Photo")
-          // Supports all 11 languages: en, ru, ua, de, fr, es, it, pt, zh, ja, ko
-          const isGenericAltText = (alt) => {
-            if (!alt || !alt.trim()) return false;
-            const lowerAlt = alt.trim().toLowerCase();
-            
-            // Comprehensive list of generic image alt texts in all supported languages
-            // English (en)
-            const english = ['image', 'photo', 'picture', 'img', 'image:', 'photo:', 'picture:', 'img:'];
-            
-            // Russian (ru)
-            const russian = ['изображение', 'фото', 'картинка', 'изображение:', 'фото:', 'картинка:'];
-            
-            // Ukrainian (ua)
-            const ukrainian = ['зображення', 'фотографія', 'картинка', 'зображення:', 'фотографія:', 'картинка:'];
-            
-            // German (de)
-            const german = ['bild', 'foto', 'abbildung', 'bild:', 'foto:', 'abbildung:'];
-            
-            // French (fr)
-            const french = ['image', 'photo', 'image:', 'photo:'];
-            
-            // Spanish (es)
-            const spanish = ['imagen', 'foto', 'imagen:', 'foto:'];
-            
-            // Italian (it)
-            const italian = ['immagine', 'foto', 'immagine:', 'foto:'];
-            
-            // Portuguese (pt)
-            const portuguese = ['imagem', 'foto', 'imagem:', 'foto:'];
-            
-            // Chinese (zh)
-            const chinese = ['图像', '图片', '照片', '图像:', '图片:', '照片:'];
-            
-            // Japanese (ja)
-            const japanese = ['画像', '写真', '画像:', '写真:'];
-            
-            // Korean (ko)
-            const korean = ['이미지', '사진', '그림', '이미지:', '사진:', '그림:'];
-            
-            const genericTexts = [
-              ...english,
-              ...russian,
-              ...ukrainian,
-              ...german,
-              ...french,
-              ...spanish,
-              ...italian,
-              ...portuguese,
-              ...chinese,
-              ...japanese,
-              ...korean
-            ];
-            
-            return genericTexts.includes(lowerAlt);
-          };
-          
-          // Check if caption is generic (e.g., "image3", "image1", "photo2", etc.)
-          const isGenericCaption = (caption) => {
-            if (!caption || !caption.trim()) return false;
-            const lowerCaption = caption.trim().toLowerCase();
-            
-            // Check if it matches pattern: generic word + optional number (e.g., "image3", "photo1", "img2")
-            // Pattern: word (image, photo, etc.) optionally followed by digits
-            const genericPattern = /^(image|photo|picture|img|изображение|фото|картинка|зображення|фотографія|bild|foto|abbildung|imagen|immagine|imagem|图像|图片|照片|画像|写真|이미지|사진|그림)\d*$/i;
-            if (genericPattern.test(lowerCaption)) {
-              return true;
-            }
-            
-            // Also check against the same generic texts list
-            return isGenericAltText(caption);
-          };
-          
-          const altTitle = cleanTitle(item.alt || '').trim().replace(/\s+/g, ' ').toLowerCase();
-          const altIsUrl = /^(?:https?:)?\/\/\S+$/i.test(item.alt?.trim() || '');
-          const altFallback = !item.isGraphic && item.alt && !altIsUrl && altTitle !== normalizedTitle && !isGenericAltText(item.alt) ? item.alt : '';
-          const captionText = item.caption || altFallback;
           let caption = '';
-          if (captionText && !isGenericCaption(captionText)) {
-            const captionItem = imageCaptionItem(item, altFallback);
+          if (item.caption) {
+            const captionItem = imageCaptionItem(item);
             caption = captionItem.format === 'text' ? escapeHtml(captionItem.text)
               : sanitizeHtml(captionItem.html ?? markdownToHtml(captionItem.text), sourceUrl, { allowFileProtocol: true });
           }
-          const altText = (item.alt || '').replace(/<[^>]*>/g, '');
+          const altText = item.alt || '';
           return `${anchorTag}<figure class="article-image"${idAttr}${item.tableMedia ? ' data-table-media' : ''}>
             <img src="${escapeAttr(item.src)}" alt="${escapeAttr(altText)}" data-original-src="${escapeAttr(item.src)}">
             ${caption ? `<figcaption>${caption}</figcaption>` : ''}
@@ -248,7 +182,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
   }
 
   // Count words in content
-  const wordCount = countWords(content, syntheticTitle ? '' : title, language);
+  const wordCount = countWords(content, syntheticTitle || leadText ? '' : title, language);
   
   // Build meta info block
   const metaItems = [];
@@ -296,7 +230,9 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
 
   // Generate Table of Contents if enabled (only if more than 1 heading)
   let tocHtml = '';
-  if (generateToc && headings.length > 1) {
+  const hasSections = headings.some(heading => heading.level < 5 ||
+    !/^(?:(?:source|citation|attribution|licen[cs]e)\s*:|(?:text\s+)?©|copyright\b)/i.test(heading.text.trim()));
+  if (generateToc && headings.length > 1 && hasSections) {
     // TOC generation logged in pdf.js
     const tocTitle = l10n.contents || 'Contents';
     
@@ -324,7 +260,7 @@ export function buildHtmlForPdf(content, title, author, styles, sourceUrl = '', 
 <body translate="no" class="notranslate" data-translate="no">
   <article class="article" dir="${direction}">
     <header class="article-header">
-      <h1 class="article-title"${titleAnchor}>${escapeHtml(cleanedTitle)}</h1>
+      <h1 class="article-title"${titleAnchor}>${titleMarkup}</h1>
       ${subtitleHtml}
       ${metaHtml}
     </header>

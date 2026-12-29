@@ -198,6 +198,20 @@ export function processMathElements(container, runtimeInputs = new Map()) {
   }
 }
 
+/** Recover the author's TeX when a publication uses an image to display it. */
+export function imageFormula(element) {
+  if (!element.matches('img.formula[source],img[data-latex],img[data-tex]') ||
+      element.closest('pre,code,[aria-hidden="true"]')) return null;
+  const tex = (element.getAttribute('data-latex') || element.getAttribute('data-tex') ||
+    element.getAttribute('source') || '').trim();
+  if (!tex || tex.length > 4096 || tex.includes('$') || tex !== element.getAttribute('alt')?.trim()) return null;
+  const notation = element.ownerDocument.createElement('span');
+  notation.className = 'math-tex';
+  notation.textContent = '$' + tex + '$';
+  if (element.id) notation.id = element.id;
+  return notation;
+}
+
 const clonedMathInputs = new WeakMap();
 
 function getRenderedMathInputs(root) {
@@ -277,6 +291,45 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
   // Clone to avoid modifying original
   const copies = new Map();
   let clone = /** @type {Element} */ (cloneWithoutRepeatedNoteTooltips(p, referenceRoots, excludedSelectors, copies));
+  for (const link of clone.querySelectorAll('a.google-anno[href="#"][data-google-interstitial]')) {
+    if (!link.id && !link.querySelector('img,math,svg')) link.replaceWith(...link.childNodes);
+  }
+  if (p.matches('blockquote') && /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i.test(p.className)) {
+    for (const link of clone.querySelectorAll('a[href][aria-label]')) {
+      if (/^share (?:on|via|to) /i.test(link.getAttribute('aria-label')) && link.textContent.trim()) {
+        link.replaceWith(...link.childNodes);
+      }
+    }
+    for (const mark of clone.querySelectorAll('div,span')) {
+      if (/^[“”„«»]$/.test(mark.textContent.trim()) && !mark.querySelector('img,a,svg')) mark.remove();
+    }
+  }
+  if (p.matches('p') && !p.closest('blockquote,figcaption') && !p.querySelector('code,math,video,img')) {
+    const lastLink = clone.lastElementChild;
+    if (lastLink?.matches('a[href]') && /(?:coupon|promo|discount) codes?$/i.test(lastLink.textContent.trim()) &&
+        lastLink.previousSibling?.nodeType === 3 && lastLink.nextSibling === clone.lastChild &&
+        /[.!?]\s+\((?:use|try|check out) (?:our|these)\s+$/i.test(lastLink.previousSibling.textContent) &&
+        /^\s+to (?:save|get)\b[^()]{1,90}\.\)\s*$/i.test(lastLink.nextSibling?.textContent || '')) {
+      lastLink.previousSibling.textContent = lastLink.previousSibling.textContent.replace(/\s+\([^()]+$/, '');
+      lastLink.nextSibling.remove();
+      lastLink.remove();
+    }
+    const offer = clone.lastElementChild;
+    if (offer?.matches('strong,b') && !offer.nextSibling?.textContent?.trim() &&
+        /^for a limited time\b/i.test(offer.textContent.trim()) && offer.textContent.length < 180 &&
+        offer.querySelector('a[href*="promo" i],a[href*="/offers/" i],a[rel~="sponsored"]')) offer.remove();
+    const breaks = clone.querySelectorAll('br + br');
+    const divider = breaks[breaks.length - 1];
+    if (divider) {
+      const range = clone.ownerDocument.createRange();
+      range.selectNodeContents(clone);
+      range.setStartBefore(divider.previousElementSibling);
+      const tail = range.cloneContents();
+      if (/^want more [^?]{1,60}\?\s*(?:check out|visit|see|browse)\b/i.test(tail.textContent.trim()) &&
+          tail.textContent.length < 250 && tail.querySelectorAll('a[href]').length >= 2 &&
+          tail.querySelector('a[href*="/tag/"],a[href*="/archive"],a[href*="/playlist"]')) range.deleteContents();
+    }
+  }
   for (const source of [p, ...Array.from(p.querySelectorAll('form'))]) {
     if (!isSubscriptionFormContent(source)) continue;
     const copy = copies.get(source);
@@ -297,6 +350,10 @@ export function serializeReadingHtml(p, excludedSelectors = [], referenceRoots =
     clone = wrapper;
   }
   materializeAnnotationReferences(clone);
+  for (const image of clone.querySelectorAll('img')) {
+    const formula = imageFormula(image);
+    if (formula) image.replaceWith(formula);
+  }
 
   // Preserve supported semantic math and the original notation fallback.
   for (const source of p.querySelectorAll('script[type^="math/tex"]')) {

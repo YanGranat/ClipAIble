@@ -308,9 +308,18 @@ function ownsArticleByline(element, title) {
   return element.matches('a[rel~="author"]') && article === (headlineArticle ?? null);
 }
 
+const CATEGORY_LINKS = '[rel~="category"],[rel~="tag"],.postcategory,a[href*="/category/"],a[href*="/tag/"]';
+const BYLINE_EXTRAS = 'time,[itemprop~="datePublished"],' + CATEGORY_LINKS;
+
 /** Prefer an expanded name over initials only when both labels identify the same profile. */
 function readAuthorProfileName(element, baseUrl) {
-  const readLabel = node => readArticleMetadataText(node, ['time,[itemprop~="datePublished"]']).replace(/^by\s+/i, '').trim();
+  const readLabel = node => {
+    if (node.closest(BYLINE_EXTRAS)) return '';
+    const text = readArticleMetadataText(node, [BYLINE_EXTRAS]).replace(/^by\s+/i, '').trim();
+    if (!node.querySelector('br')) return text;
+    const date = text.match(/\s+(\d{1,2}\s+\p{L}{3,12}\s+\d{4}|\p{L}{3,12}\s+\d{1,2},?\s+\d{4}|\d{4}-\d\d-\d\d)$/u);
+    return date && Number.isFinite(Date.parse(date[1])) ? text.slice(0, date.index).trim() : text;
+  };
   const label = readLabel(element);
   const anchor = element.closest('a[href]');
   const initials = label.replace(/[\s.\u00b7-]/g, '');
@@ -369,7 +378,7 @@ function readHeadlineByline(title, baseUrl) {
     const [group] = groups;
     if (!group || !groups.every(candidate => group.contains(candidate))) continue;
     const names = Array.from(group.querySelectorAll('a[href]'))
-      .filter(link => !link.closest('time,[itemprop~="datePublished"]'))
+      .filter(link => !link.closest(BYLINE_EXTRAS))
       .map(link => isArticleAuthorCandidate(link) ? readAuthorProfileName(link, baseUrl) : readResponsiveAuthorName(link))
       .filter(name => /^[\p{L}\p{M}][\p{L}\p{M} .’'\-·]{1,98}$/u.test(name));
     if (names.length) return [...new Set(names)].join(', ');
@@ -420,6 +429,9 @@ export function extractMetadata(doc, baseUrl, titleElement = findArticleTitleEle
       }
       for (const element of elements) {
         if (element.tagName !== 'META' && !ownsArticleByline(element, titleElement)) continue;
+        if (element.matches('.byline') && element.querySelector(CATEGORY_LINKS) &&
+            element.querySelector('a[href]') && !element.querySelector('[rel~="author"],[itemprop~="author"],.author') &&
+            Array.from(element.querySelectorAll('a[href]')).every(link => link.closest(BYLINE_EXTRAS + ',[href*="#comment"]'))) continue;
         const author = readAuthorLabel(element, baseUrl);
         if (author) { metadata.author = author; break; }
       }
@@ -474,6 +486,30 @@ export function findArticleTitleElement(doc) {
     if (heading) return heading;
   }
   return null;
+}
+
+/** Use an alternate byline only when the publication visibly identifies each writer. */
+export function resolveVisibleByline(doc, headline, candidate, current) {
+  if (!headline || typeof candidate !== 'string' || !candidate.trim() || candidate.length > 450) return current;
+  const compact = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const names = candidate.split(/\s*(?:,|;| & | and )\s*/i).map(compact).filter(Boolean);
+  if (!names.length || names.some(name => name.length < 2) || compact(candidate) === compact(current)) return current;
+  const scope = headline.closest('article,[role~="article"],main,[role~="main"]') || doc;
+  const labels = [];
+  for (const element of scope.querySelectorAll('[rel~="author"],[itemprop~="author"],[class*="author" i],[class*="byline" i]')) {
+    if (element.matches('article,main,img,svg') || element.closest('footer,nav,aside,form,[hidden],[aria-hidden="true"]') ||
+        element.querySelector('article,h1,figure,table') || element.textContent.length > 1200 ||
+        !ownsArticleByline(element, headline) || element.closest('article') !== headline.closest('article')) continue;
+    const text = readArticleMetadataText(element, [BYLINE_EXTRAS]);
+    if (text) labels.push(text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+  }
+  const matches = name => labels.some(words => words.some((word, index) => {
+    let part = word;
+    while (part.length < name.length && index + 1 < words.length) part += words[++index];
+    return part === name;
+  }));
+  if (names.length === 1 && current && matches(compact(current)) && !compact(current).startsWith(names[0])) return current;
+  return names.every(matches) ? candidate.trim() : current;
 }
 
 /** A rendered article masthead can repeat metadata already used by the export. */

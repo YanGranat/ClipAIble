@@ -61,6 +61,10 @@ export function resolveContentSelection(doc, selectors) {
   const exclusions = [...new Set(selectorValues(selectors.exclude)
     .flatMap(selector => Array.from(doc.querySelectorAll(selector))))].filter(node => {
       if (containers.some(container => node.contains(container))) return false;
+      // A pull quote may be the only occurrence. Deduplicate it against the actual prose instead.
+      if (node.matches('blockquote') && /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i.test(node.className) &&
+          rootsList.some(root => root.contains(node)) && !node.closest(INTERFACE_REGIONS + ',aside,form,[inert],[hidden]') &&
+          !node.querySelector('iframe,button,input,form') && node.textContent.trim().length >= 36) return false;
       // A shared layout wrapper should not exclude the entire positive body selection.
       return !(hasBodyWrapper && !node.closest(INTERFACE_REGIONS) &&
         editorialContainers.some(container => container.contains(node)) &&

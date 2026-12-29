@@ -28,7 +28,9 @@ Keep introductions and section headings, prose, lists, code, tables, figures and
 
 Use stable selectors that match the supplied HTML and can be reused on the site. Prefer semantic containers or roles and descriptive classes or attributes. Avoid generated classes, state classes, and per-entry IDs. Choose the actual visible title element, scoped to the title text if a byline is marked separately.
 
-Exclude the containers for comments, recommendations and their images, site navigation, ads, profiles, sharing, subscription controls, and translation banners. Keep the featured image, any standfirst, and the publication’s own table of contents. Narrow any exclusion that would also remove authored material.`),
+Exclude comments, related stories and their images, navigation, ads, profiles, sharing controls, subscription prompts, player controls, file download panels, press contacts and translation banners. Keep quotations and attribution, including pull quotes. Do not exclude a quote just because it has a share link. Keep the featured image, any standfirst, figure captions, credits and the publication’s own table of contents.
+
+Check that each positive selector matches the supplied markup. An exclusion removes the whole matching subtree. Never exclude a body root, a lead paragraph, a section heading, a figure or the parent of a required block. If there is no distinct subtitle or cover, leave the corresponding field empty.`),
 
   extractArticle: definePrompt('extract', "AI Extract", `You are a content extraction tool. Extract the main article content from HTML EXACTLY as it appears.
 

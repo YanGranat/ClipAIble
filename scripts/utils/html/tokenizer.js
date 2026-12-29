@@ -47,7 +47,12 @@ export function tokenizeHtml(value, { skipRawText = false } = {}) {
     for (; end < input.length; end++) {
       const char = input[end];
       if (quote) { if (char === quote) quote = ''; }
-      else if (char === '"' || char === "'") quote = char;
+      else if (char === '"' || char === "'") {
+        // DOM serialization can retain a stray quote in an attribute name.
+        let previous = end - 1;
+        while (previous > start && /\s/.test(input[previous])) previous--;
+        if (!skipRawText || input[previous] === '=') quote = char;
+      }
       else if (char === '>') break;
     }
     if (end === input.length) {

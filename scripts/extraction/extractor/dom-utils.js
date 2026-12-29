@@ -8,7 +8,9 @@ export const MATHJAX_COMMON_HTML = '.mjx-chtml';
 
 /** An emoji image represents text in the sentence that owns it. */
 export function readInlineEmoji(element) {
-  if (!element.matches('img.emoji[alt]')) return '';
+  if (!element.matches('img[alt]')) return '';
+  if (!element.classList.contains('emoji') && !(element.style?.height === '1em' &&
+      element.closest('p,li,blockquote,span') && !element.closest('figure'))) return '';
   const alt = element.getAttribute('alt').trim();
   return /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200d]+$/u.test(alt) &&
     /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(alt) ? alt : '';
@@ -447,12 +449,19 @@ export function cloneReadingContent(element, exclusions = [], copyMap = null, { 
         continue;
       }
     }
+    if (!literal && original.matches('div,p') && original.closest('figcaption') &&
+        (copy.previousElementSibling || copy.previousSibling?.textContent?.trim()) && style?.display === 'block') {
+      copy.before(clone.ownerDocument.createElement('br'), '\n');
+    }
     if (!original.matches('span,a,button,b,i,em,strong,small,sup,sub') ||
         literal) continue;
     const adjacentText = original.nextSibling?.textContent || '';
-    if (/^(?:left|right|inline-start|inline-end)$/.test(style?.float || '') &&
-        /^\p{L}\p{M}*$/u.test(original.textContent || '') && /^[\p{L}\p{N}]/u.test(adjacentText)) continue;
+    if ((/^(?:left|right|inline-start|inline-end)$/.test(style?.float || '') ||
+        original.matches('.dropcap,.drop-cap')) &&
+        /^[\p{Pi}“‘„«"']?\p{L}\p{M}*$/u.test(original.textContent || '') && /^[\p{L}\p{N}]/u.test(adjacentText)) continue;
     const parentStyle = original.parentElement && original.ownerDocument.defaultView?.getComputedStyle(original.parentElement);
+    // Flex and grid items are blockified even when the whole label is inline.
+    if (['inline-flex', 'inline-grid'].includes(parentStyle?.display)) continue;
     if (['block', 'flex', 'grid', 'table', 'table-row'].includes(style?.display) ||
         ['flex', 'grid'].includes(parentStyle?.display)) {
       copy.before(clone.ownerDocument.createElement('br'), '\n');
@@ -559,6 +568,7 @@ export function readArticleMetadataText(element, exclusions = []) {
     if (style?.display === 'none' || (!style && node.hasAttribute('hidden'))) return '';
   }
   const clone = cloneWithoutRepeatedNoteTooltips(element, null, exclusions);
+  for (const br of clone.querySelectorAll('br')) br.replaceWith(' ');
   for (const control of Array.from(clone.querySelectorAll('.mw-editsection'))) {
     if (!control.closest('pre,code,math,mjx-container,.MathJax,.katex')) control.remove();
   }

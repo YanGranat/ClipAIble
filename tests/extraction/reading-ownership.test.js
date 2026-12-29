@@ -4,6 +4,7 @@ import { collectAnnotationTargets } from '../../scripts/extraction/extractor/ann
 import { generateExtractAutomaticallyInlined } from '../../scripts/extraction/extractor/builder.js';
 import { findReplicatedCarouselSlides } from '../../scripts/extraction/extractor/reading-context.js';
 import { isPublisherLinkAction } from '../../scripts/extraction/extractor/dom-utils.js';
+import { trimHtmlForAnalysis } from '../../scripts/extraction/html-utils.js';
 
 const pages = [];
 let source;
@@ -27,6 +28,231 @@ async function extract(body, selectors = {}, prepare = () => {}) {
   return { ...result, plain: node.textContent.replace(/\s+/g, ' ').trim() };
 }
 describe('Reading ownership', () => {
+  it('skips dynamically inserted player descriptions without dropping surrounding text and artwork', async () => {
+    const r = await extract('<article><h1>Field report</h1><h2>From the field</h2>' +
+      '<div role="application" aria-label="Video player"><video></video><div role="slider"></div><p>Player description</p></div>' +
+      '<p>The field equipment was moved to the second site.</p><div role="application" aria-label="Measurements">' +
+      '<p>Independent observation.</p><figure><img src="/data.jpg" width="640" height="320"></figure></div></article>');
+    expect(r.plain).not.toContain('Player description');
+    expect(r.plain).toContain('From the field');
+    expect(r.plain).toContain('Independent observation');
+    expect(r.content.some(item => item.src?.endsWith('/data.jpg'))).toBe(true);
+  });
+
+  it('discards injected ad controls without dropping the annotated article word or a source link', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Read the <a href="#" class="google-anno" data-google-interstitial="false"><span>survey</span></a> ' +
+      '<a href="/original">report</a>.<span class="google-anno-sc" role="link" data-google-interstitial="false" aria-label="Shop now"><svg></svg>Shop now</span></p>' +
+      '<p>Compare the samples. (Use our <a href="/deals">discount code</a> to save money.)</p>' +
+      '<p>The term <a href="/terms">discount code</a> occurs in the paper.</p></article>');
+    expect(r.plain).toContain('Read the survey report.');
+    expect(r.plain).toContain('Compare the samples.');
+    expect(r.plain).toContain('discount code occurs in the paper.');
+    expect(r.plain).not.toMatch(/Shop now|save money/);
+    expect(r.content[0].html).toContain('/original');
+    expect(r.content[0].html).not.toContain('href="#"');
+  });
+
+  it('keeps the actual watch link on its matching poster title, never an unrelated action', async () => {
+    for (const slug of ['clip12345', 'other5678']) {
+      const r = await extract('<article><h1>Field report</h1><p>Recording of the event.</p><div class="video">' +
+        '<div><div title="An expedition"><span class="video-title">An expedition</span><img src="/media/clip12345/large.png" alt="An expedition" width="860" height="500"></div></div>' +
+        '<a href="/watch/' + slug + '">Play</a></div></article>', { exclude: ['.video > a'] });
+      expect(r.plain).toContain('An expedition');
+      expect(r.content.some(x => x.html?.includes('/watch/'))).toBe(slug === 'clip12345');
+    }
+  });
+
+  it('recognizes an interactive contents list even if the toggle has a label', async () => {
+    const r = await extract('<article><h1>Field report</h1><section><div class="table-of-content"><div>Table of Contents</div>' +
+      '<button><span>Toggle navigation</span></button><ul><li><a href="#north">North!</a></li><li><a href="#south">South</a></li></ul></div>' +
+      '<div id="north"><h2>North</h2></div><p>Notes from the morning.</p></section><section><div id="south"><h2>South</h2></div><p>Evening observations.</p></section></article>', { content: 'section' });
+    expect(r.plain).not.toMatch(/Table of Contents|Toggle navigation|North!/);
+    expect(r.plain).toContain('Evening observations.');
+  });
+
+  it('keeps a caption with each photo instead of listing gallery alt text separately', async () => {
+    const row = i => '<li><img width="710" height="500" src="/view-' + i + '.jpg" alt="View ' + i + '"><div class="credit">Photo ' + i + '</div></li>';
+    const html = '<article><h1>Field report</h1><p>Site views.</p><ul>' + row(1) + row(2) + '</ul></article>';
+    const r = await extract(html);
+    expect(r.content.map(x => x.type)).toEqual(['paragraph','image','image']);
+    expect(r.content.slice(1).map(x => x.caption)).toEqual(['Photo 1','Photo 2']);
+    const normal = await extract(html.replace('Photo 1</div>', 'Photo 1</div>Notes from the field.'));
+    expect(normal.plain).toContain('Notes from the field.');
+  });
+
+  it('keeps quote text and attribution without a separate quotation mark or a share link', async () => {
+    const r = await extract('<article><h1>Field report</h1><blockquote class="pullquote"><p><a href="/share" aria-label="Share on social media">A remarkable observation from the first visit.</a></p><span>“</span><cite>Research team</cite></blockquote></article>');
+    expect(r.plain).toContain('A remarkable observation');
+    expect(r.plain).toContain('Research team');
+    expect(r.plain).not.toContain('“');
+    expect(r.content[0].html).not.toContain('/share');
+  });
+
+  it('retains narrative links while omitting a separate promotional call to action', async () => {
+    const r = await extract('<article><h1>Field report</h1><h2>Sample<br>summary</h2>' +
+      '<p>The <a href="/manual">manual</a> provides the details. <strong>For a limited time get <a href="/promo/">a discount</a>.</strong></p>' +
+      '<p>Check out my course <a href="/course">here</a> or subscribe to my newsletter <a href="/news">here</a>.</p>' +
+      '<p>I declined to buy my book online or subscribe to my newsletter. <a href="/reason">Reason</a> <a href="/source">Source</a></p>' +
+      '<p>The survey is complete.<br><br>Want more data? Browse <a href="/tag/info">stories</a> and <a href="/archive">the archive</a>.</p></article>');
+    expect(r.plain).toContain('Sample summary');
+    expect(r.plain).toContain('manual');
+    expect(r.plain).toContain('I declined');
+    expect(r.plain).toContain('The survey is complete.');
+    expect(r.plain).not.toMatch(/discount|Check out my course|Want more/);
+  });
+
+  it('retains a visible photo inside a layout widget and a public poster for a temporary video', async () => {
+    const r = await extract('<article><h1>Field report</h1><div class="widget"><figure class="cover"><img width="750" height="480" src="/cover.jpg"><figcaption>Site</figcaption></figure></div>' +
+      '<section><p>Notes from the expedition.</p><video src="blob:https://example.test/temporary" poster="/frame.jpg"></video></section></article>', {content:'section', heroImage:'.cover'});
+    expect(r.content.filter(item => item.type === 'image').map(item => item.src)).toEqual(['https://example.test/cover.jpg','https://example.test/frame.jpg']);
+  });
+
+  it('reads highlighted code tables as lines, preserving punctuation and spaces between tokens', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Repeat the following command.</p>' +
+      '<table><tr><td class="gutter">1 2</td><td class="code"><div class="line"><code>show</code> <code>path</code><code>/file</code></div>' +
+      '<div class="line"><code>&nbsp;&nbsp;go</code><code>:80</code></div></td></tr></table></article>');
+    expect(r.content.map(item => item.type)).toEqual(['paragraph', 'code']);
+    expect(r.content[1].text).toBe('show path/file\n  go:80');
+  });
+
+  it('preserves an original quoted passage when a broad exclusion matches all pull quotes', async () => {
+    const original = 'This observation only occurs inside the quoted passage.';
+    const repeated = 'This other passage occurs in the introduction as well.';
+    const r = await extract('<article><h1>Field report</h1><p>' + repeated + '</p>' +
+      '<blockquote class="pull-quote"><p>' + original + '</p></blockquote>' +
+      '<blockquote class="pull-quote"><p>' + repeated + '</p></blockquote></article>', { exclude: ['blockquote.pull-quote'] });
+    expect(r.plain.split(original)).toHaveLength(2);
+    expect(r.plain.split(repeated)).toHaveLength(2);
+  });
+
+  it('keeps a separately wrapped caption in one place, including its credit', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Data from the field.</p><div><figure><img width="540" height="380" src="/field.jpg"></figure>' +
+      '<figcaption><div>Field observations.</div><div>Photo by the team.</div></figcaption></div></article>');
+    expect(r.plain.split('Field observations.')).toHaveLength(2);
+    expect(r.plain.split('Photo by the team.')).toHaveLength(2);
+  });
+
+  it('only removes a renamed cover crop when its credit appears on the full photograph', async () => {
+    for (const credit of ['Field office', 'Another contributor']) {
+      const r = await extract('<article><h1>Field report</h1><figure class="cover"><img src="/map-featured-700x300.jpg" width="700" height="300"></figure>' +
+        '<section><p>' + credit + '</p><p>The map follows.</p><figure><img src="/map-950x750.jpg" width="950" height="750">' +
+        '<figcaption>The full map.<div>Field office</div></figcaption></figure></section></article>', { content: 'section', heroImage: '.cover' });
+      expect(r.content.filter(x => x.type === 'image')).toHaveLength(credit === 'Field office' ? 1 : 2);
+      expect(r.plain.split(credit)).toHaveLength(2);
+    }
+  });
+
+  it('keeps a captioned photograph showing a logo and excludes a labelled display ad', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Signs in the field.</p>' +
+      '<div><p>Advertisement</p><figure><a href="/offer"><img width="560" height="440" src="/book.jpg"></a></figure></div>' +
+      '<figure><img class="block-image-ads" width="860" height="620" src="/sign-logo-detail.jpg" alt="A blue mark on a sign"><figcaption>Mark on the north side.</figcaption></figure></article>');
+    expect(r.content.filter(x => x.type === 'image').map(x => x.src)).toEqual(['https://example.test/sign-logo-detail.jpg']);
+  });
+
+  it('keeps quoted drop caps and inline flex labels together with the following prose', async () => {
+    const r = await extract('<article><h1>Field report</h1><p><span class="dropcap" style="float:left;display:block">“A</span>fter the first test,” she said.</p>' +
+      '<p>See <a href="/report" style="display:inline-flex"><span style="display:block">the report</span></a>.</p></article>');
+    expect(r.plain).toContain('“After the first test,” she said.');
+    expect(r.content.filter(item => item.type === 'paragraph')).toHaveLength(2);
+    expect(r.content.map(item => item.html).join('')).not.toMatch(/<br\b/);
+  });
+
+  it('separates block photo credits and removes linked promotional figures without a caption', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Observed from the north.</p>' +
+      '<figure><img src="/site.jpg" width="720" height="480"><figcaption>Field site<div>Survey team</div></figcaption></figure>' +
+      '<figure class="promo"><a href="/offer"><img src="/offer.jpg" width="720" height="200"></a></figure></article>');
+    const images = r.content.filter(item => item.type === 'image');
+    expect(images).toHaveLength(1);
+    expect(images[0].caption).toMatch(/Field site(?:<br\s*\/?>|\s)+.*Survey team/s);
+  });
+
+  it('preserves following sections after a stray quote in an attribute name', () => {
+    const input = '<header class="masthead" "=""><span title="A > B">Menu</span></header>' +
+      '<main><article><p>Visible text.</p><div hidden>Private block</div></article></main>';
+    const analysis = trimHtmlForAnalysis(input);
+    expect(trimHtmlForAnalysis('<header "=""></header><main><p>Preserved.</p></main>')).toContain('Preserved.');
+    expect(analysis).toContain('<main><article><p>Visible text.</p>');
+    expect(analysis).not.toContain('Private block');
+  });
+
+  it('removes inline accessibility hints without splitting the sentence or link', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>Read the <a href="/detail">notes' +
+      '<span class="hint">External link</span></a>, then check the results.</p></article>', { exclude: ['.hint'] });
+    expect(r.content).toHaveLength(1);
+    expect(r.plain).toBe('Read the notes, then check the results.');
+    expect(r.content[0].html).toContain('</a>, then');
+  });
+
+  it('renders a nested standfirst once and prefers a verified visible byline', async () => {
+    const html = '<meta name="author" content="Editorial Desk"><article><h1>Field report' +
+      '<span class="summary">Evidence from the first site.</span></h1><a class="post-author-name">Reese Parker</a>' +
+      '<div class="prose"><p>Surveyors completed the first round of measurements.</p></div></article>';
+    const r = await extract(html, { subtitle: 'h1 .summary', content: '.prose', author: 'Reese Parker' });
+    expect(r.title).toBe('Field report');
+    expect(r.author).toBe('Reese Parker');
+    expect(r.content.filter(item => item.type === 'subtitle')).toHaveLength(1);
+    expect((await extract(html, { author: 'Someone Else' })).author).toBe('Editorial Desk');
+  });
+
+  it('retains unique quotations while suppressing repeated pull quotes and attribution', async () => {
+    const line = 'A reliable result requires more than a single measurement.';
+    const r = await extract('<article><h1>Field report</h1><p>She said, “' + line + '”</p>' +
+      '<aside class="pullquote"><p>' + line + '</p><cite>Speaker</cite></aside>' +
+      '<p class="pull-quote">The second expedition also documented the weather conditions.</p>' +
+      '<p>These are the final notes.</p></article>');
+    expect(r.plain.split(line)).toHaveLength(2);
+    expect(r.plain).not.toContain('Speaker');
+    expect(r.plain).toContain('second expedition');
+  });
+
+  it('keeps zoomable illustrations with optional alternatives while leaving controls behind', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>A map of the area follows.</p>' +
+      '<figure><button class="lightbox-trigger" aria-label="Enlarge"><img src="/plan.jpg" width="680" height="320" alt=""></button><figcaption>Site plan</figcaption></figure>' +
+      '<div class="image--has-modal" role="button" data-media-modal-trigger="viewer"><figure><picture><img width="680" height="320" src="/survey.jpg"></picture></figure></div>' +
+      '<button><img src="/share.png" width="300" height="200">Share</button>' +
+      '<div role="dialog"><figure><img width="680" height="320" src="/overlay.jpg"></figure></div></article>');
+    expect(r.content.filter(i => i.type === 'image').map(i => i.src)).toEqual(['https://example.test/plan.jpg','https://example.test/survey.jpg']);
+    expect(r.plain.split('Site plan')).toHaveLength(2);
+  });
+
+  it('drops only a repeated decorative cover, retaining distinct in-body occurrences', async () => {
+    const figure = '<figure><img width="850" height="540" src="/a.png?w=850" alt="A survey"><figcaption>Original view</figcaption></figure>';
+    const r = await extract('<article><h1>Field report</h1><figure class="cover"><img width="1000" height="650" src="/a.png?w=1000" alt="A survey"></figure>' +
+      '<section><p>Before the work.</p>' + figure + '<p>After the work.</p>' + figure + '</section></article>',
+      { content: 'section', heroImage: '.cover' });
+    expect(r.content.filter(i => i.type === 'image')).toHaveLength(2);
+    expect(r.content[0].type).toBe('paragraph');
+  });
+
+  it('keeps surrounding words and mathematical images in the same paragraph and list item', async () => {
+    const expression = '<img class="formula" source="x_1" alt="x_1" src="/x.svg">';
+    const r = await extract('<article><h1>Field report</h1><p>The input ' + expression +
+      ', and the result.</p><ul><li>Set ' + expression + ' first.</li></ul></article>');
+    expect(r.content.map(c => c.type)).toEqual(['paragraph','list']);
+    expect(r.content[0].html).toContain('<span class="math-tex">$x_1$</span>,');
+    expect(r.content[1].items[0].html).toContain('$x_1$');
+  });
+
+  it('keeps code examples embedded inside an ordered step in position', async () => {
+    const r = await extract('<article><h1>Field report</h1><ol><li>Start.<code-sample></code-sample>Finish.</li></ol></article>',
+      {}, doc => {
+        const root = doc.querySelector('code-sample').attachShadow({ mode: 'open' });
+        root.innerHTML = '<button>Copy</button><pre><code>if (x &lt; 2) return;</code></pre>';
+        root.querySelector('pre').getBoundingClientRect = () => ({ width: 200, height: 60 });
+      });
+    const html = r.content.find(i => i.type === 'list').items[0].html;
+    expect(html).toMatch(/Start\.[\s\S]*<pre><code>if \(x &lt; 2\) return;<\/code><\/pre>[\s\S]*Finish\./);
+    expect(html).not.toContain('Copy');
+  });
+
+  it('omits press contacts after an explicit end marker and retains the following bibliography', async () => {
+    const r = await extract('<article><h1>Field report</h1><p>The final report has been published.</p>' +
+      '<p>-end-</p><p>Press contacts</p><p><a href="mailto:desk@example.org">desk@example.org</a></p>' +
+      '<section><h2>References</h2><p>Annual review of field measurements.</p></section></article>');
+    expect(r.plain).not.toMatch(/contacts|desk@|-end-/);
+    expect(r.plain).toContain('Annual review');
+  });
+
   it('preserves a declared article body inside a publishing widget', async () => {
     const result = await extract(
       '<div class="widget"><div><h1>Field report</h1><div itemprop="articleBody">' +

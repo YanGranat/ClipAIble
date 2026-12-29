@@ -4,7 +4,7 @@
 
 import { createDebugInfo } from './debug.js';
 import { waitForContentLoad } from './spa.js';
-import { extractMetadata, findArticleTitleElement, findRepeatedMastheadMetadata } from './metadata.js';
+import { extractMetadata, findArticleTitleElement, findRepeatedMastheadMetadata, resolveVisibleByline } from './metadata.js';
 import { findAttachedAbstract, findMainContent, findSeparatedArticleBody } from './discover.js';
 import { createDeferredFigureImageRecovery, discoverReadingMedia, extractMetadataImage, findMetadataLeadImage, getImageCaption, hasSourceReadingMedia, matchesMetadataImage } from './images.js';
 import { isPublisherLinkAction, isSourceExcluded, readArticleMetadataText, readSourceFragmentIds } from './dom-utils.js';
@@ -15,7 +15,7 @@ import { resolveContentSelection, isSelectedContentExcluded, findSelectedTextEle
 import { findPublisherFormRegions, isExcluded } from './filters.js';
 import { normalizeHeadingForDedup } from './text-utils.js';
 import { findSocialReadingRoot, findFallbackReadingRoots } from './fallbacks.js';
-import { findPublisherAccessoryRegions, findRecommendationRegions, findReplicatedCarouselSlides, findSourceContents, isEditorialOwner, isNewsletterEdition, isSemanticReadingScope } from './reading-context.js';
+import { findEditorialRepetitions, findPublisherAccessoryRegions, findRecommendationRegions, findReplicatedCarouselSlides, findSourceContents, isEditorialOwner, isNewsletterEdition, isSemanticReadingScope } from './reading-context.js';
 import { CONSTANTS } from './constants.js';
 import { CONFIG, getDocumentLanguageTag } from '../../utils/config.js';
 import { isSameReadingPage } from '../page-address.js';
@@ -86,7 +86,10 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       selectorRecovered = !selection.matched && !!selectedTitle && editorialScope?.contains(selectedTitle) === true;
       if (!selection.matched && !selectorRecovered) return { ...metadata, content: [], selectorMatched: false, debugInfo };
       if (selectedTitle) {
-        metadata.title = readArticleMetadataText(selectedTitle, selection.exclusions);
+        const subtitle = findSelectedTextElement(doc, selectors.subtitle, selection.exclusions);
+        const titleExclusions = subtitle && subtitle !== selectedTitle && selectedTitle.contains(subtitle)
+          ? [...selection.exclusions, subtitle] : selection.exclusions;
+        metadata.title = readArticleMetadataText(selectedTitle, titleExclusions) || readArticleMetadataText(selectedTitle, selection.exclusions);
         const heading = selectedTitle.closest('h1,h2,h3,h4,h5,h6');
         const headingTitle = heading ? readArticleMetadataText(heading, selection.exclusions) : '';
         titleElement = heading && normalizeHeadingForDedup(headingTitle) === normalizeHeadingForDedup(metadata.title)
@@ -94,6 +97,7 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         selectedTitleElement = titleElement;
       }
     }
+    if (selectors?.author) metadata.author = resolveVisibleByline(doc, titleElement, selectors.author, metadata.author);
     const mainTitleText = normalizeHeadingForDedup(metadata.title);
     const masthead = findRepeatedMastheadMetadata(titleElement, metadata);
     
@@ -110,20 +114,27 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       const selectedHeroes = selectorValues(selectors?.heroImage)
         .flatMap(selector => Array.from(doc.querySelectorAll(selector)));
       const media = discoverReadingMedia(bodyRoots, selectedHeroes);
-      const selectedSubtitle = selectorValues(selectors?.subtitle)
+      let selectedSubtitle = selectorValues(selectors?.subtitle)
         .flatMap(selector => Array.from(doc.querySelectorAll(selector)))
-        .find(element => !isSelectedContentExcluded(element, selection.exclusions));
+        .find(element => element !== selectedTitleElement && !isSelectedContentExcluded(element, selection.exclusions));
+      if (!selectedSubtitle && selectorValues(selectors?.subtitle).length) {
+        const header = titleElement?.closest('header');
+        const leads = header?.querySelectorAll('p:is(.strapline,.subtitle,.standfirst,.dek,[itemprop~="alternativeHeadline"])');
+        if (leads?.length === 1 && !leads[0].closest('aside,nav,form,[hidden],[aria-hidden="true"]') &&
+            !isSelectedContentExcluded(leads[0], selection.exclusions)) selectedSubtitle = leads[0];
+      }
       const standfirst = selection
         ? { element: selectedSubtitle || null, text: selectedSubtitle ? readArticleMetadataText(selectedSubtitle) : null }
         : extractStandfirst(mainContent, titleElement);
       const readingRoots = [...new Set([...bodyRoots, ...media.roots, ...(standfirst.element ? [standfirst.element] : [])])];
       const recommendationRegions = bodyRoots.flatMap(findRecommendationRegions);
-      const sourceContents = bodyRoots.flatMap(findSourceContents);
+      const sourceContents = bodyRoots.flatMap(root => findSourceContents(root, bodyRoots));
       const publisherIgnores = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('.instapaper_body .instapaper_ignore')));
       // Check fragment shortcuts on the connected source, before content ranges are cloned.
       const fragmentControls = bodyRoots.flatMap(root => Array.from(root.querySelectorAll('a[href*="#"]')).filter(isPublisherLinkAction));
       const interfaceRegions = bodyRoots.flatMap(findPublisherFormRegions)
         .concat(bodyRoots.flatMap(findPublisherAccessoryRegions), bodyRoots.flatMap(findReplicatedCarouselSlides),
+          findEditorialRepetitions(readingRoots, selection?.exclusions, selectors?.publishDate || metadata.publishDate),
           recommendationRegions, sourceContents, publisherIgnores, fragmentControls, masthead.elements);
       const explicitFlowRoots = selection ? collectExplicitFlowRoots(bodyRoots) : undefined;
       /** @type {ExtractionState} */
@@ -150,6 +161,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
         .filter(element => (!selection || !isSelectedContentExcluded(element, selection.exclusions)) &&
           !isSourceExcluded(element, interfaceRegions));
       const filteredElements = filterCandidateElements(win, allElements, constants, debugInfo, readingRoots, state.tocRoots, media.selectedIllustrations);
+      if (selectedSubtitle && selectedSubtitle.matches('p,div,span') && !filteredElements.includes(selectedSubtitle) &&
+          !selectedSubtitle.closest('nav,footer,aside,form,dialog,button,[hidden],[aria-hidden="true"]') &&
+          (selectedSubtitle.closest('header')?.contains(titleElement) || titleElement?.nextElementSibling === selectedSubtitle) &&
+          !selectedSubtitle.querySelector('a,button,form,img,video') &&
+          readArticleMetadataText(selectedSubtitle, state.selectionExclusions)) filteredElements.push(selectedSubtitle);
       const sortedElements = sortElementsInDomOrder(filteredElements);
       if (debugInfo) {
         debugInfo.foundElements = allElements.length;
@@ -165,7 +181,11 @@ export async function runExtraction(baseUrl, enableDebugInfo = false, selectors 
       const readingElements = overlayRegions.length
         ? sortedElements.filter(element => !isSourceExcluded(element, overlayRegions))
         : sortedElements;
-      const content = parseElements(win, readingElements, state, constants, baseUrl);
+      const content = omitRepeatedCover(parseElements(win, readingElements, state, constants, baseUrl), baseUrl);
+      const background = readSelectedBackground(win, selectedHeroes, state.selectionExclusions);
+      if (background && !content.some(item => item.type === 'image' && matchesMetadataImage(item.src, background.src, baseUrl))) {
+        content.unshift(background);
+      }
       const hasReadingContent = content.some(item => !['heading', 'separator'].includes(item.type));
       if (hasReadingContent && !selection) {
         const metadataImage = extractMetadataImage(doc, baseUrl, constants.LOGO_PATTERNS);
@@ -292,6 +312,50 @@ function readTitleFragmentIds(element, titleText, exclusions) {
   const heading = element.closest('h1');
   if (heading && heading !== element && normalizeHeadingForDedup(readArticleMetadataText(heading)) === titleText) element = heading;
   return readSourceFragmentIds(element, exclusions);
+}
+
+/** A labelled image may paint its source on a child instead of using an img tag. */
+function readSelectedBackground(win, heroes, exclusions) {
+  if (heroes.length !== 1) return null;
+  const owner = heroes[0];
+  if (!owner.matches('[role="img"][aria-label]') || owner.querySelector('img,video,canvas,svg,p,button') ||
+      owner.closest('nav,aside,form,footer,dialog,[hidden],[aria-hidden="true"]') || isSourceExcluded(owner, exclusions)) return null;
+  for (const node of [owner, ...owner.children]) {
+    const style = win.getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    if (rect.width < 160 || rect.height < 80 || style.visibility !== 'visible' || isSourceExcluded(node, exclusions)) continue;
+    const url = /^url\(["']?(https?:\/\/[^"']+?)["']?\)$/.exec(style.backgroundImage)?.[1];
+    if (url) return { type: 'image', isFeatured: true, src: url, alt: owner.getAttribute('aria-label'), caption: '' };
+  }
+  return null;
+}
+
+/** A cover repeated as a regular figure belongs at its authored position in the body. */
+function omitRepeatedCover(content, baseUrl) {
+  const coverIndex = content.findIndex(item => item.type === 'image' && item.isFeatured);
+  if (coverIndex < 0) return content;
+  const cover = content[coverIndex];
+  if (!cover.src || cover.id || cover.isGraphic || cover.sourceFragmentIds?.length) return content;
+  // Captions on a sequence of layers can belong to the whole group.
+  if (content.some(item => item !== cover && item.type === 'image' && item.isFeatured)) return content;
+  const original = url => url.replace(/-\d{2,5}x\d{2,5}(?=\.(?:png|jpe?g|webp|avif)(?:[?#]|$))/i, '');
+  const crop = original(cover.src);
+  const full = crop.replace(/[-_]featured(?=\.(?:png|jpe?g|webp|avif)(?:[?#]|$))/i, '');
+  const label = value => (value || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  const next = content[coverIndex + 1];
+  const credit = next?.type === 'paragraph' && !next.id && !next.sourceFragmentIds?.length &&
+    !/<(a|img)\b/i.test(next.html || next.text) ? label(next.html || next.text) : '';
+  const repeatsCredit = item => credit && item.caption && item.caption.split(/<br\s*\/?>/i)
+    .some(line => label(line) === credit);
+  const body = content.find((item, index) => index > coverIndex && item.type === 'image' &&
+    !item.isFeatured && !item.isGraphic && item.src &&
+    (matchesMetadataImage(item.src, cover.src, baseUrl) ||
+      (cover.alt && item.alt === cover.alt && matchesMetadataImage(original(item.src), crop, baseUrl)) ||
+      (full !== crop && repeatsCredit(item) && matchesMetadataImage(original(item.src), full, baseUrl))));
+  if (!body) return content;
+  if (cover.caption && (label(cover.caption) !== label(body.caption) || /<(a|img)\b/i.test(cover.caption))) return content;
+  const repeatedCaption = repeatsCredit(body);
+  return content.filter(item => item !== cover && !(repeatedCaption && item === next));
 }
 
 // Re-export utilities for external use

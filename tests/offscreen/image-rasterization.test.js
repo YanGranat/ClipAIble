@@ -26,7 +26,8 @@ describe('offscreen image decoder', () => {
     let dimensions;
     draw.mockImplementation(() => { dimensions = [canvas.width, canvas.height]; });
     await expect(rasterizeImage(new Blob(['source'], { type }))).resolves.toBe(output);
-    expect(dimensions).toEqual([800, 400]); expect(canvas.width).toBe(0); expect(canvas.height).toBe(0);
+    expect(dimensions).toEqual(type === 'image/svg+xml' ? [1600, 800] : [800, 400]);
+    expect(canvas.width).toBe(0); expect(canvas.height).toBe(0);
     expect(revoke).toHaveBeenCalledOnce();
   });
   it('bounds enormous SVG geometry while retaining its aspect ratio', async () => {

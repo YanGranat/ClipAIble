@@ -1,6 +1,6 @@
 // @ts-check
-import { cloneReadingContent, isSourceExcluded } from './dom-utils.js';
-import { preserveClonedMathInputs } from './inline-content.js';
+import { cloneReadingContent, isSourceExcluded, readInlineEmoji } from './dom-utils.js';
+import { imageFormula, preserveClonedMathInputs } from './inline-content.js';
 
 /** @typedef {import('./types.js').ContentItem} ContentItem */
 
@@ -89,6 +89,21 @@ export function projectAtomicMedia(originalElement, admittedElements, state, cre
   const sourceLinks = new Map();
   for (const owner of owners) {
     let copy = copies.get(owner), insertion = null;
+    if (readInlineEmoji(owner) || imageFormula(owner)) continue;
+    const icon = /** @type {HTMLImageElement} */ (owner);
+    if (copy && icon.matches('img[alt]') && icon.closest('li') && !icon.closest('figure,a') &&
+        icon.width > 0 && icon.width <= 36 && icon.height > 0 && icon.height <= 36) {
+      const label = owner.getAttribute('alt').trim();
+      const sibling = owner.nextElementSibling;
+      const value = sibling?.textContent.trim();
+      if (sibling?.matches('[aria-hidden="true"]') && ((value && label.endsWith(value + '.')) ||
+          (imageSupportLabel(owner, label) && (/^[x×✗✘✓✔–-]$/i.test(value) ||
+            (!value && sibling.querySelector('img[alt=""]')))))) {
+        copy.replaceWith(originalElement.ownerDocument.createTextNode(label));
+        copies.get(sibling)?.remove();
+        continue;
+      }
+    }
     if (!copy || !clone.contains(copy)) {
       if (isSourceExcluded(owner, state.selectionExclusions || [])) continue;
       const win = owner.ownerDocument.defaultView;
@@ -156,4 +171,30 @@ export function projectAtomicMedia(originalElement, admittedElements, state, cre
     connected[0].append('Source');
   }
   return { clone, copies, media };
+}
+
+/** A list made solely of gallery images and credits needs no separate list of alt text links. */
+export function attachGalleryCredits(unit, media) {
+  if (!unit.matches('ul') || !media || media.length < 2 || media.length !== unit.children.length ||
+      unit.querySelector('[id],ol,ul,li li,figure,blockquote,pre,button,video,svg')) return false;
+  const captions = [];
+  for (const [index, child] of Array.from(unit.children).entries()) {
+    const item = media[index].item;
+    if (item.type !== 'image' || item.caption || !child.matches('li')) return false;
+    const links = child.querySelectorAll('a[href]');
+    if (links.length !== 1 || links[0].getAttribute('href') !== '#' + item.id) return false;
+    const credit = child.querySelector('[class*="credit" i],[itemprop~="creditText"]');
+    if (!credit || credit.contains(links[0]) || credit.querySelector('a,button,img') || !credit.textContent.trim() ||
+        child.textContent.replace(/\s/g, '') !== (links[0].textContent + credit.textContent).replace(/\s/g, '')) return false;
+    captions.push(credit.textContent.trim());
+  }
+  for (const [index, { item }] of media.entries()) {
+    item.caption = captions[index];
+    item.captionFormat = 'text';
+  }
+  return true;
+}
+
+function imageSupportLabel(image, label) {
+  return image.closest('li[data-support]') && /^[^:]{1,45}:\s*\S/.test(label);
 }

@@ -4,7 +4,7 @@
 
 import { compareDomOrder, getDocumentFragmentTarget, readDeferredEquation, safeGetComputedStyle, safeClosest, INTERFACE_REGIONS, isPublisherLinkAction } from './dom-utils.js';
 import { isArticleContentFigure } from './discover.js';
-import { DECLARED_BODY, DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside } from './reading-context.js';
+import { DECLARED_BODY, DOCUMENT_CONTENTS, findContentsHeadings, isDocumentHeadline, isEditorialLayoutLabel, isEditorialOwner, isNewsletterEdition, isReadingOwned, isReferencedReadingAside, ownsZoomImage } from './reading-context.js';
 import { getGraphicReadingOwner } from './graphics.js';
 import { findWrappedImageCaption } from './images.js';
 import { getAnnotationTarget } from './annotations.js';
@@ -16,7 +16,8 @@ export function semanticClassNames(element) {
   // CMS taxonomy labels identify the topics of a post, not its layout components.
   const hasTaxonomy = element.matches('article:is(.hentry,.type-post),[role~="article"]:is(.hentry,.type-post)');
   return Array.from(element.classList).filter(name => !name.includes('[') && !/^(?:group|peer)\//.test(name) &&
-    !(hasTaxonomy && /^(?:category|tag)-/.test(name))).join(' ').toLowerCase();
+    !(element.matches('img') && /^(?:block|disable|no)[-_](?:image[-_])?ads$/i.test(name)) &&
+    !(hasTaxonomy && /^(?:category|tag|topic|location|byline)-/.test(name))).join(' ').toLowerCase();
 }
 
 const PROSE_LAYOUT_ROLES = new Set(['share', 'social', 'related', 'toolbar', 'toc', 'byline', 'sidebar', 'subscribe']);
@@ -64,7 +65,7 @@ export function isReadingBoxVisible(win, element) {
 
 /** Publisher access labels may remain on prose already visible in the reader. */
 function isVisibleArticleProse(win, element, readingRoots, batch) {
-  return element.matches('p.paywall') && readingRoots.some(root => root.contains(element)) &&
+  return element.matches(':is(p,h2,h3,h4,h5,h6).paywall') && readingRoots.some(root => root.contains(element)) &&
     !!element.closest('article,[itemprop~="articleBody"],[role~="article"]') &&
     !element.querySelector('button,input,[role~="button"]') &&
     isReadingBoxVisible(win, element) && !hasVisibleReadingBarrier(win, batch);
@@ -955,7 +956,10 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
       element.getAttribute('alt')?.trim() &&
       figure?.contains(control) && !element.closest('figcaption') &&
       Array.from(figure.querySelectorAll('figcaption')).some(caption => caption.closest('figure') === figure && caption.textContent?.trim());
-    if (!authoredImage) return true;
+    const zoom = readingOwned && isImageOrFigure && ownsZoomImage(control, tagName === 'img' ? element : element.querySelector('img'));
+    const disclosure = authoredHeading && control === element && element.hasAttribute('aria-expanded') &&
+      element.nextElementSibling?.matches(':is(p,ul,ol,pre,blockquote),:has(p,ul,ol,pre,blockquote)');
+    if (!authoredImage && !zoom && !disclosure) return true;
   }
   const selectedMedia = readingRoots.some(root => root.matches('figure,img,picture,svg,canvas') &&
     (root === element || root.contains(element)));
@@ -1163,6 +1167,13 @@ export function isExcluded(win, element, constants, readingRoots = [], tocRoots 
             (excluded.startsWith('related') && ownsContentsHeading(parent)) ||
             (excluded === 'sidebar' && isReferencedReadingAside(parent, readingRoots, tocRoots))) return false;
         if (excluded === 'widget' && isCaptionedReadingWidget(win, parent, readingRoots, batch)) return false;
+        if (excluded === 'widget' && isImageOrFigure) {
+          const figure = element.closest('figure');
+          if (figure && readingRoots.includes(figure) && figure.querySelector('figcaption') &&
+              figure.querySelectorAll('img').length === 1 && !figure.closest(PROSE_BOUNDARY + ',a[href]') &&
+              figure.closest('article,[role~="article"]') === parent.closest('article,[role~="article"]') &&
+              figure.closest('article,[role~="article"]') && !hasVisibleReadingBarrier(win, batch)) return false;
+        }
         if (excluded === 'widget' && declaredBody && parent !== declaredBody && parent.contains(declaredBody) &&
             !parent.matches('aside,[role~="complementary"],form,[inert]')) {
           const bodies = batch ? batch.declaredWidgetBodies ??= new WeakMap() : null;

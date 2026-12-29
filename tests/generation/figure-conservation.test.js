@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { filterFigureParagraphs } from '../../scripts/generation/content.js';
 import { generateMarkdown } from '../../scripts/generation/markdown.js';
 import { generatePdf } from '../../scripts/generation/pdf.js';
+import { buildHtmlForPdf } from '../../scripts/generation/html-builder.js';
 import { generateEpub } from '../../scripts/generation/epub.js';
 import { generateFb2 } from '../../scripts/generation/fb2.js';
 import { putPrintJob } from '../../scripts/api/print-storage.js';
@@ -17,6 +18,21 @@ vi.mock('../../scripts/locales.js', async original => ({ ...await original(), ge
 const figure = '<figure><img src="https://example.org/first.png"><figcaption>Figure caption.</figcaption></figure>';
 const nextImage = { type: 'image', src: 'https://example.org/first.png', caption: 'Figure caption.' };
 const paragraph = { type: 'paragraph', text: `<font>Prose before. ${figure} Prose after.</font>` };
+
+it('uses a linked opening headline once while keeping its destination and subsequent references', () => {
+  const lead = { type: 'paragraph', html: '<strong><a href="https://example.org/notes">Field notes</a></strong>. Start here.' };
+  const doc = new JSDOM(buildHtmlForPdf([lead, lead], 'Field notes', '', '', 'https://example.org')).window.document;
+  expect(doc.querySelector('h1 a')?.href).toBe('https://example.org/notes');
+  expect(doc.querySelector('p').textContent).toBe('Start here.');
+  expect(doc.querySelectorAll('p a')).toHaveLength(1);
+});
+
+it('does not build a table of contents solely from small attribution headings', () => {
+  const entries = ['Source: Bulletin', 'Citation: Proceedings', 'Text © 2026'].map(text => ({ type: 'heading', level: 5, text }));
+  const doc = new JSDOM(buildHtmlForPdf(entries, 'Field notes', '', '', '', '', 'en', true)).window.document;
+  expect(doc.querySelector('nav.table-of-contents')).toBeNull();
+  expect(doc.querySelectorAll('h5')).toHaveLength(3);
+});
 let createUrl, revokeUrl;
 beforeEach(() => {
   vi.clearAllMocks();
@@ -101,6 +117,10 @@ describe('figure paragraph conservation', () => {
     expect(markdown.querySelector('em, emphasis').textContent).toBe('details');
     expect(literal.textContent).toBe(content[2].caption);
     expect(literal.childElementCount).toBe(0);
-    if (name === 'PDF') expect(fallback.textContent).toBe(content[3].alt);
+    if (name === 'PDF') {
+      expect(fallback).toBeUndefined();
+      expect(doc.querySelectorAll('img')[3].getAttribute('alt')).toBe(content[3].alt);
+      expect(doc.querySelectorAll('figure')[3].textContent.trim()).toBe('');
+    }
   });
 });

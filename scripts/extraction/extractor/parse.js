@@ -5,13 +5,13 @@
 import { compareDomOrder, toAbsoluteUrl, normalizeImageUrl, cloneReadingContent, getDocumentFragmentTarget, readArticleMetadataText, readDeferredEquation, readSourceFragmentIds, safeGetComputedStyle, isElementVisible, isSourceExcluded, INTERFACE_REGIONS, readInlineEmoji } from './dom-utils.js';
 import { cleanHeadingText, stripObjMarkers, normalizeHeadingForDedup, isRealHeading } from './text-utils.js';
 import { compileClassExclusions, isIcon, isExcluded, isNavigationParagraph, readControlLabelIds, shouldSkipStronglyExcluded, isSubscriptionFormContent, semanticClassNames } from './filters.js';
-import { extractBestImageUrl, isCollapsedImageLayer, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems } from './images.js';
+import { extractBestImageUrl, isCollapsedImageLayer, isDecorativeInlineGraphic, isTrackingPixel, isDecorativeImage, getImageCaption, getEmbeddedMediaItems } from './images.js';
 import { getOriginalTextIfTranslated } from './translate.js';
-import { serializeReadingHtml, encodeOriginalText, preserveClonedMathInputs, preserveRangeMathInputs } from './inline-content.js';
+import { serializeReadingHtml, encodeOriginalText, preserveClonedMathInputs, preserveRangeMathInputs, imageFormula } from './inline-content.js';
 import { CANDIDATE_SELECTOR } from './constants.js';
 import { isDocumentHeadline, isReadingOwned, isLayoutTable, isFlowContainer, isReferencedReadingAside } from './reading-context.js';
 import { collectAnnotationTargets, emittedReadingIds, reuseAnnotationCitations } from './annotations.js';
-import { projectAtomicMedia } from './atomic-media.js';
+import { attachGalleryCredits, projectAtomicMedia } from './atomic-media.js';
 import { hasReadingRoute } from '../page-address.js';
 
 const CODE_NON_TEXT_NODES = 'svg,canvas,script,style,template,noscript';
@@ -116,7 +116,8 @@ export function filterCandidateElements(win, allElements, constants, debugInfo, 
     const tagName = el.tagName.toLowerCase();
     const isImageOrFigure = tagName === 'img' || tagName === 'figure';
     
-    if (!isComposedLightElement(el) || isExcluded(win, el, constants, readingRoots, tocRoots, selectedIllustrations.has(el), batch)) {
+    if (!isComposedLightElement(el) || isDecorativeInlineGraphic(el) ||
+        isExcluded(win, el, constants, readingRoots, tocRoots, selectedIllustrations.has(el), batch)) {
       if (isImageOrFigure) {
         excludedImageCount++;
         // Debug log for excluded images/figures
@@ -229,15 +230,19 @@ export function partitionCandidateElements(elements, graphics = new Map(), readi
       return;
     }
     const blockDescendants = Array.from(element.querySelectorAll(blockSelector)).filter(child =>
-      !readInlineEmoji(child) && (!child.matches('svg,canvas') || graphics.has(child)) &&
+      !readInlineEmoji(child) && !(child.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote') && imageFormula(child)) &&
+      (!child.matches('svg,canvas') || graphics.has(child)) &&
       !(child.matches('img[role~="math"]') && readDeferredEquation(child)?.display === false));
     const descendants = [...new Set([...blockDescendants, ...shadowHosts.filter(host => host !== element && element.contains(host)),
       ...readingBoundaries.filter(child => child !== element && element.contains(child))])].sort(compareDomOrder);
     const originalText = element.getAttribute('data-original-text');
     const inlineMedia = element.tagName === 'P' && descendants.some(child => child.matches('img,iframe,video,audio,svg,canvas'));
     const inlineShadowCode = element.tagName === 'P' && shadowHosts.some(host => element.contains(host) && host !== element);
-    const inlineBoundary = !/^H[1-6]$/.test(element.tagName) && element.tagName !== 'FIGURE' &&
-      descendants.some(child => readingBoundaries.includes(child));
+    // Inline exclusions are removed from the original paragraph by serializeReadingHtml.
+    // A range split here would detach punctuation from the preceding link.
+    const inlineBoundary = !element.matches('h1,h2,h3,h4,h5,h6,figure,blockquote,ul,ol,table') &&
+      descendants.some(child => readingBoundaries.includes(child) &&
+        !child.matches('span,em,i,b,strong,small,sup,sub,abbr,mark,a,svg'));
     const richFigure = element.tagName === 'FIGURE' && hasFigureBodyText(element);
     const flowContainer = isFlowContainer(element) || explicitFlowRoots.has(element);
     if ((!flowContainer && !inlineMedia && !inlineShadowCode && !inlineBoundary && !richFigure) || descendants.length === 0 || originalText?.trim()) {
@@ -328,6 +333,12 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
   }
   
   const readingBoundaries = (state.selectionExclusions || []).filter(rule => typeof rule !== 'string');
+  for (const element of elements) {
+    if (!element.matches('p') || !element.querySelector('img')) continue;
+    for (const label of element.querySelectorAll('[class*="caption" i],[role="caption"]')) {
+      if (state.captionOwners.has(label)) readingBoundaries.push(label);
+    }
+  }
   if (state.standfirstElement) readingBoundaries.push(state.standfirstElement);
   const graphicOwners = state.originalImageLayers?.size
     ? new Set([...state.readingGraphics?.keys() || [], ...state.originalImageLayers.keys()])
@@ -338,7 +349,8 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
     : null;
   for (const { element, container, owned } of partitionCandidateElements(elements, graphicOwners, readingBoundaries, state.explicitFlowRoots)) {
     if (consumed.has(element) || (container && consumed.has(container))) continue;
-    if (state.captionOwners.has(container || element)) continue;
+    const source = container || element;
+    if (state.captionOwners.has(source) || state.captionOwners.has(source.closest('figcaption'))) continue;
     const tagName = element.tagName.toLowerCase();
     const selectedTitle = element === state.selectedTitleElement && (/^h[1-6]$/.test(tagName) ||
       isFlowContainer(element) && !element.querySelector(CANDIDATE_SELECTOR));
@@ -355,7 +367,9 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
       Array.from(element.classList).some(name => /(?:^|[_-])(?:title|headline|hed)(?:$|[_-])/i.test(name.replace(/([a-z])([A-Z])/g, '$1-$2'))) ||
       element.closest('header,[class$="__header"]'));
     if (selectedTitle || declaredArticleTitle || articleHeader || hasHeadlineRole || atStart && (tagName === 'h1' || identifiesHeadline)) {
-      for (const child of Array.from(element.querySelectorAll('*'))) consumed.add(child);
+      for (const child of Array.from(element.querySelectorAll('*'))) {
+        if (child !== state.standfirstElement) consumed.add(child);
+      }
       continue;
     }
     
@@ -436,6 +450,21 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
         return item;
       }) : null;
     const unit = atomic?.clone || element;
+    if (atomic) {
+      for (const [host, copy] of atomic.copies) {
+        if (!host.shadowRoot || !unit.contains(copy)) continue;
+        const examples = visibleShadowCode(host).flatMap(pre => {
+          const { item } = readShadowCode(pre, state.selectionExclusions);
+          if (!item) return [];
+          const block = element.ownerDocument.createElement('pre');
+          const code = element.ownerDocument.createElement('code');
+          code.textContent = item.text;
+          block.appendChild(code);
+          return [block];
+        });
+        if (examples.length) copy.replaceWith(...examples);
+      }
+    }
     
     // Handle by tag type
     if (tagName === 'hr') {
@@ -526,6 +555,7 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
     } else if (tagName === 'img') {
       const item = handleImg(win, element, state, constants, baseUrl);
       if (item) {
+        linkVideoTitle(element, item, content[content.length - 1]);
         content.push(item);
         processedCount++;
       } else {
@@ -549,12 +579,20 @@ export function parseElements(win, elements, state, constants, baseUrl, annotati
         processedCount++;
       }
     } else if (tagName === 'ul' || tagName === 'ol') {
-      const item = handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
+      const item = attachGalleryCredits(unit, atomic?.media) ? null :
+        handleList(unit, state.selectionExclusions, state.referenceRoots, state.tocRoots);
       if (item) {
         content.push(item);
         processedCount++;
       }
     } else if (tagName === 'table') {
+      const listing = readCodeTable(unit);
+      if (listing) {
+        content.push(listing);
+        for (const child of element.querySelectorAll('*')) consumed.add(child);
+        processedCount++;
+        continue;
+      }
       if (isLayoutTable(element)) continue;
       const caption = Array.from(element.children).find(child => child.tagName === 'CAPTION');
       const captionHtml = caption && serializeReadingHtml(caption, state.selectionExclusions, state.referenceRoots);
@@ -794,6 +832,8 @@ export function handleParagraph(win, element, state, constants) {
  * @returns {ContentItem|null} - Content item or null
  */
 export function handleImg(win, element, state, constants, baseUrl) {
+  const notation = imageFormula(element);
+  if (notation) return { type: 'paragraph', text: notation.outerHTML, html: notation.outerHTML };
   const emoji = readInlineEmoji(element);
   if (emoji) return { type: 'paragraph', text: emoji, format: 'text', ...(element.id ? { id: element.id } : {}) };
   const item = createImageItem(win, element, state, constants, baseUrl);
@@ -874,6 +914,44 @@ export function handleCode(element, composedText = null) {
     text,
     format: 'text'
   };
+}
+
+/** Keep the watch link when a player shows a plain title and a separate thumbnail. */
+function linkVideoTitle(image, item, previous) {
+  if (!item.alt || previous?.type !== 'paragraph' || !previous.html ||
+      !/^<span\b[^<>]*>[^<>]+<\/span>$/i.test(previous.html.trim())) return;
+  const container = image.closest('[title]');
+  if (!container || container.title.trim() !== item.alt.trim() || !container.parentElement) return;
+  const title = container.querySelector('span');
+  if (!title || title.textContent.trim() !== item.alt.trim() || title.outerHTML !== previous.html.trim()) return;
+  let player = container.parentElement;
+  if (!player.querySelector('a[href]') && player.parentElement && player.childElementCount === 1) {
+    player = player.parentElement;
+  }
+  if (player.querySelectorAll('img').length !== 1 || player.closest('aside,nav,form,footer')) return;
+  const links = player.querySelectorAll('a[href]');
+  if (links.length !== 1 || !/^https?:$/.test(links[0].protocol) ||
+      links[0].username || links[0].password || links[0].matches('[rel~="sponsored"]')) return;
+  const id = links[0].pathname.split('/').pop();
+  if (!/^[\w-]{8,}$/.test(id) || !item.src.includes('/' + id + '/')) return;
+  const anchor = image.ownerDocument.createElement('a');
+  anchor.href = links[0].href;
+  anchor.textContent = item.alt;
+  previous.html = previous.text = anchor.outerHTML;
+}
+
+/** Syntax highlighters can replace a pre with a gutter and one table cell of tokenized lines. */
+function readCodeTable(table) {
+  if (table.rows.length !== 1 || table.querySelector('th,caption,img,table,form,a[href]')) return null;
+  const cells = Array.from(table.rows[0].cells);
+  const code = cells.filter(cell => cell.classList.contains('code'));
+  if (code.length !== 1 || cells.some(cell => cell !== code[0] && !cell.matches('.gutter,.line-numbers'))) return null;
+  const lines = Array.from(code[0].querySelectorAll('.line'));
+  if (!lines.length || !code[0].querySelector('.line > code') ||
+      lines.some(line => line.parentElement !== lines[0].parentElement) ||
+      lines.map(line => line.textContent).join('').replace(/\s/g, '') !== code[0].textContent.replace(/\s/g, '')) return null;
+  const text = lines.map(line => line.textContent.replace(/\u00a0/g, ' ')).join('\n');
+  return handleCode(code[0], text);
 }
 
 /**

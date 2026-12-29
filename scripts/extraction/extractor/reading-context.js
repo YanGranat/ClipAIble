@@ -116,8 +116,31 @@ export function findImagePreviewCaption(link) {
   return text && (caption || title && text.startsWith(title)) ? next : null;
 }
 
+/** A control can wrap a published figure to open the original at full size. */
+export function ownsZoomImage(control, image) {
+  if (!image?.matches('img') || image.closest('figcaption,form,aside,' + INTERFACE_REGIONS) ||
+      !control?.matches('button,[role~="button"]') || control.querySelectorAll('img').length !== 1 ||
+      control.querySelector('input,select,textarea,button,[role~="button"]')) return false;
+  const figure = image.closest('figure');
+  if (!figure || !(figure.contains(control) || control.contains(figure))) return false;
+  const hints = [control.className, control.getAttribute('aria-label'), control.getAttribute('title'),
+    ...control.getAttributeNames().filter(name => name.startsWith('data-'))].join(' ');
+  return /(?:^|[\s_-])(?:lightbox|zoom|enlarge|magnify|fullscreen|full[- ]size|open[- ]modal|modal[- ]trigger)(?:$|[\s_-])/i.test(hints);
+}
+
 /** Compound layout labels can enclose the editorial owner without owning a panel. */
 export function isEditorialLayoutLabel(region, source, role) {
+  if (role === 'toc' && region.matches('.toc-exclude,.exclude-from-toc,.no-toc') &&
+      !region.matches(DOCUMENT_CONTENTS) && !region.closest(INTERFACE_REGIONS) &&
+      region.querySelector('p,blockquote,pre,table')) return true;
+  if (role === 'lightbox' && region.matches('figure') && source.closest('figure') === region &&
+      !region.closest(INTERFACE_REGIONS + ',form,[inert],[hidden],[aria-hidden="true"]') &&
+      region.querySelector(':scope > img,:scope > picture > img') &&
+      region.querySelector(':scope > button[class*="lightbox" i],:scope > button[aria-haspopup="dialog"]')) return true;
+  if ((role === 'modal' || role === 'lightbox' || role === 'button') && source.matches('img,figure')) {
+    const image = source.matches('img') ? source : source.querySelector('img');
+    if (ownsZoomImage(image?.closest('button,[role~="button"]'), image)) return true;
+  }
   if (role === 'newsletter' && isNewsletterEdition(region)) return true;
   if (role === 'header' && region.matches('table') && !region.closest(INTERFACE_REGIONS + ',header') &&
       Array.from(region.querySelectorAll('th')).some(cell => cell.closest('table') === region)) {
@@ -133,6 +156,13 @@ export function isEditorialLayoutLabel(region, source, role) {
         (region.getAttribute('alt')?.trim() || figure.querySelector('figcaption')?.textContent?.trim())) return true;
   }
   if ((role === 'popup' || role === 'lightbox') && !region.closest(INTERFACE_REGIONS + ',[hidden],[inert],form')) {
+    if (source.matches('img') && region.contains(source) && !region.querySelector('button,input') &&
+        source.closest('article,main,[role~="article"]')) {
+      const link = source.closest('a[href]');
+      const original = link && imageAssetDestination(link);
+      if (original && source.getAttribute('alt')?.trim() && isImageRendition(source, original) &&
+          Array.from(region.querySelectorAll('img')).every(img => link.contains(img) && isImageRendition(img, original))) return true;
+    }
     const preview = findImagePreviewLink(source);
     const caption = preview && findImagePreviewCaption(preview);
     if (preview && (region === source || region === preview || region.contains(preview) &&
@@ -205,18 +235,19 @@ export function isReadingOwned(element, roots = []) {
 }
 
 /** A contents list identifies its own document section headings, including nested anchors. */
-function readDeclaredContents(root) {
-  const candidates = DOCUMENT_CONTENTS + ',div.contents,section.contents';
+function readDeclaredContents(root, sections = [root]) {
+  const candidates = DOCUMENT_CONTENTS + ',div.contents,section.contents,.table-of-content,.table-of-contents';
   const groups = [];
   for (const contents of root.querySelectorAll(candidates)) {
-    if (!contents.matches(DOCUMENT_CONTENTS) &&
+    if (!contents.matches(DOCUMENT_CONTENTS + ',.table-of-content,.table-of-contents') &&
         !/^(?:table of )?contents$/i.test(contents.firstElementChild?.textContent.trim() || '')) continue;
     const links = Array.from(contents.querySelectorAll('a[href]'));
     const headings = links.map(link => {
       const target = getDocumentFragmentTarget(link);
       const heading = target?.closest(HEADINGS) || target?.firstElementChild;
-      return heading?.matches(HEADINGS) && root.contains(heading) && !contents.contains(heading) &&
-        normalizedLabel(link.textContent) === normalizedLabel(heading.textContent) ? heading : null;
+      const title = text => normalizedLabel(text).replace(/[?!.:]+$/, '');
+      return heading?.matches(HEADINGS) && sections.some(section => section.contains(heading)) && !contents.contains(heading) &&
+        title(link.textContent) === title(heading.textContent) ? heading : null;
     });
     if (new Set(headings.filter(Boolean)).size >= 2) groups.push({ contents, headings });
   }
@@ -228,10 +259,11 @@ export function findContentsHeadings(root) {
 }
 
 /** Exclude contents panels made entirely of navigation while keeping annotated reading lists. */
-export function findSourceContents(root) {
-  const groups = readDeclaredContents(root);
+export function findSourceContents(root, sections = [root]) {
+  const groups = readDeclaredContents(root, sections);
   if (!groups.length) return [];
-  const narrativeTargets = Array.from(root.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget);
+  const narrativeTargets = sections.flatMap(section =>
+    Array.from(section.querySelectorAll('p a[href*="#"],blockquote a[href*="#"]'), getDocumentFragmentTarget));
   const regions = [];
   for (const { contents, headings } of groups) {
     if (headings.includes(null) || contents.closest('blockquote,pre,figure,[role~="doc-bibliography"],[role~="doc-endnotes"]') ||
@@ -241,7 +273,9 @@ export function findSourceContents(root) {
     let navigationOnly = true;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!/[\p{L}\p{N}]/u.test(node.textContent || '')) continue;
-      if (node.parentElement?.closest('a[href],' + HEADINGS + ',script,style,template')) continue;
+      if (node.parentElement?.closest('a[href],' + HEADINGS + ',script,style,template,button')) continue;
+      if (contents.matches('.table-of-content,.table-of-contents') &&
+          /^(?:table of )?contents$/i.test(node.textContent.trim())) continue;
       navigationOnly = false;
       break;
     }
@@ -662,6 +696,89 @@ export function findPublisherAccessoryRegions(root) {
     }
   }
   return panels;
+}
+
+/** Remove only secondary presentation of text already present in the reading flow. */
+export function findEditorialRepetitions(roots, excluded = [], publishDate = '') {
+  const elements = selector => [...new Set(roots.flatMap(root => [
+    ...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)
+  ]))];
+  const omitted = [];
+  // Players populate their own titles, transcripts and menus asynchronously.
+  for (const player of elements('[role="application"]')) {
+    if (player.querySelector('video,audio') && player.querySelector('[role="slider"]') &&
+        !player.querySelector('article,main,figure,figcaption,table,pre,[role="article"]') &&
+        /\bplayer\b/i.test(player.getAttribute('aria-label') || '')) omitted.push(player);
+  }
+  // Ad annotations can inject a clickable suggestion into an otherwise valid paragraph.
+  for (const suggestion of elements('[role="link"][aria-label][data-google-interstitial].google-anno-sc')) {
+    if (suggestion.querySelector('svg') && !suggestion.querySelector('a[href],p,figure,blockquote,math,pre') &&
+        suggestion.textContent.trim() === suggestion.getAttribute('aria-label').trim()) omitted.push(suggestion);
+  }
+  for (const figure of elements('figure.branding,figure.sponsored,figure[role="banner"],figure.promo,figure.advertisement')) {
+    if (figure.querySelector('a[href] img') && !figure.querySelector('figcaption,blockquote,pre,table') &&
+        !figure.textContent.trim()) omitted.push(figure);
+  }
+  if (/^\d{4}-\d\d-\d\d$/.test(publishDate)) {
+    for (const stamp of elements('header time[itemprop~="datePublished"][datetime]')) {
+      const label = stamp.parentElement;
+      if (stamp.dateTime.slice(0, 10) === publishDate && label.childElementCount === 1 &&
+          label.matches('div,p,span') && !label.id && label.textContent.trim().length < 90 &&
+          /^Published(?:\s+on)?\s*:/i.test(label.textContent.trim())) omitted.push(label);
+    }
+    for (const label of elements('p').filter(p => p.textContent.trim()).slice(0, 4)) {
+      const match = label.textContent.trim().match(/^Published(?:\s+on)?\s*:\s*(.{6,35})$/i);
+      if (match && !label.querySelector('a,img,button') && !label.id &&
+          Date.parse(match[1] + ' UTC') === Date.parse(publishDate)) omitted.push(label);
+    }
+  }
+  for (const note of elements('[aria-hidden="true"]:is(.sr-only,.screen-reader-text,.visually-hidden)')) {
+    if (!note.querySelector('img,math,table,pre') && !note.closest('code,pre,math')) omitted.push(note);
+  }
+  const pull = /(?:^|[-_\s])pull[-_]?quote(?:$|[-_\s])/i;
+  const quotes = elements('[class*="pull" i]').filter(node => pull.test(node.className) &&
+    !node.querySelector('img,picture,table,pre,video,math,form') && !node.closest('nav,footer,dialog'));
+  if (quotes.length) {
+    const words = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const prose = elements('p,blockquote').filter(p => !quotes.some(box => box.contains(p) || p.contains(box)) &&
+      !p.closest('aside,nav,footer,dialog,[hidden],[aria-hidden="true"]') &&
+      !excluded.some(region => region.contains(p))).map(p => words(p.textContent));
+    for (const box of quotes) {
+      const text = words(readArticleMetadataText(box, ['cite,.attribution,figcaption']));
+      if (text.length >= 30 && prose.some(paragraph => paragraph.includes(text))) omitted.push(box);
+    }
+  }
+  for (const owner of elements('[class*="file-list" i],[class*="download-list" i]')) {
+    const links = [...owner.querySelectorAll('a[href]')];
+    if (!links.length || owner.querySelector('article,table,blockquote,pre') ||
+        [...owner.querySelectorAll('p')].some(p => p.textContent.trim().length > 80)) continue;
+    if (links.every(link => link.hasAttribute('download') ||
+        /^(?:download|save)\b/i.test(link.getAttribute('aria-label') || '') &&
+        /\.(?:png|jpe?g|webp|tiff?|gif)(?:[?#]|$)/i.test(link.href))) omitted.push(owner);
+  }
+  for (const marker of elements('p')) {
+    // Omit only a standalone cross-promotion, never prose mentioning an offer or newsletter.
+    if (marker.childElementCount >= 2 && marker.textContent.length <= 350 &&
+        /^(?:as always,\s*)?(?:for more of (?:my|our) work,\s*)?(?:check out|buy|order|read) (?:my|our) (?:new )?(?:book|course|guide)\b/i.test(marker.textContent.trim()) &&
+        /\bsubscribe to (?:my|our) (?:personal )?(?:newsletter|channel|podcast)\b/i.test(marker.textContent) &&
+        marker.querySelectorAll('a[href]').length >= 2 && !marker.querySelector('img,video,math,code') &&
+        !marker.closest('blockquote,figcaption,aside')) {
+      omitted.push(marker);
+      continue;
+    }
+    if (!/^[-–—]+\s*end\s*[-–—]+$/i.test(marker.textContent.trim())) continue;
+    const heading = marker.nextElementSibling;
+    if (!/^((?:news|press|media)\s+contacts?|for media inquiries):?$/i.test(heading?.textContent.trim() || '')) continue;
+    const tail = [];
+    for (let node = heading; node && tail.length < 12; node = node.nextElementSibling) {
+      if (!node.matches('p,h2,h3,h4,h5,h6,address') || node.querySelector('img,figure,table,math') ||
+          node.textContent.length > 500) break;
+      tail.push(node);
+    }
+    if (tail.some(node => node.querySelector('a[href^="mailto:"],a[href^="tel:"]') ||
+      /[\w.-]+@[\w.-]+\.\w+/.test(node.textContent))) omitted.push(marker, ...tail);
+  }
+  return omitted;
 }
 
 /** Older sites duplicate a directory's letter shortcuts around a standalone document. */

@@ -656,6 +656,11 @@ th {
   }
 
   /* Code blocks: wrap instead of horizontal scroll (PDF has no scrolling) */
+  code, pre, code *, pre * {
+    hyphens: none !important;
+    overflow-wrap: anywhere;
+  }
+
   pre {
     overflow-x: visible !important;
     overflow-y: visible !important;

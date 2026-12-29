@@ -276,6 +276,13 @@ export function isDecorativeImage(win, img, logoPatterns) {
   const naturalWidth = naturalSize.width || (naturalSize.matchesSource ? img.width : Number(img.getAttribute('width'))) || 0;
   const naturalHeight = naturalSize.height || (naturalSize.matchesSource ? img.height : Number(img.getAttribute('height'))) || 0;
 
+  if (img.closest('figure.branding,figure[class~="sponsored"],figure[role="banner"]') &&
+      img.closest('a[href]') && !img.closest('figure')?.querySelector('figcaption')) return true;
+  const linkedPanel = img.closest('a[href]')?.closest('figure')?.parentElement;
+  if (linkedPanel && /^(?:advertisement|sponsored|paid promotion)$/i.test(linkedPanel.firstElementChild?.textContent.trim()) &&
+      !linkedPanel.querySelector('figcaption') && linkedPanel.querySelectorAll('figure').length === 1) return true;
+  if (img.closest('[class*="signature" i]') && naturalWidth === naturalHeight && naturalWidth > 0 &&
+      naturalWidth <= 256 && (img.width || naturalWidth) <= 96 && !img.closest('figure')?.querySelector('figcaption')) return true;
   if (img.getAttribute('role') === 'separator') return true;
   if (isHeaderBrandImage(img)) return true;
   if (isCoveredImagePreview(win, img, src, naturalSize.width, naturalSize.height)) return true;
@@ -298,8 +305,11 @@ export function isDecorativeImage(win, img, logoPatterns) {
     const parentId = (checkParent.id || '').toLowerCase();
     
     if (parentClass.includes('contributor') || parentClass.includes('byline') ||
-        parentClass.includes('author-info') || parentClass.includes('author-bio')) {
-      if (naturalWidth > 0 && naturalHeight > 0 && naturalWidth <= 150 && naturalHeight <= 150) {
+        (/(?:^|\/)avatars?\//.test(src) && img.closest('header,[class*="author" i],[class*="user-info" i]')) ||
+        parentClass.includes('author-info') || parentClass.includes('author-bio') ||
+        /(?:^|[\s_-])author[-_](?:row|avatar|profile)(?:$|[\s_-])/.test(parentClass)) {
+      const portrait = naturalWidth === naturalHeight && naturalWidth <= 256 && !img.closest('figure');
+      if (naturalWidth > 0 && naturalHeight > 0 && (portrait || naturalWidth <= 150 && naturalHeight <= 150)) {
         return true;
       }
     }
@@ -315,7 +325,11 @@ export function isDecorativeImage(win, img, logoPatterns) {
   
   // Logo/brand patterns in URL
   if (isDecorativeImageUrl(src, logoPatterns)) {
-    return true;
+    // A full-size editorial photograph may show a logo as its subject.
+    const editorial = img.closest('figure') && !img.closest('a,nav,footer,aside,button') &&
+      naturalWidth >= 480 && naturalHeight >= 250 && alt && /[-_]logo[-_]/i.test(src) &&
+      img.closest('figure').querySelector('figcaption,[class*="caption" i]');
+    if (!editorial) return true;
   }
   
   // Logo patterns in alt/class/id
@@ -362,15 +376,26 @@ export function findWrappedImageCaption(image) {
   for (let branch = image; branch.parentElement; branch = branch.parentElement) {
     const group = branch.parentElement;
     if (group.matches('picture')) continue;
+    if (group.matches('div') && group.nextElementSibling?.matches('figcaption') &&
+        group.children.length >= 2 && Array.from(group.children).every(child => child.matches('img,picture')) &&
+        !group.textContent.trim()) continue;
     if (!group.matches('div,section,p') || group.firstElementChild !== branch) return null;
     if (group.childElementCount === 1 && !group.textContent.trim()) continue;
     const caption = branch.nextElementSibling;
-    if (group.childElementCount !== 2 || !caption || group.querySelectorAll('img').length !== 1) return null;
+    if (group.childElementCount !== 2 || !caption) return null;
+    const images = Array.from(group.querySelectorAll('img'));
+    if (images.length !== 1 && !(caption.matches('figcaption') &&
+        images.filter(item => !item.closest('noscript,[hidden],[aria-hidden="true"]') &&
+          safeGetComputedStyle(item.ownerDocument.defaultView, item)?.display !== 'none').length === 1)) return null;
     const label = (caption.id || '') + ' ' + (caption.getAttribute('class') || '');
+    const nested = Array.from(caption.querySelectorAll('[class*="caption" i], [class*="credit" i]')).filter(node =>
+      /(?:^|[-_\s])(?:caption|credits?)(?:$|[-_\s])/i.test(node.className));
+    const captionGroup = nested.length && nested.map(part => part.textContent).join('').replace(/\s+/g, '') ===
+      caption.textContent.replace(/\s+/g, '') && !caption.querySelector('button,input,form,iframe,article,aside');
     const captionParts = group === imageObject ? Array.from(caption.querySelectorAll('[itemprop~="caption"],[itemprop~="author"],[itemprop~="creditText"]')) : [];
     const declaredCaption = captionParts.some(node => node.matches('[itemprop~="caption"]')) &&
       captionParts.map(node => node.textContent).join('').replace(/\s+/g, '') === caption.textContent.replace(/\s+/g, '');
-    if (!declaredCaption && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') &&
+    if (!declaredCaption && !captionGroup && !caption.matches('figcaption,[role~="caption"],[itemprop~="caption"]') &&
         !/(?:^|[\s_-])caption(?:$|[\s_-])/i.test(label)) return null;
     const text = caption.textContent.trim();
     return text && group.textContent.trim() === text && !caption.querySelector('img,video,iframe,button,input,form')
@@ -388,7 +413,8 @@ export function findWrappedImageCaption(image) {
  * @returns {string} - Portable inline caption HTML or empty string
  */
 export function getImageCaption(img, captionOwners = null, excludedElements = [], selectedIllustration = null) {
-  const captionText = element => serializeReadingHtml(element, excludedElements).replace(/<!--[\s\S]*?-->/g, '').trim();
+  const captionText = element => serializeReadingHtml(element, [...excludedElements,
+    '.visually-hidden,.sr-only,.screen-reader-text']).replace(/<!--[\s\S]*?-->/g, '').trim();
   const excluded = element => excludedElements.some(rule => {
     try { return typeof rule === 'string' ? !!element.closest(rule) : rule.contains(element); }
     catch (_) { return true; }
@@ -414,6 +440,12 @@ export function getImageCaption(img, captionOwners = null, excludedElements = []
       captionOwners?.add(figcaption);
       return text;
     }
+    const adjacent = figure.nextElementSibling;
+    if (adjacent?.matches('figcaption') && readable(adjacent) && !adjacent.closest('figure') &&
+        figure.parentElement.querySelectorAll(':scope > figure').length === 1) {
+      const text = captionText(adjacent);
+      if (text) { captionOwners?.add(adjacent); return text; }
+    }
   }
   
   for (const id of (img.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)) {
@@ -436,7 +468,7 @@ export function getImageCaption(img, captionOwners = null, excludedElements = []
     const captionEl = parent.querySelector('.caption, .image-caption, .photo-caption');
     if (captionEl && readable(captionEl)) {
       const text = captionText(captionEl);
-      if (text && text !== img.alt && captionEl.closest('figure') === figure) {
+      if (text && captionEl.closest('figure') === figure) {
         captionOwners?.add(captionEl);
         return text;
       }
@@ -452,6 +484,23 @@ export function getImageCaption(img, captionOwners = null, excludedElements = []
         for (const child of wrappedCaption.querySelectorAll('*')) captionOwners.add(child);
       }
       return text;
+    }
+  }
+
+  if (!figure) {
+    const link = img.closest('a[href]');
+    const target = link && imageAssetDestination(link);
+    if (target && isImageRendition(img, target)) {
+      for (let branch = link, depth = 0; branch && depth < 5; branch = branch.parentElement, depth++) {
+        const mirror = branch.nextElementSibling;
+        if (!mirror || mirror.querySelector('img,form,input,video,article,section') ||
+            !Array.from(branch.querySelectorAll('img')).every(other => link.contains(other))) continue;
+        const label = mirror.matches('figcaption,[role="caption"],.caption') ? mirror :
+          mirror.querySelector('figcaption,[role="caption"],.caption-content');
+        if (!label || !readable(label) || label.textContent.trim() !== mirror.textContent.trim()) continue;
+        const text = captionText(label);
+        if (text) { captionOwners?.add(mirror); captionOwners?.add(label); return text; }
+      }
     }
   }
 
@@ -581,9 +630,19 @@ function readGalleryCard(image, section) {
 }
 
 /** A decorative glyph accompanying visible text belongs to that label. */
-function isDecorativeInlineGraphic(element) {
+export function isDecorativeInlineGraphic(element) {
   if (!element.matches('svg') || element.matches('[role~="img"],[role~="graphics-document"],[aria-label],[aria-labelledby]') ||
       element.querySelector('title,desc,text,image,foreignObject')) return false;
+  if (element.matches('[aria-hidden="true"]') && !element.closest('figure,table,pre,code,math')) {
+    const { width, height } = element.getBoundingClientRect();
+    if (width > 0 && height > 0 && width <= 32 && height <= 32) return true;
+  }
+  if (element.closest('[class*="video" i],[class*="player" i]') &&
+      /(?:^|[\s_-])(?:play-button|logo)(?:$|[\s_-])/i.test(element.getAttribute('class') || '')) return true;
+  if (element.closest('[class*="-meta-"],[class*="__meta"],[class*="byline"]')) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.width <= 32 && rect.height <= 32) return true;
+  }
   const wrapper = element.parentElement;
   const link = element.closest('a[href]');
   const ornament = wrapper?.matches('p') && wrapper.childElementCount === 1 && !wrapper.textContent?.trim() &&
@@ -819,6 +878,19 @@ export function discoverReadingMedia(bodyRoots, selectedHeroes = []) {
       if (!insideBody(media) && !bodyRoots.some(root => media.contains(root))) featuredRoots.add(media);
     }
   }
+  // A scrolled background can expose its entire frame sequence before the article.
+  const backgrounds = new Set();
+  for (const element of featuredRoots) {
+    const parent = element.parentElement;
+    if (parent && /(?:^|[\s_-])(?:fixed|sticky)[-_]background(?:$|[\s_-])/i.test(parent.className)) backgrounds.add(parent);
+  }
+  for (const group of backgrounds) {
+    const frames = Array.from(group.children);
+    if (frames.length < 3 || !frames.every(frame => frame.matches('img') && !frame.id && !insideBody(frame)) ||
+        new Set(frames.map(frame => frame.getAttribute('alt'))).size !== 1) continue;
+    const first = frames.find(frame => selectedHeroes.includes(frame)) || frames[0];
+    for (const frame of frames) if (frame !== first) { featuredRoots.delete(frame); mediaRoots.delete(frame); }
+  }
   return { roots: [...mediaRoots], featuredRoots: [...featuredRoots], selectedIllustrations };
 }
 
@@ -847,6 +919,10 @@ export function getEmbeddedMediaItems(element, fallbackSource = '') {
     } catch (_) { return null; }
   };
   const source = safeUrl(fallbackSource || element.getAttribute('src') || element.querySelector('source[src]')?.getAttribute('src'));
+  if (!source && element.matches('video[src^="blob:"][poster]') && !fallbackSource) {
+    const frame = safeUrl(element.getAttribute('poster'));
+    if (frame) return [{ type: 'image', src: frame.href, alt: element.getAttribute('title') || '', caption: '' }];
+  }
   if (!source) return [];
   if (fallbackSource && (!/^https?:\/\/[^\s<>]+$/i.test(fallbackSource) ||
       !/\.(?:mp4|m4v|webm|mov|ogv|mp3|m4a|aac|wav|ogg|flac)$/i.test(source.pathname))) return [];

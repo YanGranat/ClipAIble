@@ -24,7 +24,10 @@ export async function rasterizeImage(blob, signal) {
     const width = image.naturalWidth, height = image.naturalHeight;
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw imageDataError('IMAGE_DECODE_FAILED');
     if (!['image/svg+xml', 'image/webp', 'image/avif'].includes(blob.type)) return blob;
-    const scale = Math.min(1, 32767 / width, 32767 / height, Math.sqrt(2 ** 25 / (width * height)));
+    // A viewBox-only SVG often decodes to a 300 × 150 viewport. Render its paths at print resolution.
+    const longest = Math.max(width, height);
+    const target = blob.type === 'image/svg+xml' && longest >= 128 ? Math.max(1, 1600 / longest) : 1;
+    const scale = Math.min(target, 32767 / width, 32767 / height, Math.sqrt(2 ** 25 / (width * height)));
     canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(width * scale));
     canvas.height = Math.max(1, Math.floor(height * scale));
